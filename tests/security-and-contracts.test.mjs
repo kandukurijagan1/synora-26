@@ -766,3 +766,26 @@ test('Organizer Desk supports authenticated resend of exact registration confirm
   const org = readText('src/components/organizer/OrganizerPortal.tsx');
   assert.match(org, /handleResendRegistrationEmail/);
 });
+
+test('Database communication uses preconnect, PK lookups, parallel checks, blob-free selects, and Migration 020 indexes', () => {
+  const html = readText('index.html');
+  assert.match(html, /rel="preconnect"\s+href="https:\/\/kkxhnsqtigeqgcbljniu\.supabase\.co"/);
+
+  const apiSrc = readText('src/services/supabaseApi.ts');
+  assert.match(apiSrc, /\.eq\('team_id',\s*normalizedId\)/);
+  assert.match(apiSrc, /\.eq\('team_id',\s*cleanPassId\)/);
+  assert.match(apiSrc, /checkTeamEvaluated[\s\S]{0,220}Promise\.all/);
+  assert.doesNotMatch(apiSrc, /\.from\('teams'\)[\s\S]{0,120}\.select\('\*'\)/);
+
+  const m20 = readText('supabase/migrations/020_speed_indexes_and_latency.sql');
+  assert.match(m20, /idx_teams_checked_in_reg_desc/);
+  assert.match(m20, /idx_teams_college_type_reg_desc/);
+  assert.match(m20, /idx_teams_pay_pending_ext_reg_desc/);
+  assert.match(m20, /idx_support_tickets_open_urgency/);
+  assert.match(m20, /idx_multi_judge_team_email_lower/);
+  assert.match(m20, /notify pgrst, 'reload schema'/);
+  assert.doesNotMatch(
+    m20,
+    /pg_catalog\.(coalesce|nullif|greatest|least|cast|extract|substring|position|trim|overlay)\s*\(/i
+  );
+});

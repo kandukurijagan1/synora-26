@@ -376,11 +376,16 @@ export async function fetchTicketFromSupabase(
     const runMulti = async (cols: string) => {
       let row: any = null;
 
-      // 1. Primary-key exact lookup (fastest, hits index directly)
+      // 1. Primary-key exact lookup (fastest, hits B-tree PK index in O(log N))
       if (isPassId) {
         row = await tryQuery(
-          client.from('teams').select(cols).ilike('team_id', normalizedId).limit(1)
+          client.from('teams').select(cols).eq('team_id', normalizedId).limit(1)
         );
+        if (!row) {
+          row = await tryQuery(
+            client.from('teams').select(cols).ilike('team_id', normalizedId).limit(1)
+          );
+        }
       }
 
       // 2. Leader email lookup (hits idx_teams_leader_email)
@@ -677,6 +682,11 @@ const TEAM_LIST_COLUMNS_WITH_ADDON = [
   'addon_txn_id',
   'addon_payment_screenshot_url',
   'payment_history',
+].join(',');
+
+const TEAM_DETAIL_COLUMNS_NO_BLOBS = [
+  TEAM_LIST_COLUMNS_WITH_ADDON,
+  'member_details',
 ].join(',');
 
 // High-speed 12s SWR micro-cache + in-flight request deduplication for roster reads
@@ -1120,17 +1130,20 @@ function mapRowToJudgeScore(row: any): JudgeScore {
 
 export async function checkTeamEvaluated(teamId: string): Promise<boolean> {
   if (!isSupabaseConfigured || !supabase) return false;
-  const { count, error } = await supabase
-    .from('judge_scores')
-    .select('team_id', { count: 'exact', head: true })
-    .eq('team_id', teamId);
-  if (!error && (count ?? 0) > 0) return true;
-
-  const multiRes = await supabase
-    .from('multi_judge_scores')
-    .select('team_id', { count: 'exact', head: true })
-    .eq('team_id', teamId);
-  return !multiRes.error && (multiRes.count ?? 0) > 0;
+  const [singleRes, multiRes] = await Promise.all([
+    supabase
+      .from('judge_scores')
+      .select('team_id', { count: 'exact', head: true })
+      .eq('team_id', teamId),
+    supabase
+      .from('multi_judge_scores')
+      .select('team_id', { count: 'exact', head: true })
+      .eq('team_id', teamId),
+  ]);
+  return (
+    (!singleRes.error && (singleRes.count ?? 0) > 0) ||
+    (!multiRes.error && (multiRes.count ?? 0) > 0)
+  );
 }
 
 export async function fetchTeamJudgeScore(teamId: string): Promise<JudgeScore | null> {
@@ -1351,16 +1364,17 @@ export async function loginTeamPortal(
 
   const { data, error } = await supabase
     .from('teams')
-    .select('*')
-    .ilike('team_id', cleanPassId)
+    .select(TEAM_DETAIL_COLUMNS_NO_BLOBS)
+    .eq('team_id', cleanPassId)
     .maybeSingle();
 
-  if (!error && data) {
-    const dbTeam = (data.team_name || '').trim().toLowerCase();
-    const dbEmail = (data.leader_email || '').trim().toLowerCase();
-    const dbPhone = (data.leader_phone || '').replace(/\D/g, '').slice(-10);
+  const row = data as Record<string, any> | null;
+  if (!error && row) {
+    const dbTeam = String(row.team_name || '').trim().toLowerCase();
+    const dbEmail = String(row.leader_email || '').trim().toLowerCase();
+    const dbPhone = String(row.leader_phone || '').replace(/\D/g, '').slice(-10);
     if (dbTeam === cleanTeam && dbEmail === cleanEmail && dbPhone === cleanPhone) {
-      matchedTicket = mapRowToTeamTicket(data);
+      matchedTicket = mapRowToTeamTicket(row);
     } else {
       return {
         ok: false,
@@ -1798,7 +1812,7 @@ export async function lockProblemStatement(
     })
     .eq('team_id', ticket.teamId)
     .eq('problem_statement_locked', false)
-    .select('*')
+    .select(TEAM_DETAIL_COLUMNS_NO_BLOBS)
     .maybeSingle();
 
   if (error) {
@@ -2466,10 +2480,10 @@ export async function loginTeamWithPassword(
   const isPassIdFormat = cleanQuery.toUpperCase().startsWith('SYN26-');
   const isEmailFormat = cleanQuery.includes('@');
   const queryBuilder = isPassIdFormat
-    ? supabase.from('teams').select('*').ilike('team_id', cleanQuery)
+    ? supabase.from('teams').select(TEAM_DETAIL_COLUMNS_NO_BLOBS).eq('team_id', cleanQuery.toUpperCase())
     : isEmailFormat
-    ? supabase.from('teams').select('*').ilike('leader_email', cleanQuery)
-    : supabase.from('teams').select('*').ilike('team_name', cleanQuery);
+    ? supabase.from('teams').select(TEAM_DETAIL_COLUMNS_NO_BLOBS).ilike('leader_email', cleanQuery)
+    : supabase.from('teams').select(TEAM_DETAIL_COLUMNS_NO_BLOBS).ilike('team_name', cleanQuery);
 
   const { data, error } = await queryBuilder;
   if (!error && data && data.length > 0) {
