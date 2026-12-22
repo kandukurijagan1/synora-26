@@ -93,7 +93,12 @@ export const LivePresencePanel: React.FC<LivePresencePanelProps> = ({
   const [page, setPage] = useState<number>(1);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const [lastSyncedAt, setLastSyncedAt] = useState<Date | null>(null);
-  const [pingTarget, setPingTarget] = useState<{ email: string | null; label: string; isPayment?: boolean } | null>(null);
+  const [pingTarget, setPingTarget] = useState<{
+    email: string | null;
+    audience: 'all' | 'unregistered' | 'payment_step' | 'email';
+    label: string;
+    isPayment?: boolean;
+  } | null>(null);
   const [pingTitle, setPingTitle] = useState('Notice from Organizers');
   const [pingMsg, setPingMsg] = useState('');
   const [pingLevel, setPingLevel] = useState<'info' | 'warning' | 'urgent'>('warning');
@@ -212,7 +217,12 @@ export const LivePresencePanel: React.FC<LivePresencePanelProps> = ({
     };
   }, [enriched]);
 
-  const openPingModal = (target: { email: string | null; label: string; isPayment?: boolean }) => {
+  const openPingModal = (target: {
+    email: string | null;
+    audience: 'all' | 'unregistered' | 'payment_step' | 'email';
+    label: string;
+    isPayment?: boolean;
+  }) => {
     setPingTarget(target);
     setPingFeedback(null);
     if (target.email && target.isPayment) {
@@ -220,6 +230,16 @@ export const LivePresencePanel: React.FC<LivePresencePanelProps> = ({
       setPingMsg('We see you are on the Payment step — take 3–5 minutes to complete your transfer and upload the screenshot. Registration is held open briefly.');
       setPingLevel('warning');
       setPingTtl(15);
+    } else if (!target.email && target.audience === 'unregistered') {
+      setPingTitle('Complete Your Registration');
+      setPingMsg('We noticed you have not completed registration yet. Registrations will close shortly — please finish filling out your details and payment upload.');
+      setPingLevel('warning');
+      setPingTtl(15);
+    } else if (!target.email && target.audience === 'payment_step') {
+      setPingTitle('Finish Payment Upload');
+      setPingMsg('Please finish entering your UTR and uploading your payment screenshot now before registrations close.');
+      setPingLevel('urgent');
+      setPingTtl(10);
     } else if (!target.email) {
       setPingTitle('Registration Closing Soon');
       setPingMsg('Registrations will close in 5 minutes. If you are currently paying, please finish submitting your UTR & screenshot now.');
@@ -238,7 +258,8 @@ export const LivePresencePanel: React.FC<LivePresencePanelProps> = ({
     if (!pingTarget || !pingMsg.trim()) return;
     setPingSending(true);
     const res = await sendUserPing({
-      targetEmail: pingTarget.email,
+      targetEmail: pingTarget.audience === 'email' ? pingTarget.email : null,
+      targetAudience: pingTarget.audience,
       title: pingTitle,
       message: pingMsg,
       level: pingLevel,
@@ -360,11 +381,31 @@ export const LivePresencePanel: React.FC<LivePresencePanelProps> = ({
           </select>
           <button
             type="button"
-            onClick={() => openPingModal({ email: null, label: 'All Logged-In Users' })}
+            onClick={() =>
+              openPingModal({
+                email: null,
+                audience: 'unregistered',
+                label: 'All Unregistered Users',
+              })
+            }
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 text-rose-200 border border-rose-500/40 text-xs font-semibold cursor-pointer"
+          >
+            <Send className="w-3.5 h-3.5" />
+            Message Unregistered ({counts.unregisteredParticipants})
+          </button>
+          <button
+            type="button"
+            onClick={() =>
+              openPingModal({
+                email: null,
+                audience: 'all',
+                label: 'All Logged-In Users',
+              })
+            }
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 border border-amber-500/40 text-xs font-semibold cursor-pointer"
           >
             <BellRing className="w-3.5 h-3.5" />
-            Broadcast Alert
+            Broadcast All
           </button>
           <button
             type="button"
@@ -572,15 +613,16 @@ export const LivePresencePanel: React.FC<LivePresencePanelProps> = ({
                                 onClick={() =>
                                   openPingModal({
                                     email: s.email,
+                                    audience: 'email',
                                     label: s.fullName || s.email,
                                     isPayment: s.inPaymentRisk,
                                   })
                                 }
                                 className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-amber-500/15 hover:bg-amber-500/25 text-amber-200 border border-amber-500/35 text-[10px] font-sans font-semibold cursor-pointer"
-                                title="Send instant popup alert to this user"
+                                title="Send private popup message to this user"
                               >
                                 <Send className="w-2.5 h-2.5" />
-                                Ping
+                                Message
                               </button>
                             )}
                             <div>
@@ -677,31 +719,101 @@ export const LivePresencePanel: React.FC<LivePresencePanelProps> = ({
               <div className="flex items-center justify-between px-5 py-3.5 bg-amber-950/35 border-b border-amber-500/30">
                 <div className="flex items-center gap-2 text-amber-200 font-semibold text-sm">
                   <BellRing className="w-4 h-4 text-amber-400" />
-                  <span>{pingTarget.email ? `Ping ${pingTarget.label}` : 'Broadcast Live Alert'}</span>
+                  <span>
+                    {pingTarget.audience === 'email'
+                      ? `Message ${pingTarget.label}`
+                      : pingTarget.audience === 'unregistered'
+                        ? 'Message All Unregistered'
+                        : pingTarget.audience === 'payment_step'
+                          ? 'Message Payment Step Users'
+                          : 'Broadcast to Everyone Online'}
+                  </span>
                 </div>
                 <button
                   type="button"
                   onClick={() => setPingTarget(null)}
                   className="p-1 rounded-lg hover:bg-white/10 text-slate-300 cursor-pointer"
-                  aria-label="Close ping modal"
+                  aria-label="Close message modal"
                 >
                   <X className="w-4 h-4" />
                 </button>
               </div>
               <form onSubmit={(e) => void handleSendPingSubmit(e)} className="p-5 space-y-3 text-xs">
-                <div className="text-[11px] text-slate-400">
-                  Target:{' '}
-                  <strong className="font-mono text-white">
-                    {pingTarget.email || 'All signed-in users'}
-                  </strong>
-                  <span className="block text-[10px] text-slate-500 mt-0.5">
-                    Appears automatically on their next heartbeat (within ~60s) with a Dismiss button.
-                  </span>
-                </div>
+                {pingTarget.audience === 'email' ? (
+                  <div className="text-[11px] text-slate-400">
+                    Individual recipient:{' '}
+                    <strong className="font-mono text-white">{pingTarget.email}</strong>
+                    <span className="block text-[10px] text-slate-500 mt-0.5">
+                      Only this user sees this popup (appears on their next heartbeat within ~60s).
+                    </span>
+                  </div>
+                ) : (
+                  <div className="space-y-1.5">
+                    <label className="text-slate-400 block">Send To Audience (1 single fast message)</label>
+                    <div className="grid grid-cols-3 gap-1.5">
+                      {(
+                        [
+                          { id: 'unregistered', label: `Unregistered (${counts.unregisteredParticipants})` },
+                          { id: 'payment_step', label: `Payment (${counts.paymentRisk})` },
+                          { id: 'all', label: `Everyone (${counts.total})` },
+                        ] as const
+                      ).map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => setPingTarget({ ...pingTarget, audience: opt.id })}
+                          className={`px-2 py-1.5 rounded-lg border text-[10px] font-semibold cursor-pointer ${
+                            pingTarget.audience === opt.id
+                              ? opt.id === 'payment_step'
+                                ? 'bg-rose-500/25 text-rose-200 border-rose-400/50'
+                                : opt.id === 'unregistered'
+                                  ? 'bg-amber-500/25 text-amber-100 border-amber-400/50'
+                                  : 'bg-cyan-500/20 text-cyan-200 border-cyan-400/50'
+                              : 'bg-slate-950 text-slate-400 border-slate-800 hover:text-white'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                    <span className="block text-[10px] text-slate-500">
+                      {pingTarget.audience === 'unregistered'
+                        ? 'Reaches every signed-in non-staff user who has not registered yet (including new ones arriving before it expires).'
+                        : pingTarget.audience === 'payment_step'
+                          ? 'Only reaches unregistered users currently on Step 4 (Payment) or Step 5 (Submit).'
+                          : 'Reaches every signed-in user currently active on the site.'}
+                    </span>
+                  </div>
+                )}
 
-                {!pingTarget.email && (
-                  <div className="flex flex-wrap gap-1.5">
-                    {[10, 5, 2].map((mins) => (
+                <div className="flex flex-wrap gap-1.5">
+                  {pingTarget.audience === 'email' ? (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPingTitle('Need Help Registering?');
+                          setPingMsg('Hi! We noticed you are on the registration page. Reply in our WhatsApp group or call the desk if you need help completing registration.');
+                          setPingLevel('info');
+                        }}
+                        className="px-2.5 py-1 rounded-full bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-200 border border-cyan-500/35 text-[10px] font-semibold cursor-pointer"
+                      >
+                        Need help?
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPingTitle('Payment Support Notice');
+                          setPingMsg('Take 3–5 minutes to complete your UPI transfer and upload the screenshot. Please contact organizers if you face any issue.');
+                          setPingLevel('warning');
+                        }}
+                        className="px-2.5 py-1 rounded-full bg-amber-500/15 hover:bg-amber-500/25 text-amber-200 border border-amber-500/35 text-[10px] font-semibold cursor-pointer"
+                      >
+                        Payment support
+                      </button>
+                    </>
+                  ) : (
+                    [10, 5, 2].map((mins) => (
                       <button
                         key={mins}
                         type="button"
@@ -717,9 +829,9 @@ export const LivePresencePanel: React.FC<LivePresencePanelProps> = ({
                       >
                         Closing in {mins}m
                       </button>
-                    ))}
-                  </div>
-                )}
+                    ))
+                  )}
+                </div>
 
                 <div>
                   <label className="text-slate-400 block mb-1">Title</label>
@@ -793,7 +905,15 @@ export const LivePresencePanel: React.FC<LivePresencePanelProps> = ({
                     className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold disabled:opacity-50 cursor-pointer"
                   >
                     <Send className="w-3.5 h-3.5" />
-                    {pingSending ? 'Sending...' : 'Send Live Alert'}
+                    {pingSending
+                      ? 'Sending...'
+                      : pingTarget.audience === 'email'
+                        ? 'Send Individual Message'
+                        : pingTarget.audience === 'unregistered'
+                          ? `Send to Unregistered (${counts.unregisteredParticipants})`
+                          : pingTarget.audience === 'payment_step'
+                            ? `Send to Payment Step (${counts.paymentRisk})`
+                            : `Broadcast to All (${counts.total})`}
                   </button>
                 </div>
               </form>

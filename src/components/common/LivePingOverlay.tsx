@@ -62,7 +62,13 @@ export const LivePingOverlay: React.FC<LivePingOverlayProps> = ({
               </p>
               <div className="mt-2.5 flex items-center justify-between gap-2">
                 <span className="text-[10px] font-mono text-white/60">
-                  {ping.targetEmail ? 'Direct Organizer Message' : 'Live Event Broadcast'}
+                  {ping.targetEmail || ping.targetAudience === 'email'
+                    ? 'Direct Organizer Message'
+                    : ping.targetAudience === 'unregistered'
+                      ? 'To Unregistered Participants'
+                      : ping.targetAudience === 'payment_step'
+                        ? 'Payment Step Support'
+                        : 'Live Event Broadcast'}
                 </span>
                 <button
                   type="button"

@@ -1034,6 +1034,7 @@ export async function heartbeatActiveSession(
 
 export async function sendUserPing(params: {
   targetEmail?: string | null;
+  targetAudience?: 'all' | 'unregistered' | 'payment_step' | 'email';
   title: string;
   message: string;
   level?: 'info' | 'warning' | 'urgent';
@@ -1042,6 +1043,9 @@ export async function sendUserPing(params: {
   if (!isSupabaseConfigured || !supabase) {
     return { ok: false, message: 'Supabase is not configured.' };
   }
+  const audience = params.targetEmail
+    ? 'email'
+    : params.targetAudience || 'all';
   try {
     const { data, error } = await supabase.rpc('send_user_ping', {
       p_target_email: params.targetEmail?.trim().toLowerCase() || null,
@@ -1049,19 +1053,24 @@ export async function sendUserPing(params: {
       p_message: params.message.trim(),
       p_level: params.level || 'warning',
       p_ttl_minutes: params.ttlMinutes ?? 15,
+      p_target_audience: audience,
     });
-    if (error) return { ok: false, message: error.message || 'Could not send live ping.' };
+    if (error) return { ok: false, message: error.message || 'Could not send live message.' };
     if (!data || !(data as any).ok) {
-      return { ok: false, message: (data as any)?.message || 'Ping rejected.' };
+      return { ok: false, message: (data as any)?.message || 'Message rejected.' };
     }
     return {
       ok: true,
       message: params.targetEmail
-        ? `Live alert sent to ${params.targetEmail}.`
-        : 'Broadcast alert sent to all logged-in users.',
+        ? `Live message sent to ${params.targetEmail}.`
+        : audience === 'unregistered'
+          ? 'Message sent to ALL unregistered online users.'
+          : audience === 'payment_step'
+            ? 'Message sent to users on the Payment / Submit step.'
+            : 'Broadcast sent to all logged-in users.',
     };
   } catch (err: any) {
-    return { ok: false, message: err?.message || 'Network error sending ping.' };
+    return { ok: false, message: err?.message || 'Network error sending message.' };
   }
 }
 

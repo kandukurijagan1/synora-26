@@ -442,3 +442,12 @@ test('Migration 013 enforces duplicate-UTR lock, payment verify RBAC, and piggyb
   assert.match(sql, /idx_teams_norm_txn_id/);
   assert.match(sql, /idx_teams_registered_at_desc/);
 });
+
+test('Migration 014 enforces audience-targeted messaging for individual and unregistered users', () => {
+  const sql = readText('supabase/migrations/014_audience_pings.sql');
+  assert.match(sql, /target_audience/);
+  assert.match(sql, /'unregistered'/);
+  assert.match(sql, /'payment_step'/);
+  assert.match(sql, /'email'/);
+  assert.match(sql, /not v_is_registered and not v_is_staff/);
+});

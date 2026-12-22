@@ -237,6 +237,7 @@ export interface ActiveSessionsSnapshot {
 export interface UserPing {
   id: string;
   targetEmail?: string | null;
+  targetAudience?: 'all' | 'unregistered' | 'payment_step' | 'email';
   title: string;
   message: string;
   level: 'info' | 'warning' | 'urgent';
