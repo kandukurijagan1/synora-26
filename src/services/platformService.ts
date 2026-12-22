@@ -1189,7 +1189,13 @@ export type AdminEventType =
   | 'payment_issue'
   | 'mentor_request'
   | 'project_submitted'
-  | 'critical_error';
+  | 'critical_error'
+  | 'user_logged_in'
+  | 'reg_step_completed'
+  | 'user_left'
+  | 'attendance_marked'
+  | 'duplicate_scan'
+  | 'pass_lookup';
 
 async function getOptionalAccessToken(): Promise<string | undefined> {
   if (!isSupabaseConfigured || !supabase) return undefined;
@@ -1396,4 +1402,50 @@ export async function notifyAdminEvent(params: {
   } catch {
     return false;
   }
+}
+
+export function notifyAdminEventOnce(
+  dedupeKey: string,
+  params: {
+    eventType: AdminEventType;
+    title: string;
+    summary: string;
+    replyTo?: string;
+  }
+): void {
+  try {
+    const key = `synora_tg_once:${dedupeKey}`;
+    if (sessionStorage.getItem(key) === '1') return;
+    sessionStorage.setItem(key, '1');
+  } catch {}
+  void notifyAdminEvent(params);
+}
+
+export function sendAdminExitBeacon(params: {
+  title: string;
+  summary: string;
+  replyTo?: string;
+}): void {
+  const baseUrl = String(import.meta.env.VITE_SUPABASE_URL || '').replace(/\/+$/, '');
+  if (!baseUrl) return;
+  try {
+    const url = `${baseUrl}/functions/v1/admin-comms`;
+    const payload = JSON.stringify({
+      action: 'notify_admin_event',
+      eventType: 'user_left',
+      title: params.title,
+      summary: params.summary,
+      replyTo: params.replyTo,
+    });
+    if (typeof fetch === 'function') {
+      void fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: payload,
+        keepalive: true,
+      }).catch(() => {});
+    } else if (typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function') {
+      navigator.sendBeacon(url, new Blob([payload], { type: 'text/plain;charset=UTF-8' }));
+    }
+  } catch {}
 }

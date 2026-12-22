@@ -25,7 +25,13 @@ import {
 import { ErrorBoundary } from './components/common/ErrorBoundary';
 import { Ticket, Loader2, LifeBuoy } from 'lucide-react';
 import { soundFX } from './utils/audio';
-import { fetchEventConfig, heartbeatActiveSession } from './services/platformService';
+import {
+  fetchEventConfig,
+  heartbeatActiveSession,
+  notifyAdminEventOnce,
+  sendAdminExitBeacon,
+} from './services/platformService';
+import { supabase, isSupabaseConfigured } from './services/supabaseClient';
 import { LiveStageMeta, UserPing } from './types';
 import { LIVE_STAGE_EVENT, LiveStageUpdate, detectDeviceType } from './utils/liveStage';
 
@@ -69,6 +75,65 @@ export const App: React.FC = () => {
   const stageSectionRef = React.useRef<string | null>(null);
   const stageMetaRef = React.useRef<LiveStageMeta>({ device: detectDeviceType() });
   const stageBeatTimerRef = React.useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const signedInEmailRef = React.useRef<string>('');
+  const activeViewRef = React.useRef<ActiveView>('home');
+  const regStepRef = React.useRef<number | null>(null);
+
+  useEffect(() => {
+    activeViewRef.current = activeView;
+    regStepRef.current = registrationStep;
+  }, [activeView, registrationStep]);
+
+  // Live Telegram telemetry for user login & tab exit (de-duplicated, non-blocking, zero email spam)
+  useEffect(() => {
+    if (!isSupabaseConfigured || !supabase) return;
+    let active = true;
+    const reportLogin = (session: any) => {
+      if (!active) return;
+      const email = String(session?.user?.email || '').trim().toLowerCase();
+      signedInEmailRef.current = email;
+      if (!email) return;
+      const fullName = String(session?.user?.user_metadata?.full_name || '').trim();
+      notifyAdminEventOnce(`login:${email}:${activeViewRef.current}`, {
+        eventType: 'user_logged_in',
+        title: `User Logged In (${activeViewRef.current.toUpperCase()})`,
+        summary: `${fullName ? `${fullName} ` : ''}(${email}) signed in on ${activeViewRef.current}${regStepRef.current ? ` · Step ${regStepRef.current}` : ''}.`,
+        replyTo: email,
+      });
+    };
+
+    void supabase.auth.getSession().then(({ data }) => reportLogin(data?.session));
+    const { data: sub } = supabase.auth.onAuthStateChange((event, session) => {
+      if (event === 'SIGNED_IN' || event === 'INITIAL_SESSION') {
+        reportLogin(session);
+      } else if (event === 'SIGNED_OUT') {
+        signedInEmailRef.current = '';
+      }
+    });
+
+    const onPageHide = () => {
+      const email = signedInEmailRef.current;
+      const step = regStepRef.current;
+      if (!email && step === null) return;
+      const isPayment = step === 4;
+      sendAdminExitBeacon({
+        title: isPayment
+          ? '⚠️ User Left On Payment Step'
+          : step !== null
+            ? `User Left Registration (Step ${step})`
+            : `User Left Site (${activeViewRef.current})`,
+        summary: `Last view: ${activeViewRef.current}${step !== null ? ` · Reg Step ${step}/5` : ''}${stageSectionRef.current ? ` · Section: ${stageSectionRef.current}` : ''}${isPayment ? '\nNote: User exited while on the payment / upload step.' : ''}`,
+        replyTo: email || undefined,
+      });
+    };
+    window.addEventListener('pagehide', onPageHide);
+
+    return () => {
+      active = false;
+      sub?.subscription?.unsubscribe();
+      window.removeEventListener('pagehide', onPageHide);
+    };
+  }, []);
 
   // Zero-WebSocket presence heartbeat + live stage telemetry + piggybacked pings (55-65s jittered)
   useEffect(() => {

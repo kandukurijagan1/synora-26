@@ -1,6 +1,7 @@
 import React from 'react';
 import { AlertTriangle, RefreshCw, Mail } from 'lucide-react';
 import { openContactAdminModal } from './ContactAdminModal';
+import { notifyAdminEventOnce } from '../../services/platformService';
 
 interface ErrorBoundaryState {
   hasError: boolean;
@@ -22,6 +23,12 @@ export class ErrorBoundary extends React.Component<
 
   public componentDidCatch(error: Error): void {
     console.error('UI ErrorBoundary caught error:', error);
+    const msg = String(error?.message || 'Unexpected rendering error').slice(0, 500);
+    notifyAdminEventOnce(`err:${msg.slice(0, 60)}`, {
+      eventType: 'critical_error',
+      title: `UI Crash: ${this.props.fallbackTitle || 'Portal Module'}`,
+      summary: `Error: ${msg}\nURL: ${typeof window !== 'undefined' ? window.location.href : 'N/A'}`,
+    });
   }
 
   private handleReload = (): void => {

@@ -681,6 +681,16 @@ test('Migration 019 and edit-mode upload enforce server-side fee recomputation, 
   const hubSrc = readText('src/components/organizer/RegistrationsHub.tsx');
   assert.match(hubSrc, /Add-on/);
 
+  const adminCommsLive = readText('supabase/functions/admin-comms/index.ts');
+  assert.match(adminCommsLive, /TELEGRAM_ONLY_EVENTS/);
+  assert.match(adminCommsLive, /tel_act_ip/);
+  assert.match(adminCommsLive, /user_logged_in/);
+  assert.match(adminCommsLive, /reg_step_completed/);
+  assert.match(adminCommsLive, /user_left/);
+  assert.match(adminCommsLive, /duplicate_scan/);
+  assert.match(readText('src/App.tsx'), /sendAdminExitBeacon/);
+  assert.match(readText('src/services/platformService.ts'), /notifyAdminEventOnce/);
+
   const gs = readText('google-apps-script/Code.gs');
   assert.match(gs, /function escapePassHtml_\(/);
   assert.match(gs, /Complete Team Roster/);

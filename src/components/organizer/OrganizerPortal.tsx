@@ -77,6 +77,7 @@ import {
 import {
   fetchActiveSessions,
   getSupportTicketBadge,
+  notifyAdminEvent,
   signInWithSupabaseGoogleOAuth,
   signOutSupabaseAuth,
 } from '../../services/platformService';
@@ -1323,6 +1324,12 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
           setScanFeedback(
             `⚠️ Attendance Already Marked! Your team attendance is already marked (${initialTicket.teamName} · Scan #${scanNumber})`
           );
+          void notifyAdminEvent({
+            eventType: 'duplicate_scan',
+            title: `⚠️ Duplicate Scan #${scanNumber}: ${initialTicket.teamId}`,
+            summary: `Team "${initialTicket.teamName}" was scanned again by ${organizerName}.\nOriginally marked by: ${originalVerifiedBy || '—'}\nOriginal time: ${originalCheckinTime || '—'}`,
+            replyTo: session?.email || undefined,
+          });
         } else {
           soundFX.playSuccess();
           try {
@@ -1331,6 +1338,12 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
           setScanFeedback(
             `✅ Your team attendance is marked! ${initialTicket.teamName} (${initialTicket.teamId})`
           );
+          void notifyAdminEvent({
+            eventType: 'attendance_marked',
+            title: `✓ Attendance Marked: ${initialTicket.teamId}`,
+            summary: `Team "${initialTicket.teamName}" (${1 + initialCoDelegates} delegates) checked in by ${organizerName}.`,
+            replyTo: session?.email || undefined,
+          });
           try {
             confetti({ particleCount: 75, spread: 60, origin: { y: 0.5 } });
           } catch {}

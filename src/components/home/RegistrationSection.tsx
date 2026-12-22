@@ -38,6 +38,7 @@ import { SynoraApi } from '../../services/api';
 import {
   fetchEventConfig,
   notifyAdminEvent,
+  notifyAdminEventOnce,
   signInForRegistrationWithGoogleOAuth,
   signOutSupabaseAuth,
 } from '../../services/platformService';
@@ -1155,6 +1156,20 @@ export const RegistrationSection: React.FC<RegistrationSectionProps> = ({
       }
     }
     soundFX.playClick();
+    const stepLabels: Record<number, string> = {
+      1: 'Team & College',
+      2: 'Team Leader',
+      3: 'Co-Delegates',
+      4: collegeType === 'internal' ? 'SIMATS ID Card' : 'Payment & UTR',
+    };
+    if (verifiedGoogleEmail) {
+      notifyAdminEventOnce(`regstep:${verifiedGoogleEmail}:${currentStep}`, {
+        eventType: 'reg_step_completed',
+        title: `Reg Step ${currentStep} Completed (${stepLabels[currentStep] || 'Step'})`,
+        summary: `Team: ${teamName.trim() || '—'} · ${collegeType === 'internal' ? 'SIMATS Internal (₹0)' : `External (₹${totalFee})`}\nDelegates: ${totalDelegates} · College: ${collegeName.trim() || '—'}\nMoved to Step ${Math.min(currentStep + 1, 5)}/5`,
+        replyTo: verifiedGoogleEmail,
+      });
+    }
     setCurrentStep((prev) => Math.min(prev + 1, 5));
     setStepError(null);
   };

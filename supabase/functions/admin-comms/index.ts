@@ -69,6 +69,21 @@ const ALLOWED_EVENTS = new Set([
   'mentor_request',
   'project_submitted',
   'critical_error',
+  'user_logged_in',
+  'reg_step_completed',
+  'user_left',
+  'attendance_marked',
+  'duplicate_scan',
+  'pass_lookup',
+]);
+// High-frequency live-activity events go straight to Telegram only (keeps email inbox & Brevo quota clean)
+const TELEGRAM_ONLY_EVENTS = new Set([
+  'user_logged_in',
+  'reg_step_completed',
+  'user_left',
+  'attendance_marked',
+  'duplicate_scan',
+  'pass_lookup',
 ]);
 const STAFF_ROLES = new Set(['admin', 'coordinator']);
 const EMAIL_REGEX = /^[^\s@,;<>]+@[^\s@,;<>]+\.[^\s@,;<>]+$/;
@@ -705,7 +720,10 @@ Deno.serve(async (req: Request) => {
         return respond({ ok: false, message: 'Unsupported eventType.' }, 400);
       }
 
-      const ipLim = await checkLimit(adminClient, 'alert_ip', clientIp, 10, 600);
+      const isTelegramOnly = TELEGRAM_ONLY_EVENTS.has(eventType);
+      const ipLim = isTelegramOnly
+        ? await checkLimit(adminClient, 'tel_act_ip', clientIp, 60, 600)
+        : await checkLimit(adminClient, 'alert_ip', clientIp, 10, 600);
       if (!ipLim.ok) return respond({ ok: false, message: ipLim.message }, ipLim.status || 429);
 
       // Gate admin-only state-change confirmations to verified staff
@@ -725,6 +743,25 @@ Deno.serve(async (req: Request) => {
       const summary = String(body.summary || '').trim().slice(0, 2000);
       const replyToCandidate = authUser?.email || String(body.replyTo || '').trim().toLowerCase();
       const replyTo = EMAIL_REGEX.test(replyToCandidate) ? replyToCandidate : undefined;
+
+      if (isTelegramOnly) {
+        const telegramSent = await sendTelegramAlert({
+          title,
+          lines: [
+            summary || eventType.replace(/_/g, ' ').toUpperCase(),
+            replyTo ? `User: ${replyTo}` : '',
+          ].filter(Boolean),
+        });
+        return respond(
+          {
+            ok: telegramSent,
+            emailSent: false,
+            telegramSent,
+            message: telegramSent ? 'Live alert sent to Telegram.' : 'Telegram not configured or skipped.',
+          },
+          telegramSent ? 200 : 202
+        );
+      }
 
       const adminEmails = await resolveAdminRecipients(adminClient);
       if (adminEmails.length === 0) {
