@@ -39,10 +39,33 @@ function sanitizePathSegment(value: string, maxLen = 64): string {
 }
 
 function randomSuffix(): string {
-  if (typeof crypto !== 'undefined' && crypto.randomUUID) {
-    return crypto.randomUUID().slice(0, 8);
+  if (typeof globalThis !== 'undefined' && globalThis.crypto && globalThis.crypto.randomUUID) {
+    return globalThis.crypto.randomUUID().slice(0, 8);
   }
-  return Math.random().toString(36).slice(2, 10);
+  const bytes = new Uint8Array(4);
+  globalThis.crypto.getRandomValues(bytes);
+  return Array.from(bytes).map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+async function hasMatchingMagicBytes(file: Blob, mime: string): Promise<boolean> {
+  if (file.size < 12) return false;
+  const header = new Uint8Array(await file.slice(0, 12).arrayBuffer());
+  if (mime === 'image/png') {
+    return header[0] === 0x89 && header[1] === 0x50 && header[2] === 0x4e && header[3] === 0x47;
+  }
+  if (mime === 'image/jpeg') {
+    return header[0] === 0xff && header[1] === 0xd8 && header[2] === 0xff;
+  }
+  if (mime === 'image/webp') {
+    return (
+      header[0] === 0x52 && header[1] === 0x49 && header[2] === 0x46 && header[3] === 0x46 &&
+      header[8] === 0x57 && header[9] === 0x45 && header[10] === 0x42 && header[11] === 0x50
+    );
+  }
+  if (mime === 'application/pdf') {
+    return header[0] === 0x25 && header[1] === 0x50 && header[2] === 0x44 && header[3] === 0x46 && header[4] === 0x2d;
+  }
+  return false;
 }
 
 export function validateStorageUpload(
@@ -100,6 +123,10 @@ export async function uploadFileToStorage(
   const validation = validateStorageUpload(bucket, file);
   if (!validation.ok) {
     return { ok: false, message: validation.message };
+  }
+  const signatureOk = await hasMatchingMagicBytes(file, String(file.type || '').toLowerCase().trim());
+  if (!signatureOk) {
+    return { ok: false, message: 'File contents do not match the declared file type (rejected for security).' };
   }
 
   const safeFolder = sanitizePathSegment(folder, 48);

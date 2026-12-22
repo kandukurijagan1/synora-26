@@ -8,18 +8,61 @@
 
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.49.1';
 
-const corsHeaders = {
-  'Access-Control-Allow-Origin': Deno.env.get('ALLOWED_ORIGIN') || '*',
-  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
-  'Access-Control-Allow-Methods': 'POST, OPTIONS',
-};
+const DEFAULT_ALLOWED_ORIGINS = new Set([
+  'https://kandukurijagan1.github.io',
+  'http://localhost:5173',
+  'http://127.0.0.1:5173',
+]);
+
+function buildCorsHeaders(req: Request): Record<string, string> {
+  const configured = (Deno.env.get('ALLOWED_ORIGIN') || '')
+    .split(',')
+    .map((o) => o.trim())
+    .filter(Boolean);
+  const reqOrigin = (req.headers.get('origin') || '').trim();
+  const allowed =
+    configured.length > 0
+      ? configured.includes('*')
+        ? '*'
+        : configured.includes(reqOrigin)
+          ? reqOrigin
+          : configured[0]
+      : DEFAULT_ALLOWED_ORIGINS.has(reqOrigin)
+        ? reqOrigin
+        : 'https://kandukurijagan1.github.io';
+  return {
+    'Access-Control-Allow-Origin': allowed,
+    'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
+    'Access-Control-Allow-Methods': 'POST, OPTIONS',
+    Vary: 'Origin',
+  };
+}
 
 const ALLOWED_ROLES = new Set(['admin', 'verifier', 'coordinator']);
 const ALLOWED_MIME_TYPES = new Set(['application/zip', 'application/pdf', 'image/png', 'image/jpeg']);
 const MAX_ATTACHMENTS = 10;
 const MAX_SINGLE_BYTES = 10 * 1024 * 1024; // 10 MB decoded (supports 4-member 300 DPI ZIP)
 const MAX_TOTAL_BYTES = 15 * 1024 * 1024; // 15 MB total decoded
+const MAX_RAW_REQUEST_BYTES = 22 * 1024 * 1024; // 22 MB raw JSON envelope cap
 const DUPLICATE_WINDOW_MS = 2 * 60 * 1000; // 2 minutes anti-duplicate dispatch window
+
+function hasExpectedMagicPrefix(base64: string, mime: string): boolean {
+  try {
+    const sample = atob(base64.slice(0, 16));
+    if (sample.length < 4) return false;
+    const b0 = sample.charCodeAt(0);
+    const b1 = sample.charCodeAt(1);
+    const b2 = sample.charCodeAt(2);
+    const b3 = sample.charCodeAt(3);
+    if (mime === 'application/zip') return b0 === 0x50 && b1 === 0x4b;
+    if (mime === 'application/pdf') return sample.length >= 5 && b0 === 0x25 && b1 === 0x50 && b2 === 0x44 && b3 === 0x46 && sample.charCodeAt(4) === 0x2d;
+    if (mime === 'image/png') return b0 === 0x89 && b1 === 0x50 && b2 === 0x4e && b3 === 0x47;
+    if (mime === 'image/jpeg') return b0 === 0xff && b1 === 0xd8 && b2 === 0xff;
+    return false;
+  } catch {
+    return false;
+  }
+}
 
 function hasZipMagicPrefix(base64: string): boolean {
   // Base64 for bytes 0x50 0x4B ('PK') starts with 'UEs'
@@ -76,19 +119,21 @@ function estimateBase64Bytes(base64: string): number {
   return Math.max(0, Math.floor((stripped.length * 3) / 4) - padding);
 }
 
-function jsonResponse(body: Record<string, unknown>, status: number): Response {
+function jsonResponse(body: Record<string, unknown>, status: number, corsHeaders: Record<string, string>): Response {
   return new Response(JSON.stringify(body), {
     status,
-    headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+    headers: { ...corsHeaders, 'Content-Type': 'application/json', 'X-Content-Type-Options': 'nosniff' },
   });
 }
 
 Deno.serve(async (req: Request) => {
+  const corsHeaders = buildCorsHeaders(req);
+  const respond = (body: Record<string, unknown>, status: number) => jsonResponse(body, status, corsHeaders);
   if (req.method === 'OPTIONS') {
     return new Response('ok', { headers: corsHeaders });
   }
   if (req.method !== 'POST') {
-    return jsonResponse({ success: false, message: 'Method not allowed.' }, 405);
+    return respond({ success: false, message: 'Method not allowed.' }, 405);
   }
 
   try {
@@ -97,17 +142,17 @@ Deno.serve(async (req: Request) => {
     const anonKey = Deno.env.get('SUPABASE_ANON_KEY') || '';
 
     if (!supabaseUrl || !adminKey) {
-      return jsonResponse({ success: false, message: 'Server configuration incomplete.' }, 500);
+      return respond({ success: false, message: 'Server configuration incomplete.' }, 500);
     }
 
     // 1. Require a real Supabase Auth Bearer JWT (reject publishable key alone)
     const authHeader = req.headers.get('authorization') || '';
     if (!authHeader.toLowerCase().startsWith('bearer ')) {
-      return jsonResponse({ success: false, message: 'Authentication required.' }, 401);
+      return respond({ success: false, message: 'Authentication required.' }, 401);
     }
     const jwt = authHeader.slice(7).trim();
     if (!jwt || jwt === anonKey) {
-      return jsonResponse({ success: false, message: 'Invalid organizer session token.' }, 401);
+      return respond({ success: false, message: 'Invalid organizer session token.' }, 401);
     }
 
     const adminClient = createClient(supabaseUrl, adminKey, {
@@ -116,31 +161,38 @@ Deno.serve(async (req: Request) => {
 
     const { data: userData, error: authErr } = await adminClient.auth.getUser(jwt);
     if (authErr || !userData?.user?.email) {
-      return jsonResponse({ success: false, message: 'Session expired or invalid.' }, 401);
+      return respond({ success: false, message: 'Session expired or invalid.' }, 401);
     }
 
     const actorEmail = userData.user.email.trim().toLowerCase();
 
-    // 2. Verify organizer role from database (server-side RBAC)
+    // 2. Verify organizer role from database (server-side RBAC, null-safe check before reading role)
     const { data: accessRow, error: accessErr } = await adminClient
       .from('organizer_access')
       .select('role')
       .eq('email', actorEmail)
       .maybeSingle();
 
+    if (accessErr || !accessRow) {
+      return respond({ success: false, message: 'Forbidden: insufficient certificate dispatch permission.' }, 403);
+    }
     const actorRole = String(accessRow.role || '').toLowerCase();
     const isAdmin = actorRole === 'admin';
-    if (accessErr || !accessRow || !ALLOWED_ROLES.has(actorRole)) {
-      return jsonResponse({ success: false, message: 'Forbidden: insufficient certificate dispatch permission.' }, 403);
+    if (!ALLOWED_ROLES.has(actorRole)) {
+      return respond({ success: false, message: 'Forbidden: insufficient certificate dispatch permission.' }, 403);
     }
 
-    // 3. Parse & validate payload (recipient email ALWAYS comes from database)
+    // 3. Parse & validate payload with both header AND actual body length caps (blocks chunked bypass)
     const contentLength = Number(req.headers.get('content-length') || '0');
-    if (contentLength > 20 * 1024 * 1024) {
-      return jsonResponse({ success: false, message: 'Request payload exceeds maximum allowed size.' }, 413);
+    if (contentLength > MAX_RAW_REQUEST_BYTES) {
+      return respond({ success: false, message: 'Request payload exceeds maximum allowed size.' }, 413);
+    }
+    const rawBody = await req.text();
+    if (rawBody.length > MAX_RAW_REQUEST_BYTES) {
+      return respond({ success: false, message: 'Request payload exceeds maximum allowed size.' }, 413);
     }
 
-    const body = (await req.json()) as RequestBody;
+    const body = JSON.parse(rawBody) as RequestBody;
     const teamId = String(body?.teamId || '').trim().toUpperCase();
     const attachments = Array.isArray(body?.attachments) ? body.attachments : [];
     const eventName = String(body?.eventName || "CRISPR '26").trim().slice(0, 80);
@@ -148,11 +200,11 @@ Deno.serve(async (req: Request) => {
     const allowIneligible = Boolean(body?.allowIneligible) && isAdmin;
     const forceResend = Boolean(body?.forceResend) && isAdmin;
 
-    if (!teamId || attachments.length === 0) {
-      return jsonResponse({ success: false, message: 'Missing teamId or certificate attachments.' }, 400);
+    if (!/^[A-Z0-9-]{4,32}$/.test(teamId) || attachments.length === 0) {
+      return respond({ success: false, message: 'Missing valid teamId or certificate attachments.' }, 400);
     }
     if (attachments.length > MAX_ATTACHMENTS) {
-      return jsonResponse({ success: false, message: `Too many attachments (max ${MAX_ATTACHMENTS}).` }, 400);
+      return respond({ success: false, message: `Too many attachments (max ${MAX_ATTACHMENTS}).` }, 400);
     }
 
     let totalBytes = 0;
@@ -161,7 +213,7 @@ Deno.serve(async (req: Request) => {
       const a = attachments[i];
       const mime = String(a?.mimeType || '').toLowerCase().trim();
       if (!ALLOWED_MIME_TYPES.has(mime)) {
-        return jsonResponse({ success: false, message: `Unsupported attachment type: ${mime || 'unknown'}.` }, 400);
+        return respond({ success: false, message: 'Unsupported attachment MIME type.' }, 400);
       }
       const rawB64 = String(a?.base64Data || '').includes(',')
         ? String(a.base64Data).split(',')[1]
@@ -169,14 +221,14 @@ Deno.serve(async (req: Request) => {
       const cleanB64 = rawB64.replace(/\s+/g, '');
       const sizeBytes = estimateBase64Bytes(cleanB64);
       if (sizeBytes <= 0 || sizeBytes > MAX_SINGLE_BYTES) {
-        return jsonResponse({ success: false, message: 'Attachment exceeds 10 MB limit or is empty.' }, 400);
+        return respond({ success: false, message: 'Attachment exceeds 10 MB limit or is empty.' }, 400);
       }
-      if (mime === 'application/zip' && !hasZipMagicPrefix(cleanB64)) {
-        return jsonResponse({ success: false, message: 'Invalid ZIP archive file.' }, 400);
+      if ((mime === 'application/zip' && !hasZipMagicPrefix(cleanB64)) || !hasExpectedMagicPrefix(cleanB64, mime)) {
+        return respond({ success: false, message: 'Attachment file signature does not match declared MIME type.' }, 400);
       }
       totalBytes += sizeBytes;
       if (totalBytes > MAX_TOTAL_BYTES) {
-        return jsonResponse({ success: false, message: 'Combined attachments exceed 15 MB limit.' }, 400);
+        return respond({ success: false, message: 'Combined attachments exceed 15 MB limit.' }, 400);
       }
       sanitizedAttachments.push({
         name: sanitizeFileName(a.name, i),
@@ -193,7 +245,7 @@ Deno.serve(async (req: Request) => {
       .maybeSingle();
 
     if (teamErr || !teamRow) {
-      return jsonResponse({ success: false, message: 'Team record not found.' }, 404);
+      return respond({ success: false, message: 'Team record not found.' }, 404);
     }
 
     const isTeamEligible =
@@ -202,7 +254,7 @@ Deno.serve(async (req: Request) => {
       teamRow.certificate_status === 'issued';
 
     if (!isTeamEligible && !allowIneligible) {
-      return jsonResponse({
+      return respond({
         success: false,
         code: 'NOT_ELIGIBLE',
         message: 'Team is not eligible for certificate email dispatch (requires check-in, locked problem statement, and issued certificate). Admins can enable "Allow Non-Eligible" to override.',
@@ -212,7 +264,7 @@ Deno.serve(async (req: Request) => {
     if (teamRow.certificate_emailed_at && !forceResend) {
       const lastSent = new Date(teamRow.certificate_emailed_at).getTime();
       if (!Number.isNaN(lastSent) && Date.now() - lastSent < DUPLICATE_WINDOW_MS) {
-        return jsonResponse({
+        return respond({
           success: false,
           code: 'DUPLICATE_DISPATCH',
           message: 'Certificates were recently dispatched for this team. Use Resend (Admin) or wait 2 minutes.',
@@ -230,7 +282,7 @@ Deno.serve(async (req: Request) => {
     );
     const participantsLabel = participantNames.join(', ');
     if (!recipientEmail || !recipientEmail.includes('@')) {
-      return jsonResponse({ success: false, message: 'No valid leader email on file for this team.' }, 422);
+      return respond({ success: false, message: 'No valid leader email on file for this team.' }, 422);
     }
 
     const collegeMailerUrl = (Deno.env.get('COLLEGE_MAILER_URL') || '').trim();
@@ -535,7 +587,7 @@ Deno.serve(async (req: Request) => {
         console.error('Brevo error:', brevoRes.status, errorMsg.slice(0, 300));
       }
     } else {
-      return jsonResponse({
+      return respond({
         success: false,
         code: 'NO_PROVIDER',
         message: 'Email provider is not configured on the Edge Function.',
@@ -564,7 +616,7 @@ Deno.serve(async (req: Request) => {
         .eq('team_id', teamId);
     }
 
-    return jsonResponse(
+    return respond(
       {
         success: sent,
         provider: loggedProvider,
@@ -573,14 +625,12 @@ Deno.serve(async (req: Request) => {
           ? `${forceResend ? 'Resent' : 'Delivered'} ${hasZip ? 'certificate ZIP' : `${sanitizedAttachments.length} certificate(s)`} to ${recipientEmail} via ${provider}${
               !isTeamEligible && allowIneligible ? ' [admin override]' : ''
             }${typeof remainingQuota === 'number' ? ` (${remainingQuota} emails left today)` : ''}.`
-          : errorMsg
-            ? `Email dispatch failed (${provider}): ${errorMsg.slice(0, 180)}`
-            : 'Email provider rejected the dispatch request.',
+          : 'Email provider rejected the dispatch request. Check Edge Function logs for details.',
       },
       sent ? 200 : 502
     );
   } catch (err) {
     console.error('send-certificate-email error:', err);
-    return jsonResponse({ success: false, message: 'Internal error while dispatching certificates.' }, 500);
+    return respond({ success: false, message: 'Internal error while dispatching certificates.' }, 500);
   }
 });

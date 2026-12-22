@@ -74,18 +74,15 @@ export function generateSecureTeamId(): string {
   const charset = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
   let block1 = '';
   let block2 = '';
-  if (typeof window !== 'undefined' && window.crypto && window.crypto.getRandomValues) {
+  if (typeof globalThis !== 'undefined' && globalThis.crypto && globalThis.crypto.getRandomValues) {
     const buffer = new Uint8Array(8);
-    window.crypto.getRandomValues(buffer);
+    globalThis.crypto.getRandomValues(buffer);
     for (let i = 0; i < 4; i++) {
       block1 += charset[buffer[i] % charset.length];
       block2 += charset[buffer[i + 4] % charset.length];
     }
   } else {
-    for (let i = 0; i < 4; i++) {
-      block1 += charset[Math.floor(Math.random() * charset.length)];
-      block2 += charset[Math.floor(Math.random() * charset.length)];
-    }
+    throw new Error('Cryptographically secure random generator is unavailable.');
   }
   return `SYN26-${block1}-${block2}`;
 }
@@ -312,8 +309,9 @@ export class SynoraApi {
   public static setScriptUrl(url: string): void {
     try {
       if (typeof window !== 'undefined') {
-        if (url && url.trim().startsWith('http')) {
-          localStorage.setItem(CUSTOM_SCRIPT_URL_KEY, url.trim());
+        const clean = (url || '').trim();
+        if (clean && /^https:\/\/script\.google\.com\/macros\/s\/[A-Za-z0-9_-]+\/exec(?:\?.*)?$/.test(clean)) {
+          localStorage.setItem(CUSTOM_SCRIPT_URL_KEY, clean);
         } else {
           localStorage.removeItem(CUSTOM_SCRIPT_URL_KEY);
         }

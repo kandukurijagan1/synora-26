@@ -92,40 +92,84 @@ function hashEvaluatorPin(pin, salt) {
   return "sha256$" + salt + "$" + sha256Hex(pepper + ":" + salt + ":" + String(pin || "").trim());
 }
 
+function sanitizeSheetCell(value) {
+  var s = String(value === null || value === undefined ? "" : value);
+  if (/^[=+\-@\t\r]/.test(s)) {
+    return "'" + s;
+  }
+  return s;
+}
+
+function getEvaluatorSessionVersion(judgeId) {
+  if (!judgeId) return "1";
+  var key = "eval_ver_" + sha256Hex(String(judgeId).trim().toUpperCase());
+  try {
+    return PropertiesService.getScriptProperties().getProperty(key) || "1";
+  } catch (e) {
+    return "1";
+  }
+}
+
+function bumpEvaluatorSessionVersion(judgeId) {
+  if (!judgeId) return;
+  var key = "eval_ver_" + sha256Hex(String(judgeId).trim().toUpperCase());
+  try {
+    var nextVer = Utilities.getUuid().replace(/-/g, "").slice(0, 12);
+    PropertiesService.getScriptProperties().setProperty(key, nextVer);
+  } catch (e) {
+    Logger.log("Could not rotate evaluator session version.");
+  }
+}
+
 function verifyEvaluatorPinHash(storedValue, enteredPin) {
   var raw = String(storedValue || "").trim();
   var candidate = String(enteredPin || "").trim();
   if (!raw || !candidate) return false;
-  if (raw.indexOf("sha256$") === 0) {
-    var parts = raw.split("$");
-    if (parts.length !== 3) return false;
-    var computed = hashEvaluatorPin(candidate, parts[1]);
-    return constantTimeEquals(computed, raw);
-  }
-  // Legacy plaintext row migration support only when exact match succeeds
-  return constantTimeEquals(raw, candidate);
+  // SECURITY: Strictly reject legacy plaintext PIN rows; only salted SHA-256 hashes are accepted.
+  if (raw.indexOf("sha256$") !== 0) return false;
+  var parts = raw.split("$");
+  if (parts.length !== 3 || !parts[1] || !parts[2]) return false;
+  var computed = hashEvaluatorPin(candidate, parts[1]);
+  return constantTimeEquals(computed, raw);
 }
 
 function generateSecureNumericOtp(length) {
-  var digits = "";
-  var count = length || 6;
-  var source = Utilities.getUuid().replace(/-/g, "") + Utilities.getUuid().replace(/-/g, "") + new Date().getTime().toString(16);
-  var hash = sha256Hex(source + ":" + Math.random());
-  var val = parseInt(hash.substring(0, 12), 16) % Math.pow(10, count);
-  digits = String(val);
-  while (digits.length < count) digits = "0" + digits;
-  return digits;
+  var count = Math.max(6, Math.min(8, parseInt(length, 10) || 6));
+  var ceiling = Math.pow(10, count);
+  var secret = getSecret('SESSION_SECRET', '');
+  // Rejection sampling over CSPRNG UUIDv4 + HMAC-SHA256 eliminates Math.random() and modulo bias
+  var maxUnbiased = Math.floor(0xffffffff / ceiling) * ceiling;
+  for (var attempt = 0; attempt < 20; attempt++) {
+    var seed = Utilities.getUuid() + ":" + Utilities.getUuid() + ":" + Utilities.getUuid();
+    var macBytes = secret
+      ? Utilities.computeHmacSha256Signature(seed, secret)
+      : Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, seed, Utilities.Charset.UTF_8);
+    var num =
+      (((macBytes[0] & 0xff) * 16777216) +
+        ((macBytes[1] & 0xff) * 65536) +
+        ((macBytes[2] & 0xff) * 256) +
+        (macBytes[3] & 0xff)) >>> 0;
+    if (num < maxUnbiased) {
+      var digits = String(num % ceiling);
+      while (digits.length < count) digits = "0" + digits;
+      return digits;
+    }
+  }
+  throw new Error("Secure OTP generation failed.");
 }
 
 function issueServerSession(profile) {
-  var token = "SES-" + Utilities.getUuid() + "-" + Utilities.getUuid().slice(0, 8);
-  var ttlSeconds = (profile.role === "judge") ? 6 * 3600 : 4 * 3600;
+  var token = "SES-" + Utilities.getUuid() + "-" + Utilities.getUuid().slice(0, 12);
+  var role = String(profile.role || "").toLowerCase();
+  var ttlSeconds = (role === "judge") ? 4 * 3600 : 2 * 3600;
+  var judgeId = String(profile.judgeId || "");
   var sessionObj = {
-    role: String(profile.role || "").toLowerCase(),
+    role: role,
     email: String(profile.email || "").toLowerCase(),
     name: String(profile.name || "Authorized User"),
-    judgeId: profile.judgeId || "",
+    judgeId: judgeId,
     assignedTrack: profile.assignedTrack || "",
+    sessionVer: role === "judge" && judgeId ? getEvaluatorSessionVersion(judgeId) : "1",
     issuedAt: new Date().getTime(),
     expiresAt: new Date().getTime() + ttlSeconds * 1000
   };
@@ -142,6 +186,10 @@ function getAuthenticatedSession(params) {
     if (!raw) return null;
     var parsed = JSON.parse(raw);
     if (!parsed || !parsed.expiresAt || new Date().getTime() > parsed.expiresAt) return null;
+    if (parsed.role === "judge" && parsed.judgeId) {
+      var currentVer = getEvaluatorSessionVersion(parsed.judgeId);
+      if (parsed.sessionVer !== currentVer) return null;
+    }
     return parsed;
   } catch (e) {
     return null;
@@ -187,7 +235,7 @@ function requireAuthorizedRequest(allowedRoles, params, e, postData) {
   if (expectedKey && receivedKey && constantTimeEquals(receivedKey, expectedKey)) {
     return {
       ok: true,
-      session: { role: "superadmin", name: "Admin Passcode", email: getSecret('PRIMARY_ADMIN_EMAIL', 'kandukurijagan99@gmail.com'), judgeId: "ADMIN" }
+      session: { role: "superadmin", name: "Admin Passcode", email: getSecret('PRIMARY_ADMIN_EMAIL', ''), judgeId: "ADMIN" }
     };
   }
 
@@ -302,14 +350,15 @@ function runInitialSetup() {
   setupEvaluatorHeaders(evalUserSheet);
   Logger.log("✅ Verified Evaluators Sheet ('" + CONFIG.EVALUATORS_SHEET + "') with 10 management columns.");
 
-  // 5. Ensure Drive Folder for Receipts exists
+  // 5. Ensure PRIVATE Drive Folder for Receipts exists (NEVER publicly shared)
   var folderUrl = "";
   try {
     var folders = DriveApp.getFoldersByName(CONFIG.DRIVE_FOLDER_NAME);
     var folder = folders.hasNext() ? folders.next() : DriveApp.createFolder(CONFIG.DRIVE_FOLDER_NAME);
-    folder.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
+    folder.setSharing(DriveApp.Access.PRIVATE, DriveApp.Permission.NONE);
+    PropertiesService.getScriptProperties().setProperty("RECEIPT_FOLDER_ID", folder.getId());
     folderUrl = folder.getUrl();
-    Logger.log("✅ Drive folder for receipts verified: " + folderUrl);
+    Logger.log("✅ Private (Restricted) Drive folder for receipts verified.");
   } catch (e) {
     Logger.log("Drive folder note: " + e.toString());
   }
@@ -367,7 +416,7 @@ function testPassLookup() {
       Logger.log("✅ Found Team [" + testIds[t] + "]:");
       Logger.log("   - Team Name: " + found.teamName);
       Logger.log("   - College: " + found.college);
-      Logger.log("   - Leader: " + found.leaderName + " (" + found.leaderEmail + " | " + found.leaderPhone + ")");
+      Logger.log("   - Leader: " + found.leaderName + " (PII redacted from logs)");
       Logger.log("   - Members: " + JSON.stringify(found.members));
       Logger.log("   - Fee: ₹" + found.totalFee);
       break;
@@ -375,10 +424,7 @@ function testPassLookup() {
   }
 
   if (!found) {
-    found = findTicketByIdOrEmail(ss, "kandukurijagan7@gmail.com");
-    if (found) {
-      Logger.log("✅ Found Team by Email [kandukurijagan7@gmail.com]: " + found.teamName);
-    }
+    Logger.log("ℹ️ Set a synthetic test email inside testPassLookup() when testing email lookup.");
   }
 
   return JSON.stringify(found);
@@ -2954,18 +3000,33 @@ function handleAdminLogin(ss, params, callback) {
   var userId = String(params.userId || params.username || params.user || "").trim();
   var password = String(params.password || params.pass || params.adminKey || "").trim();
 
+  var cache = CacheService.getScriptCache();
+  var acctKey = "adm_fail_" + sha256Hex((userId || "passcode").toLowerCase());
+  var globalKey = "adm_fail_global";
+  var acctFails = parseInt(cache.get(acctKey) || "0", 10);
+  var globalFails = parseInt(cache.get(globalKey) || "0", 10);
+  if (acctFails >= 5 || globalFails >= 30) {
+    return createJsonResponse({
+      status: "rate_limited",
+      message: "Too many failed login attempts. Please try again in 15 minutes."
+    }, callback);
+  }
+
   var configuredPasscode = getSecret('ADMIN_PASSCODE', '');
   var passcodeValid = Boolean(configuredPasscode && password && constantTimeEquals(password, configuredPasscode));
   var credentialsValid = validateMasterAdmin(userId, password);
 
   if (!credentialsValid && !passcodeValid) {
+    cache.put(acctKey, String(acctFails + 1), 900);
+    cache.put(globalKey, String(globalFails + 1), 900);
     return createJsonResponse({
       status: "unauthorized",
-      message: "Invalid admin credentials. Ensure Script Properties are configured."
+      message: "Invalid admin credentials."
     }, callback);
   }
 
-  var primaryEmail = getSecret('PRIMARY_ADMIN_EMAIL', 'kandukurijagan99@gmail.com');
+  cache.remove(acctKey);
+  var primaryEmail = getSecret('PRIMARY_ADMIN_EMAIL', '');
   var issued = issueServerSession({
     role: "superadmin",
     email: primaryEmail,
@@ -3097,18 +3158,18 @@ function handleAddEvaluator(ss, params, callback) {
     var id = String(params.id || params.evaluatorId || "").trim().toUpperCase();
     if (!id) {
       var initials = name.split(" ").map(function(w) { return w.charAt(0); }).join("").toUpperCase().replace(/[^A-Z]/g, "").slice(0, 4);
-      var rand = Math.floor(10 + Math.random() * 90);
-      id = "JURY-" + (initials || "EVAL") + rand;
+      var suffix = Utilities.getUuid().replace(/-/g, "").slice(0, 4).toUpperCase();
+      id = "JURY-" + (initials || "EVAL") + suffix;
     }
 
     var role = String(params.role || "Faculty Evaluator").trim();
     var department = String(params.department || "Dept. of Medical Biotechnology").trim();
     var track = String(params.assignedTrack || params.track || "All Tracks / Cross-Domain").trim();
     var pin = String(params.pin || params.password || "").trim();
-    if (pin.length < 4) {
-      return createJsonResponse({ status: "error", message: "Evaluator PIN must be at least 4 characters." }, callback);
+    if (pin.length < 6) {
+      return createJsonResponse({ status: "error", message: "Evaluator PIN must be at least 6 characters." }, callback);
     }
-    var pinSalt = Utilities.getUuid().replace(/-/g, "").slice(0, 12);
+    var pinSalt = Utilities.getUuid().replace(/-/g, "").slice(0, 16);
     var storedPinHash = hashEvaluatorPin(pin, pinSalt);
     var avatar = String(params.avatar || "⚖️").trim();
     var now = formatISTDateTime(new Date());
@@ -3138,7 +3199,8 @@ function handleAddEvaluator(ss, params, callback) {
 
     if (foundRowIndex > 0) {
       sheet.getRange(foundRowIndex, 1, 1, rowValues.length).setValues([rowValues]);
-      Logger.log("✅ Updated evaluator row for " + id + " (Row " + foundRowIndex + ")");
+      bumpEvaluatorSessionVersion(id);
+      Logger.log("✅ Updated evaluator row for " + id + " (previous sessions invalidated).");
     } else {
       sheet.appendRow(rowValues);
       Logger.log("✅ Appended new evaluator " + id + " to Evaluators_CRISPR26.");
@@ -3212,7 +3274,8 @@ function handleDeleteEvaluator(ss, params, callback) {
 
     if (deletedRowIndex > 0) {
       sheet.deleteRow(deletedRowIndex);
-      Logger.log("✅ Deleted evaluator row " + deletedRowIndex + " (" + evaluatorId + ")");
+      bumpEvaluatorSessionVersion(evaluatorId);
+      Logger.log("✅ Deleted evaluator " + evaluatorId + " and invalidated active sessions.");
 
       // ⚡ Invalidate RAM cache so deletion reflects instantly
       try { CacheService.getScriptCache().remove("cache_evaluators_v2"); } catch (cErr) {}
@@ -3300,15 +3363,22 @@ function handleVerifyEvaluatorLogin(ss, params, callback) {
     }
 
     if (match.status === "REVOKED") {
+      cache.put(rateKey, String(failCount + 1), 600);
       return createJsonResponse({
         status: "error",
-        message: "Access Revoked: this evaluator profile has been deactivated."
+        message: "Invalid judge credentials."
       }, callback);
     }
 
-    var adminPasscode = getSecret('ADMIN_PASSCODE', '');
-    var pinMatched = verifyEvaluatorPinHash(match.pinStored, pin) ||
-                     (adminPasscode && constantTimeEquals(pin, adminPasscode));
+    if (match.pinStored.indexOf("sha256$") !== 0) {
+      return createJsonResponse({
+        status: "error",
+        message: "Password reset required: contact the organizer to migrate this evaluator account."
+      }, callback);
+    }
+
+    // SECURITY: Strictly hashed PIN verification only (no plaintext fallback or ADMIN_PASSCODE impersonation)
+    var pinMatched = verifyEvaluatorPinHash(match.pinStored, pin);
 
     if (!pinMatched) {
       cache.put(rateKey, String(failCount + 1), 600);
@@ -3319,11 +3389,6 @@ function handleVerifyEvaluatorLogin(ss, params, callback) {
     }
 
     cache.remove(rateKey);
-    // Seamlessly upgrade legacy plaintext PIN row to salted SHA-256 hash on login
-    if (match.pinStored.indexOf("sha256$") !== 0 && verifyEvaluatorPinHash(match.pinStored, pin)) {
-      var upgradeSalt = Utilities.getUuid().replace(/-/g, "").slice(0, 12);
-      sheet.getRange(match.rowIndex, 6).setValue(hashEvaluatorPin(pin, upgradeSalt));
-    }
 
     var issued = issueServerSession({
       role: "judge",
@@ -3354,11 +3419,44 @@ function handleVerifyEvaluatorLogin(ss, params, callback) {
   }
 }
 
+/**
+ * One-time admin maintenance function to hash any legacy plaintext evaluator PIN rows
+ * or mark empty/short rows as RESET_REQUIRED. Run manually from the Apps Script Editor.
+ */
+function migrateLegacyEvaluatorPins() {
+  var ss = getSpreadsheet();
+  if (!ss) throw new Error("Spreadsheet unavailable.");
+  var sheet = ss.getSheetByName(CONFIG.EVALUATORS_SHEET || "Evaluators_CRISPR26");
+  if (!sheet || sheet.getLastRow() <= 1) return { migrated: 0, flagged: 0 };
+  var values = sheet.getDataRange().getValues();
+  var migrated = 0;
+  var flagged = 0;
+  for (var i = 1; i < values.length; i++) {
+    var stored = String(values[i][5] || "").trim();
+    var evalId = String(values[i][0] || "").trim();
+    if (!evalId || stored.indexOf("sha256$") === 0) continue;
+    if (stored.length >= 6) {
+      var salt = Utilities.getUuid().replace(/-/g, "").slice(0, 16);
+      sheet.getRange(i + 1, 6).setValue(hashEvaluatorPin(stored, salt));
+      bumpEvaluatorSessionVersion(evalId);
+      migrated++;
+    } else {
+      sheet.getRange(i + 1, 6).setValue("RESET_REQUIRED");
+      sheet.getRange(i + 1, 7).setValue("REVOKED");
+      bumpEvaluatorSessionVersion(evalId);
+      flagged++;
+    }
+  }
+  try { CacheService.getScriptCache().remove("cache_evaluators_v2"); } catch (e) {}
+  Logger.log("Evaluator PIN migration complete: migrated=" + migrated + ", resetRequired=" + flagged);
+  return { migrated: migrated, flagged: flagged };
+}
+
 // ─── ADMIN AUTHORIZED EMAIL & SERVER-SIDE OTP HANDLERS ───────────────
 function getAuthorizedAdminEmails() {
   var configured = getSecret('AUTHORIZED_ADMIN_EMAILS', '');
-  var primary = getSecret('PRIMARY_ADMIN_EMAIL', 'kandukurijagan99@gmail.com').toLowerCase();
-  var list = [primary];
+  var primary = getSecret('PRIMARY_ADMIN_EMAIL', '').toLowerCase();
+  var list = primary ? [primary] : [];
   if (configured) {
     var parts = configured.split(',');
     for (var i = 0; i < parts.length; i++) {
@@ -3385,38 +3483,59 @@ function isAuthorizedAdminEmail(email) {
 function handleSendAdminOtp(ss, params, callback) {
   params = params || {};
   var email = String(params.email || "").trim().toLowerCase();
-  var name = String(params.name || "Organizer").trim();
+  var name = String(params.name || "Organizer").trim().slice(0, 80);
 
-  if (!isAuthorizedAdminEmail(email)) {
-    return createJsonResponse({
-      status: "unauthorized",
-      message: "Access Denied: email is not registered as an authorized organizer."
-    }, callback);
+  var neutralResponse = {
+    status: "success",
+    message: "If this email is authorized, a 6-digit security code has been dispatched."
+  };
+
+  if (!email || email.indexOf("@") === -1) {
+    return createJsonResponse(neutralResponse, callback);
   }
 
   var cache = CacheService.getScriptCache();
-  var rateKey = "otp_rl_" + sha256Hex(email);
-  var reqCount = parseInt(cache.get(rateKey) || "0", 10);
-  if (reqCount >= 5) {
+  var globalKey = "otp_global_rl";
+  var globalCount = parseInt(cache.get(globalKey) || "0", 10);
+  if (globalCount >= 60) {
     return createJsonResponse({
       status: "rate_limited",
       message: "Too many OTP requests. Please wait 15 minutes before trying again."
     }, callback);
   }
+  cache.put(globalKey, String(globalCount + 1), 900);
+
+  var emailHash = sha256Hex(email);
+  var rateKey = "otp_rl_" + emailHash;
+  var cooldownKey = "otp_cd_" + emailHash;
+  var reqCount = parseInt(cache.get(rateKey) || "0", 10);
+  if (reqCount >= 5 || cache.get(cooldownKey)) {
+    return createJsonResponse({
+      status: "rate_limited",
+      message: "Too many OTP requests. Please wait before trying again."
+    }, callback);
+  }
+  cache.put(rateKey, String(reqCount + 1), 900);
+  cache.put(cooldownKey, "1", 60);
+
+  // Prevent user enumeration: never reveal whether the email is on the allowlist
+  if (!isAuthorizedAdminEmail(email)) {
+    return createJsonResponse(neutralResponse, callback);
+  }
 
   // ALWAYS generate OTP strictly on the server (ignore any caller-provided otp)
   var otp = generateSecureNumericOtp(6);
-  var otpSalt = Utilities.getUuid().replace(/-/g, "").slice(0, 12);
-  var otpHash = sha256Hex(otpSalt + ":" + email + ":" + otp);
+  var otpSalt = Utilities.getUuid().replace(/-/g, "").slice(0, 16);
+  var otpHash = sha256Hex(getSecret('SESSION_SECRET', '') + ":" + otpSalt + ":" + email + ":" + otp);
   var expiresAt = new Date().getTime() + 5 * 60 * 1000;
 
-  cache.put("otp_store_" + sha256Hex(email), JSON.stringify({
+  // Invalidate any prior OTP immediately by overwriting storeKey
+  cache.put("otp_store_" + emailHash, JSON.stringify({
     salt: otpSalt,
     hash: otpHash,
     expiresAt: expiresAt,
     attempts: 0
   }), 300);
-  cache.put(rateKey, String(reqCount + 1), 900);
 
   try {
     var subject = "CRISPR '26 Organizer Terminal - Security Access Code";
@@ -3432,12 +3551,9 @@ function handleSendAdminOtp(ss, params, callback) {
       body: body
     });
 
-    return createJsonResponse({
-      status: "success",
-      message: "Security code dispatched to authorized email inbox."
-    }, callback);
+    return createJsonResponse(neutralResponse, callback);
   } catch (mailErr) {
-    Logger.log("❌ handleSendAdminOtp mail error: " + mailErr.toString());
+    Logger.log("❌ handleSendAdminOtp mail dispatch failed.");
     return createJsonResponse({
       status: "error",
       message: "Failed to dispatch security code email."
@@ -3453,7 +3569,7 @@ function handleVerifyAdminOtp(ss, params, callback) {
   if (!isAuthorizedAdminEmail(email) || enteredOtp.length !== 6) {
     return createJsonResponse({
       status: "unauthorized",
-      message: "Invalid verification request."
+      message: "Invalid or expired verification code."
     }, callback);
   }
 
@@ -3463,7 +3579,7 @@ function handleVerifyAdminOtp(ss, params, callback) {
   if (!raw) {
     return createJsonResponse({
       status: "error",
-      message: "No active OTP found or code expired. Please request a new code."
+      message: "Invalid or expired verification code."
     }, callback);
   }
 
@@ -3472,7 +3588,7 @@ function handleVerifyAdminOtp(ss, params, callback) {
     cache.remove(storeKey);
     return createJsonResponse({
       status: "error",
-      message: "Security OTP has expired. Please request a new code."
+      message: "Invalid or expired verification code."
     }, callback);
   }
 
@@ -3484,21 +3600,21 @@ function handleVerifyAdminOtp(ss, params, callback) {
     }, callback);
   }
 
-  var expectedHash = sha256Hex(record.salt + ":" + email + ":" + enteredOtp);
+  var expectedHash = sha256Hex(getSecret('SESSION_SECRET', '') + ":" + record.salt + ":" + email + ":" + enteredOtp);
   if (!constantTimeEquals(expectedHash, record.hash)) {
     record.attempts = (record.attempts || 0) + 1;
     cache.put(storeKey, JSON.stringify(record), Math.max(10, Math.floor((record.expiresAt - new Date().getTime()) / 1000)));
     return createJsonResponse({
       status: "error",
-      message: "Incorrect 6-digit Security Code."
+      message: "Invalid or expired verification code."
     }, callback);
   }
 
   // Consume OTP immediately to prevent replay/reuse
   cache.remove(storeKey);
 
-  var primaryEmail = getSecret('PRIMARY_ADMIN_EMAIL', 'kandukurijagan99@gmail.com').toLowerCase();
-  var role = (email === primaryEmail) ? "superadmin" : "coordinator";
+  var primaryEmail = getSecret('PRIMARY_ADMIN_EMAIL', '').toLowerCase();
+  var role = (primaryEmail && email === primaryEmail) ? "superadmin" : "coordinator";
   var issued = issueServerSession({
     role: role,
     email: email,
@@ -3519,38 +3635,98 @@ function handleVerifyAdminOtp(ss, params, callback) {
   }, callback);
 }
 
-// ─── SAVE RECEIPT TO GOOGLE DRIVE ────────────────────────────────────
+// ─── PRIVATE RECEIPT DRIVE HELPERS (RESTRICTED, NO PUBLIC LINKS) ─────
+var ALLOWED_RECEIPT_MIMES = {
+  "image/png": "png",
+  "image/jpeg": "jpg",
+  "image/webp": "webp",
+  "application/pdf": "pdf"
+};
+var MAX_RECEIPT_BYTES = 5 * 1024 * 1024; // 5 MB max
+
+function detectAllowedFileMime(bytes) {
+  if (!bytes || bytes.length < 12) return null;
+  var b0 = bytes[0] & 0xff, b1 = bytes[1] & 0xff, b2 = bytes[2] & 0xff, b3 = bytes[3] & 0xff, b4 = bytes[4] & 0xff;
+  if (b0 === 0x89 && b1 === 0x50 && b2 === 0x4e && b3 === 0x47) return "image/png";
+  if (b0 === 0xff && b1 === 0xd8 && b2 === 0xff) return "image/jpeg";
+  if (b0 === 0x52 && b1 === 0x49 && b2 === 0x46 && b3 === 0x46 &&
+      (bytes[8] & 0xff) === 0x57 && (bytes[9] & 0xff) === 0x45 &&
+      (bytes[10] & 0xff) === 0x42 && (bytes[11] & 0xff) === 0x50) return "image/webp";
+  if (b0 === 0x25 && b1 === 0x50 && b2 === 0x44 && b3 === 0x46 && b4 === 0x2d) return "application/pdf";
+  return null;
+}
+
+function getOrCreatePrivateReceiptsFolder() {
+  var props = PropertiesService.getScriptProperties();
+  var folderId = props.getProperty("RECEIPT_FOLDER_ID");
+  var folder;
+  if (folderId) {
+    folder = DriveApp.getFolderById(folderId);
+  } else {
+    var folders = DriveApp.getFoldersByName(CONFIG.DRIVE_FOLDER_NAME);
+    folder = folders.hasNext() ? folders.next() : DriveApp.createFolder(CONFIG.DRIVE_FOLDER_NAME);
+    props.setProperty("RECEIPT_FOLDER_ID", folder.getId());
+  }
+  // Enforce RESTRICTED sharing every time (NEVER ANYONE_WITH_LINK, NEVER getRootFolder fallback!)
+  folder.setSharing(DriveApp.Access.PRIVATE, DriveApp.Permission.NONE);
+  return folder;
+}
+
+/**
+ * Manual maintenance helper: run once from Apps Script Editor to revoke public
+ * link access from the receipts folder AND every existing file inside it.
+ */
+function lockDownExistingReceiptsFolder() {
+  var folder = getOrCreatePrivateReceiptsFolder();
+  folder.setSharing(DriveApp.Access.PRIVATE, DriveApp.Permission.NONE);
+  var files = folder.getFiles();
+  var updated = 0;
+  while (files.hasNext()) {
+    var f = files.next();
+    f.setSharing(DriveApp.Access.PRIVATE, DriveApp.Permission.NONE);
+    updated++;
+  }
+  Logger.log("Locked down receipts folder and " + updated + " existing file(s) to PRIVATE.");
+  return { folderLocked: true, filesLocked: updated };
+}
+
 function saveReceiptToDrive(base64Data, fileName, teamId) {
   if (!base64Data || typeof base64Data !== "string") {
     return "";
   }
 
-  var folder;
-  try {
-    var props = PropertiesService.getScriptProperties();
-    var folderId = props.getProperty("RECEIPT_FOLDER_ID");
-    
-    if (folderId) {
-      folder = DriveApp.getFolderById(folderId);
-    } else {
-      var folders = DriveApp.getFoldersByName(CONFIG.DRIVE_FOLDER_NAME);
-      if (folders.hasNext()) {
-        folder = folders.next();
-      } else {
-        folder = DriveApp.createFolder(CONFIG.DRIVE_FOLDER_NAME);
-      }
-      folder.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
-      props.setProperty("RECEIPT_FOLDER_ID", folder.getId());
-    }
-  } catch (e) {
-    folder = DriveApp.getRootFolder();
+  var declaredMime = "";
+  var dataMatch = base64Data.match(/^data:([^;]+);base64,/i);
+  if (dataMatch && dataMatch[1]) {
+    declaredMime = String(dataMatch[1]).toLowerCase().trim();
+  }
+  var cleanBase64 = base64Data.replace(/^data:[^;]+;base64,/i, "").replace(/\s+/g, "");
+  if (!cleanBase64 || cleanBase64.length > Math.ceil((MAX_RECEIPT_BYTES * 4) / 3) + 16) {
+    throw new Error("Receipt file exceeds 5 MB limit or is empty.");
   }
 
-  var cleanBase64 = base64Data.replace(/^data:image\/\w+;base64,/, "");
   var decoded = Utilities.base64Decode(cleanBase64);
-  var blob = Utilities.newBlob(decoded, "image/jpeg", (teamId || "receipt") + "_" + (fileName || "payment.jpg"));
+  if (!decoded || decoded.length <= 0 || decoded.length > MAX_RECEIPT_BYTES) {
+    throw new Error("Receipt file size out of allowed bounds (max 5 MB).");
+  }
+
+  var detectedMime = detectAllowedFileMime(decoded);
+  if (!detectedMime || !ALLOWED_RECEIPT_MIMES[detectedMime]) {
+    throw new Error("Rejected unsupported or disguised file type.");
+  }
+  if (declaredMime && declaredMime !== detectedMime) {
+    throw new Error("Declared file MIME type does not match actual file signature.");
+  }
+
+  // Fail closed: never fall back to DriveApp.getRootFolder()
+  var folder = getOrCreatePrivateReceiptsFolder();
+  var safeTeamId = String(teamId || "receipt").toUpperCase().replace(/[^A-Z0-9-]/g, "").slice(0, 24) || "receipt";
+  var safeExt = ALLOWED_RECEIPT_MIMES[detectedMime];
+  var randId = Utilities.getUuid().replace(/-/g, "").slice(0, 12);
+  var safeFileName = safeTeamId + "_" + randId + "." + safeExt;
+  var blob = Utilities.newBlob(decoded, detectedMime, safeFileName);
   var file = folder.createFile(blob);
-  // Skipped file.setSharing - it automatically inherits the ANYONE_WITH_LINK permission from the parent folder!
+  file.setSharing(DriveApp.Access.PRIVATE, DriveApp.Permission.NONE);
   return file.getUrl();
 }
 
@@ -3638,7 +3814,7 @@ function handleRegistration(ss, params) {
 
       for (var e = 0; e < reqEmails.length; e++) {
         var chkEmail = reqEmails[e];
-        if (chkEmail !== "kandukurijagan99@gmail.com" && existEmails.indexOf(chkEmail) !== -1) {
+        if (chkEmail && existEmails.indexOf(chkEmail) !== -1) {
           return createJsonResponse({
             status: "duplicate",
             field: "email",
@@ -3683,23 +3859,25 @@ function handleRegistration(ss, params) {
     }
   }
 
-  // Handle Receipt Upload to Drive
+  // Handle Receipt Upload to Private Drive Folder
   var receiptDriveUrl = "";
   if (params.fileData && typeof params.fileData === "string" && params.fileData.length > 50) {
     try {
       receiptDriveUrl = saveReceiptToDrive(params.fileData, params.fileName || (teamId + "_receipt.jpg"), teamId);
     } catch (e) {
-      receiptDriveUrl = "Upload error: " + e.toString();
+      Logger.log("Receipt upload rejected for team " + teamId);
+      receiptDriveUrl = "Upload rejected or private folder unavailable";
     }
   }
 
-  // Handle ID Card Upload to Drive if internal SIMATS student
+  // Handle ID Card Upload to Private Drive Folder if internal SIMATS student
   var idCardDriveUrl = "";
   if (params.idCardData && typeof params.idCardData === "string" && params.idCardData.length > 50) {
     try {
       idCardDriveUrl = saveReceiptToDrive(params.idCardData, params.idCardName || (teamId + "_college_id.jpg"), teamId);
     } catch (e) {
-      idCardDriveUrl = "ID Upload error: " + e.toString();
+      Logger.log("ID card upload rejected for team " + teamId);
+      idCardDriveUrl = "ID upload rejected or private folder unavailable";
     }
   }
 
@@ -3737,7 +3915,7 @@ function handleRegistration(ss, params) {
   function setCol(idx, fallbackIdx, val) {
     var target = (idx !== undefined && idx !== -1) ? idx : fallbackIdx;
     if (target >= 0 && target < rowData.length) {
-      rowData[target] = val;
+      rowData[target] = sanitizeSheetCell(val);
     }
   }
 

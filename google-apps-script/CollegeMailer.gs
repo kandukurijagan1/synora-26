@@ -32,6 +32,18 @@ var ALLOWED_MIMES = {
 };
 var MAX_ATTACHMENTS = 5;
 var MAX_SINGLE_BYTES = 10 * 1024 * 1024; // 10 MB per attachment
+var MAX_TOTAL_BYTES = 15 * 1024 * 1024; // 15 MB combined
+var MAX_RAW_BODY_BYTES = 22 * 1024 * 1024; // Raw JSON envelope cap
+
+function hasExpectedMagicBytes(bytes, mime) {
+  if (!bytes || bytes.length < 4) return false;
+  var b0 = bytes[0] & 0xff, b1 = bytes[1] & 0xff, b2 = bytes[2] & 0xff, b3 = bytes[3] & 0xff;
+  if (mime === "application/zip") return b0 === 0x50 && b1 === 0x4b;
+  if (mime === "application/pdf") return bytes.length >= 5 && b0 === 0x25 && b1 === 0x50 && b2 === 0x44 && b3 === 0x46 && (bytes[4] & 0xff) === 0x2d;
+  if (mime === "image/png") return b0 === 0x89 && b1 === 0x50 && b2 === 0x4e && b3 === 0x47;
+  if (mime === "image/jpeg") return b0 === 0xff && b1 === 0xd8 && b2 === 0xff;
+  return false;
+}
 
 function safeEqual(a, b) {
   var sa = String(a || "");
@@ -90,18 +102,21 @@ function doPost(e) {
     if (!rawBody) {
       return jsonOut({ status: "error", message: "Empty request body." });
     }
+    if (rawBody.length > MAX_RAW_BODY_BYTES) {
+      return jsonOut({ status: "error", message: "Request body exceeds maximum allowed size." });
+    }
 
     var payload = JSON.parse(rawBody);
     if (!safeEqual(payload.secret, expectedSecret)) {
       return jsonOut({ status: "unauthorized", message: "Invalid MAILER_SECRET." });
     }
 
-    var toEmail = String(payload.to || "").trim().toLowerCase();
+    var toEmail = String(payload.to || "").replace(/[\r\n]+/g, "").trim().toLowerCase();
     if (!toEmail || toEmail.indexOf("@") === -1 || toEmail.indexOf(",") !== -1 || toEmail.indexOf(";") !== -1) {
       return jsonOut({ status: "error", message: "Valid single recipient email is required." });
     }
 
-    var subject = String(payload.subject || "Official Participation Certificates").slice(0, 180);
+    var subject = String(payload.subject || "Official Participation Certificates").replace(/[\r\n]+/g, " ").trim().slice(0, 180);
     var htmlBody = String(payload.html || "").trim();
     var textBody = String(
       payload.text ||
@@ -125,24 +140,29 @@ function doPost(e) {
     }
 
     var blobs = [];
+    var totalBytes = 0;
     for (var i = 0; i < rawAtts.length; i++) {
       var att = rawAtts[i] || {};
       var mime = String(att.mimeType || "").toLowerCase().trim();
       if (!ALLOWED_MIMES[mime]) {
-        return jsonOut({ status: "error", message: "Unsupported attachment MIME type: " + mime });
+        return jsonOut({ status: "error", message: "Unsupported attachment MIME type." });
       }
       var b64 = String(att.base64Data || "");
       if (b64.indexOf(",") !== -1) b64 = b64.split(",")[1];
       b64 = b64.replace(/\s+/g, "");
-      if (!b64) {
-        return jsonOut({ status: "error", message: "Empty attachment payload." });
+      if (!b64 || b64.length > Math.ceil((MAX_SINGLE_BYTES * 4) / 3) + 16) {
+        return jsonOut({ status: "error", message: "Empty or oversized attachment payload." });
       }
       var decoded = Utilities.base64Decode(b64);
       if (decoded.length === 0 || decoded.length > MAX_SINGLE_BYTES) {
         return jsonOut({ status: "error", message: "Attachment exceeds 10 MB limit." });
       }
-      if (mime === "application/zip" && !isZipBytes(decoded)) {
-        return jsonOut({ status: "error", message: "Invalid ZIP archive header." });
+      totalBytes += decoded.length;
+      if (totalBytes > MAX_TOTAL_BYTES) {
+        return jsonOut({ status: "error", message: "Combined attachments exceed 15 MB limit." });
+      }
+      if (!hasExpectedMagicBytes(decoded, mime)) {
+        return jsonOut({ status: "error", message: "Attachment file signature does not match declared MIME type." });
       }
       var ext = mime === "application/zip" ? "zip" : mime === "image/jpeg" ? "jpg" : mime === "image/png" ? "png" : "pdf";
       blobs.push(Utilities.newBlob(decoded, mime, sanitizeFileName(att.name, ext)));
@@ -154,7 +174,7 @@ function doPost(e) {
       body: textBody,
       attachments: blobs,
     };
-    var senderName = String(payload.senderName || "").trim().slice(0, 120);
+    var senderName = String(payload.senderName || "").replace(/[\r\n]+/g, " ").trim().slice(0, 120);
     if (senderName) {
       mailOptions.name = senderName;
     }

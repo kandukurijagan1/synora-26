@@ -474,3 +474,83 @@ test('Migration 016 hardens grants, removes plaintext passwords, fixes InitPlan,
   assert.match(sql, /revoke execute on function public\.enforce_registration_open\(\) from public, anon, authenticated/i);
   assert.match(sql, /revoke truncate, trigger, references on all tables in schema public from anon, authenticated/i);
 });
+
+test('Code.gs enforces private Drive storage, rejects plaintext evaluator PINs, removes OTP Math.random, and sanitizes Sheet cells', () => {
+  const gs = readText('google-apps-script/Code.gs');
+  const gsCode = gs.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/.*$/gm, '$1');
+  assert.doesNotMatch(gsCode, /ANYONE_WITH_LINK/);
+  assert.doesNotMatch(gsCode, /DriveApp\.getRootFolder\(\)/);
+  assert.match(gs, /DriveApp\.Access\.PRIVATE,\s*DriveApp\.Permission\.NONE/);
+  assert.match(gs, /function lockDownExistingReceiptsFolder/);
+  assert.match(gs, /function detectAllowedFileMime/);
+  assert.match(gs, /if \(raw\.indexOf\("sha256\$"\) !== 0\) return false;/);
+  assert.doesNotMatch(gs, /return constantTimeEquals\(raw, candidate\);/);
+  assert.doesNotMatch(gs, /\(adminPasscode && constantTimeEquals\(pin, adminPasscode\)\)/);
+  assert.match(gs, /function migrateLegacyEvaluatorPins/);
+  assert.match(gs, /function bumpEvaluatorSessionVersion/);
+  assert.match(gs, /function sanitizeSheetCell/);
+  assert.match(gs, /adm_fail_global/);
+  const otpFn = gsCode.slice(gsCode.indexOf('function generateSecureNumericOtp'), gsCode.indexOf('function issueServerSession'));
+  assert.doesNotMatch(otpFn, /Math\.random\(/);
+  const sendOtpFn = gsCode.slice(gsCode.indexOf('function handleSendAdminOtp'), gsCode.indexOf('function handleVerifyAdminOtp'));
+  assert.match(sendOtpFn, /If this email is authorized/);
+  assert.match(sendOtpFn, /otp_global_rl/);
+});
+
+test('CollegeMailer.gs enforces magic bytes for all MIME types, CRLF stripping, and body size caps', () => {
+  const cm = readText('google-apps-script/CollegeMailer.gs');
+  assert.match(cm, /MAX_RAW_BODY_BYTES/);
+  assert.match(cm, /MAX_TOTAL_BYTES/);
+  assert.match(cm, /hasExpectedMagicBytes/);
+  assert.match(cm, /replace\(\/\[\\r\\n\]\+\/g/);
+});
+
+test('Edge Functions enforce null-safe RBAC, magic bytes, chunked-body size cap, CORS allowlist, and rate limit', () => {
+  const emailFn = readText('supabase/functions/send-certificate-email/index.ts');
+  assert.match(emailFn, /if \(accessErr \|\| !accessRow\)/);
+  assert.match(emailFn, /hasExpectedMagicPrefix/);
+  assert.match(emailFn, /const rawBody = await req\.text\(\)/);
+  assert.match(emailFn, /buildCorsHeaders/);
+  assert.doesNotMatch(emailFn, /Email dispatch failed \(\$\{provider\}\): \$\{errorMsg/);
+
+  const uploadFn = readText('supabase/functions/upload-registration-doc/index.ts');
+  assert.match(uploadFn, /const rawBody = await req\.text\(\)/);
+  assert.match(uploadFn, /checkRateLimit/);
+  assert.match(uploadFn, /buildCorsHeaders/);
+});
+
+test('Client helpers enforce CSPRNG IDs, restricted Apps Script URLs, and upload magic-byte checks', () => {
+  const api = readText('src/services/api.ts');
+  assert.match(api, /script\\\.google\\\.com\\\/macros\\\/s\\\//);
+  const genIdFn = api.slice(api.indexOf('export function generateSecureTeamId'), api.indexOf('export function maskEmail'));
+  assert.doesNotMatch(genIdFn, /Math\.random\(/);
+
+  const storage = readText('src/services/storageService.ts');
+  assert.match(storage, /hasMatchingMagicBytes/);
+  assert.doesNotMatch(storage, /Math\.random\(/);
+
+  const sbApi = readText('src/services/supabaseApi.ts');
+  const genPwdFn = sbApi.slice(sbApi.indexOf('export function generateTeamPassword'), sbApi.indexOf('export function mapRowToTeamTicket'));
+  assert.doesNotMatch(genPwdFn, /Math\.random\(/);
+});
+
+test('Security headers, Netlify config, CSP meta tag, Dependabot, and staging migration 017 exist', () => {
+  const headers = readText('public/_headers');
+  assert.match(headers, /Content-Security-Policy:/);
+  assert.match(headers, /Strict-Transport-Security:/);
+  assert.match(headers, /X-Content-Type-Options: nosniff/);
+  assert.match(headers, /X-Frame-Options: DENY/);
+  assert.match(headers, /Referrer-Policy:/);
+  assert.match(headers, /Permissions-Policy:/);
+
+  assert.match(readText('netlify.toml'), /Content-Security-Policy/);
+  assert.match(readText('index.html'), /http-equiv="Content-Security-Policy"/);
+  assert.match(readText('.github/dependabot.yml'), /package-ecosystem: "npm"/);
+
+  const m17 = readText('supabase/migrations/017_security_remediation_hardening.sql');
+  assert.match(m17, /trg_immutable_audit_logs/);
+  assert.match(m17, /security_rate_limits/);
+  assert.match(m17, /consume_rate_limit/);
+  assert.match(m17, /chk_multi_judge_total_score_bounds/);
+  assert.match(m17, /length\(v_raw\) < 6/);
+});

@@ -13,10 +13,12 @@ interface OfflineCheckinOp {
 }
 
 function createOperationId(): string {
-  if (typeof crypto !== 'undefined' && crypto.randomUUID) {
-    return crypto.randomUUID();
+  if (typeof globalThis !== 'undefined' && globalThis.crypto && globalThis.crypto.randomUUID) {
+    return globalThis.crypto.randomUUID();
   }
-  return `op_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
+  const bytes = new Uint8Array(8);
+  globalThis.crypto.getRandomValues(bytes);
+  return `op_${Date.now()}_${Array.from(bytes).map((b) => b.toString(16).padStart(2, '0')).join('')}`;
 }
 
 function getOfflineQueue(): OfflineCheckinOp[] {
@@ -73,13 +75,9 @@ export function setLocalTeamPassword(_teamId: string, _password: string): void {
 export function generateTeamPassword(): string {
   const charset = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
   let code = '';
-  if (typeof window !== 'undefined' && window.crypto && window.crypto.getRandomValues) {
-    const buf = new Uint8Array(6);
-    window.crypto.getRandomValues(buf);
-    for (let i = 0; i < 6; i++) code += charset[buf[i] % charset.length];
-  } else {
-    for (let i = 0; i < 6; i++) code += charset[Math.floor(Math.random() * charset.length)];
-  }
+  const buf = new Uint8Array(6);
+  globalThis.crypto.getRandomValues(buf);
+  for (let i = 0; i < 6; i++) code += charset[buf[i] % charset.length];
   return `CR26-${code}`;
 }
 

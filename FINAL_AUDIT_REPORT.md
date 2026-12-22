@@ -1,45 +1,38 @@
-# Final Production-Readiness & Security Audit Report (`FINAL_AUDIT_REPORT.md`)
+# Final Security & Production-Readiness Audit Report (`FINAL_AUDIT_REPORT.md`)
 
-**Date:** 2026-12-20  
-**Project:** CRISPR '26 / SYNORA '26 Hackathon Management Website  
-**Readiness Status:** **CODE & DEPENDENCIES READY FOR STAGING — NOT YET VERIFIED IN LIVE STAGING/PRODUCTION**
-
-All code-level security remediations, dependency vulnerabilities (`0` vulnerabilities in both `npm audit --omit=dev` and full `npm audit`), `jsPDF@4.2.1` + QR/ZIP regression tests, performance index/RPC optimizations, staging templates/seeds/verification SQL, and documentation are complete. Live production data was **never** modified and nothing was deployed automatically.
+**Date:** 2026-12-22  
+**Branch:** `security/complete-remediation` (based on `main` @ `2783933`)  
+**Status:** **CODE & MIGRATION 016 HARDENED — STAGING ROLLOUT PENDING FOR `017`, APPS SCRIPT, EDGE FUNCTIONS & CREDENTIAL ROTATION**
 
 ---
 
-## 1. Completed & Locally Verified Work
-| Area | What Was Completed | Evidence / File |
-|---|---|---|
-| **Dependency Security (Task 1)** | Upgraded `jspdf` (`2.5.2` → `4.2.1`, `dompurify` `2.5.9` → `3.5.1`) plus safe dev fixes (`vite 6.4.6`, `source-map-js 1.3.0`, `semver 6.3.2`, `postcss-selector-parser 6.1.6`) | `npm audit --omit=dev`: **0 vulnerabilities**; `npm audit`: **0 vulnerabilities** |
-| **Isolated Staging Setup (Task 2)** | Created staging env template, `.env.example` staging vars, production-URL guard inside load test script, and safety-guarded synthetic seed SQL | `.env.staging.example`, `.env.example`, `supabase/seeds/staging_test_data.sql` |
-| **Performance Optimization (Task 3)** | Added 5 functional/partial Postgres indexes, eliminated `crypt()` inside `ORDER BY` in `verify_team_login`, added jittered retry backoff, verified existing TTL + in-flight dedup caches and 0-WebSocket banner/portal polling | `supabase/migrations/002_security_hardening.sql`, `src/services/supabaseApi.ts` |
-| **Controlled Load Testing (Task 4)** | Rebuilt `scripts/load-test-500.mjs` with gradual ramp-up (`MAX_INFLIGHT=50`, `RAMP_STEP_MS=250`, `TIER_COOLDOWN_MS=2500`), staging guardrails, JSON validation, P50/P95/P99/RPS/Timeout/DBError metrics; tested via local mock server (`100/250/500`) | `scripts/load-test-500.mjs`, `tests/load-test-runner.test.mjs` (**PASS**) |
-| **Database Hardening & Public Pass/Receipt Flows (Task 5)** | Explicit `ENABLE ROW LEVEL SECURITY` on all 11 tables, fully idempotent `DROP POLICY IF EXISTS` before every `CREATE POLICY`, revoked `anon` writes & direct `teams` reads, restricted registration `INSERT`, added `judge_scores` policies, fixed PL/pgSQL `v_matched` unassigned-record bug in `verify_team_login` via `v_authenticated`, added `service_role`-only `verify_team_upload_secret`, added data-minimized `get_public_pass(text)` RPC + frontend fallback, hardened `upload-registration-doc` Edge Function (team ownership bcrypt check, magic-byte sniffing, `content-length` cap, `teamId` regex, atomic DB update + orphan cleanup), and created staging verification SQL | `supabase/migrations/002_security_hardening.sql`, `supabase/functions/upload-registration-doc/index.ts`, `supabase/tests/verify_security_and_rls.sql`, `src/services/supabaseApi.ts` |
-| **PDF/QR/ZIP/Attachment Regression (Task 6)** | Automated Node regression tests validating `qrcode` PNG magic bytes, `jsPDF@4.2.1` A4 pass PDF with embedded QR (`%PDF-1.`), bulk PDF + `JSZip` archive (`PK`), and attachment validation limits | `tests/pdf-certificate-regression.test.mjs` (**4/4 PASS**) |
-| **Final Local Verification (Task 7)** | Full suite executed cleanly with zero warnings/failures from tests, typecheck, build, or audit | `npm test`: **23/23 PASS**; `tsc --noEmit`: **0 errors**; `npm run build`: **10.03s**; `npm audit`: **0 vulnerabilities** |
-
-*(Also preserves all Phase 1–2 fixes: `SEC-001` through `SEC-019`, server-side OTP, Apps Script RBAC middleware + `sessionToken` forwarding, hashed evaluator PINs, JSONP regex, `submit_team_project` RPC, `lock_team_problem_statement_verified` advisory+row lock, `create_mentor_request_verified`, `localStorage` plaintext password removal, offline queue conflict check, and `ErrorBoundary`.)*
+## 1. Confirmed Vulnerabilities Remediated in This Pass
+| ID | Severity | Vulnerability | Affected File(s) | Fix Status |
+|---|---|---|---|---|
+| REM-01 | **CRITICAL** | Public Google Drive receipt folder sharing (`ANYONE_WITH_LINK`) + `getRootFolder()` fallback + missing magic-byte/size validation | `google-apps-script/Code.gs` (`setup`, `saveReceiptToDrive`) | **Code Fixed** (run `lockDownExistingReceiptsFolder()` after redeploy for existing Drive files) |
+| REM-02 | **CRITICAL** | Legacy plaintext evaluator PIN comparison fallback + `ADMIN_PASSCODE` impersonation override | `google-apps-script/Code.gs` (`verifyEvaluatorPinHash`, `handleVerifyEvaluatorLogin`) | **Code Fixed + VM-Tested** (run `migrateLegacyEvaluatorPins()` after redeploy) |
+| REM-03 | **HIGH** | `Math.random()` inside `generateSecureNumericOtp()` + evaluator auto-ID + user enumeration & missing cooldown/global cap in OTP endpoint | `google-apps-script/Code.gs` (`generateSecureNumericOtp`, `handleSendAdminOtp`, `handleVerifyAdminOtp`) | **Code Fixed + VM-Tested** |
+| REM-04 | **HIGH** | Null-dereference 500 crash before `!accessRow` check, missing PDF/PNG/JPEG magic-byte checks, missing chunked-body size cap, wildcard CORS, raw provider error leak | `supabase/functions/send-certificate-email/index.ts` | **Code Fixed** (needs Edge Function redeploy) |
+| REM-05 | **HIGH** | Missing chunked-body size cap, missing rate limit, wildcard CORS | `supabase/functions/upload-registration-doc/index.ts` | **Code Fixed** (needs Edge Function redeploy) |
+| REM-06 | **HIGH** | Missing PDF/PNG/JPEG magic bytes, raw/total size caps, and CRLF header stripping | `google-apps-script/CollegeMailer.gs` | **Code Fixed** (needs Web App redeploy) |
+| REM-07 | **HIGH** | Live DB plaintext `team_password` (5 rows), trigger/legacy password RPC exposure, anonymous `check_utr_available` probing, mutable `search_path`, broad table grants | `supabase/migrations/016_db_speed_and_security_hardening.sql` | **Applied Live & Verified on `kkxhnsqtigeqgcbljniu`** |
+| REM-08 | **HIGH** | Unvalidated `setScriptUrl()` accepting arbitrary `http://` hosts (token exfiltration / SSRF risk) | `src/services/api.ts` | **Code Fixed** |
+| REM-09 | **MEDIUM** | Missing admin login brute-force rate limiting, missing evaluator session revocation on update/delete, Sheets formula injection, hardcoded admin email literals & test PII logging | `google-apps-script/Code.gs` | **Code Fixed + VM-Tested** |
+| REM-10 | **MEDIUM** | Missing HTTP security headers (`CSP`, `HSTS`, `X-Frame-Options`, `X-Content-Type-Options`, `Referrer-Policy`, `Permissions-Policy`) & Dependabot | `public/_headers`, `netlify.toml`, `index.html`, `.github/dependabot.yml` | **Code Fixed** |
+| REM-11 | **MEDIUM** | Missing client-side upload magic-byte verification & `Math.random()` ID/password fallbacks | `src/services/storageService.ts`, `src/services/api.ts`, `src/services/supabaseApi.ts` | **Code Fixed** |
+| REM-12 | **MEDIUM** | Mutable `audit_logs`, missing score bounds checks, missing persistent rate-limit table, `team_name` matching in `get_public_pass` | `supabase/migrations/017_security_remediation_hardening.sql` | **Staged Only (NOT run against prod)** |
 
 ---
 
-## 2. External Configuration & Admin Actions Still Required (Cannot Be Automated Here)
-1. **Rotate Exposed Historical Credentials:**
-   - Telegram Bot token (`@BotFather`)
-   - Google Apps Script `ADMIN_PASSCODE`, `ADMIN_PASSWORD`, and `SESSION_SECRET`
-   - Any previously exposed Supabase secret key (`sb_secret_...`)
-   - Any legacy organizer/evaluator PINs
-2. **Provision Isolated Staging & Run Live Staging Checks:**
-   - Create a separate staging Supabase project and configure `.env.staging` (`STAGING_SUPABASE_URL`, `STAGING_SUPABASE_KEY`).
-   - Run in order: `schema.sql` (or `001_production_upgrade.sql`) → `002_security_hardening.sql` → `supabase/seeds/staging_test_data.sql` → `supabase/tests/verify_security_and_rls.sql`.
-   - Run `node scripts/load-test-500.mjs` against staging to obtain **real** cloud `100 / 250 / 500` metrics (add CDN caching / upgrade Supabase compute tier if P95/timeout targets aren't met).
-3. **Redeploy Google Apps Script:** Paste `google-apps-script/Code.gs`, configure all Script Properties, and deploy a **new Web App version**.
-4. **Enable Supabase Google OAuth & Apply `002_security_hardening.sql` (After Staging Passes):**
-   - Enable Google Provider + redirect URLs in Supabase Dashboard.
-   - Apply `002_security_hardening.sql` to production during a maintenance window.
-   - Confirm all active teams have `team_password_hash`, then optionally clear plaintext rows via the commented `UPDATE` in `002`.
-5. **Deploy Edge Functions with Secrets:**
-   - Set `RESEND_API_KEY` (or `BREVO_API_KEY`), `FROM_EMAIL`, `ALLOWED_ORIGIN`.
-   - Run `supabase functions deploy send-certificate-email` (JWT verification ON) and `supabase functions deploy upload-registration-doc --no-verify-jwt`.
-6. **Manual Browser Smoke Test:** Visually inspect downloaded Digital Pass PDFs, individual/bulk certificate PNGs/ZIPs, QR scanning, judging, and certificate email delivery on desktop and mobile.
-7. **Source Archive Hygiene:** Exclude `.env`, `.env.staging`, `node_modules/`, `dist/`, and exposed `.git/` history from shared ZIPs.
+## 2. Verification Separation (Verified vs. Pending External Actions)
+- **Verified locally / in VM / live DB (`016`):**
+  - `Code.gs` & `CollegeMailer.gs` syntax valid; `src/data/appsScriptSource.ts` synced.
+  - Node VM behavioral tests on `Code.gs`: plaintext PIN rejected, salted SHA-256 PIN accepted, OTP CSPRNG 50/50 valid & 50 unique, Sheet formula injection neutralized, PNG/JPEG/WebP/PDF accepted, SVG/EXE rejected.
+  - Live Supabase `016` verified (`plain_pw_rows: 0`, `dangerous_grants: 0`, `anon_security_definer`: `9 → 3`, `function_search_path_mutable`: `1 → 0`, `auth_rls_initplan`: `5 → 0`, `multiple_permissive_policies`: `1 → 0`, `unindexed_foreign_keys`: `1 → 0`, anon HTTP `401`/`404` probes confirmed).
+  - Automated suite: **36/36 tests PASS** (includes mock staging `100/250/500` load test), `tsc --noEmit`: **0 errors**, `npm ci --dry-run`: clean.
+- **NOT yet performed (require external account/dashboard access or staging approval):**
+  - Revoking/rotating historically exposed Telegram Bot token & legacy passcodes/secrets from Git history.
+  - Redeploying updated `Code.gs` and `CollegeMailer.gs` Web Apps and executing `lockDownExistingReceiptsFolder()` + `migrateLegacyEvaluatorPins()`.
+  - Redeploying `send-certificate-email` and `upload-registration-doc` Edge Functions with `ALLOWED_ORIGIN` set.
+  - Applying `017_security_remediation_hardening.sql` to an isolated staging Supabase project first and running `scripts/load-test-500.mjs` against real staging.
+  - Optionally enabling Supabase Auth Leaked Password Protection and GitHub Secret Scanning / Push Protection.

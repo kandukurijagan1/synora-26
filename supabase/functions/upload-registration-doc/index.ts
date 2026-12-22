@@ -14,11 +14,51 @@
 
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.49.1';
 
-const corsHeaders = {
-  'Access-Control-Allow-Origin': Deno.env.get('ALLOWED_ORIGIN') || '*',
-  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
-  'Access-Control-Allow-Methods': 'POST, OPTIONS',
-};
+const DEFAULT_ALLOWED_ORIGINS = new Set([
+  'https://kandukurijagan1.github.io',
+  'http://localhost:5173',
+  'http://127.0.0.1:5173',
+]);
+
+function buildCorsHeaders(req: Request): Record<string, string> {
+  const configured = (Deno.env.get('ALLOWED_ORIGIN') || '')
+    .split(',')
+    .map((o) => o.trim())
+    .filter(Boolean);
+  const reqOrigin = (req.headers.get('origin') || '').trim();
+  const allowed =
+    configured.length > 0
+      ? configured.includes('*')
+        ? '*'
+        : configured.includes(reqOrigin)
+          ? reqOrigin
+          : configured[0]
+      : DEFAULT_ALLOWED_ORIGINS.has(reqOrigin)
+        ? reqOrigin
+        : 'https://kandukurijagan1.github.io';
+  return {
+    'Access-Control-Allow-Origin': allowed,
+    'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
+    'Access-Control-Allow-Methods': 'POST, OPTIONS',
+    Vary: 'Origin',
+  };
+}
+
+const uploadRateMap = new Map<string, { count: number; resetAt: number }>();
+const RATE_WINDOW_MS = 60_000;
+const RATE_MAX_PER_KEY = 10;
+
+function checkRateLimit(key: string): boolean {
+  const now = Date.now();
+  const entry = uploadRateMap.get(key);
+  if (!entry || now > entry.resetAt) {
+    uploadRateMap.set(key, { count: 1, resetAt: now + RATE_WINDOW_MS });
+    return true;
+  }
+  if (entry.count >= RATE_MAX_PER_KEY) return false;
+  entry.count++;
+  return true;
+}
 
 const ALLOWED_DOC_TYPES = new Set(['receipt', 'id_card']);
 const ALLOWED_MIME_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'application/pdf']);
@@ -63,34 +103,46 @@ function matchesMagicBytes(bytes: Uint8Array, mimeType: string): boolean {
   return false;
 }
 
-function jsonResponse(body: Record<string, unknown>, status: number): Response {
+function jsonResponse(body: Record<string, unknown>, status: number, corsHeaders: Record<string, string>): Response {
   return new Response(JSON.stringify(body), {
     status,
-    headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+    headers: { ...corsHeaders, 'Content-Type': 'application/json', 'X-Content-Type-Options': 'nosniff' },
   });
 }
 
 Deno.serve(async (req: Request) => {
+  const corsHeaders = buildCorsHeaders(req);
+  const respond = (body: Record<string, unknown>, status: number) => jsonResponse(body, status, corsHeaders);
   if (req.method === 'OPTIONS') {
     return new Response('ok', { headers: corsHeaders });
   }
   if (req.method !== 'POST') {
-    return jsonResponse({ ok: false, message: 'Method not allowed.' }, 405);
+    return respond({ ok: false, message: 'Method not allowed.' }, 405);
   }
 
   try {
     const supabaseUrl = Deno.env.get('SUPABASE_URL') || '';
     const adminKey = getAdminKey();
     if (!supabaseUrl || !adminKey) {
-      return jsonResponse({ ok: false, message: 'Storage upload service not configured.' }, 500);
+      return respond({ ok: false, message: 'Storage upload service not configured.' }, 500);
+    }
+
+    const clientIp = (req.headers.get('x-forwarded-for') || 'unknown').split(',')[0].trim().slice(0, 64);
+    if (!checkRateLimit(`ip:${clientIp}`)) {
+      return respond({ ok: false, message: 'Too many upload requests. Please wait a minute and retry.' }, 429);
     }
 
     const contentLength = Number(req.headers.get('content-length') || '0');
     if (contentLength > MAX_REQUEST_BYTES) {
-      return jsonResponse({ ok: false, message: 'Upload payload exceeds maximum allowed size.' }, 413);
+      return respond({ ok: false, message: 'Upload payload exceeds maximum allowed size.' }, 413);
     }
 
-    const body = await req.json();
+    const rawBody = await req.text();
+    if (rawBody.length > MAX_REQUEST_BYTES) {
+      return respond({ ok: false, message: 'Upload payload exceeds maximum allowed size.' }, 413);
+    }
+
+    const body = JSON.parse(rawBody);
     const teamId = String(body?.teamId || '').trim().toUpperCase();
     const teamPassword = String(body?.teamPassword || '').trim();
     const docType = String(body?.docType || '').trim().toLowerCase();
@@ -102,17 +154,20 @@ Deno.serve(async (req: Request) => {
     const cleanB64 = rawB64.replace(/\s+/g, '');
 
     if (!TEAM_ID_PATTERN.test(teamId) || !teamPassword || !ALLOWED_DOC_TYPES.has(docType) || !ALLOWED_MIME_TYPES.has(mimeType) || !cleanB64) {
-      return jsonResponse({ ok: false, message: 'Invalid upload request.' }, 400);
+      return respond({ ok: false, message: 'Invalid upload request.' }, 400);
+    }
+    if (!checkRateLimit(`team:${teamId}`)) {
+      return respond({ ok: false, message: 'Too many upload attempts for this team. Please wait a minute.' }, 429);
     }
 
     const estimatedMaxB64 = Math.ceil((MAX_BYTES * 4) / 3) + 4;
     if (cleanB64.length > estimatedMaxB64) {
-      return jsonResponse({ ok: false, message: 'File exceeds 5 MB limit.' }, 413);
+      return respond({ ok: false, message: 'File exceeds 5 MB limit.' }, 413);
     }
 
     const binaryStr = atob(cleanB64);
     if (binaryStr.length <= 0 || binaryStr.length > MAX_BYTES) {
-      return jsonResponse({ ok: false, message: 'File must be between 1 byte and 5 MB.' }, 400);
+      return respond({ ok: false, message: 'File must be between 1 byte and 5 MB.' }, 400);
     }
 
     const bytes = new Uint8Array(binaryStr.length);
@@ -121,7 +176,7 @@ Deno.serve(async (req: Request) => {
     }
 
     if (!matchesMagicBytes(bytes, mimeType)) {
-      return jsonResponse({ ok: false, message: 'Uploaded file signature does not match declared MIME type.' }, 400);
+      return respond({ ok: false, message: 'Uploaded file signature does not match declared MIME type.' }, 400);
     }
 
     const adminClient = createClient(supabaseUrl, adminKey, {
@@ -134,7 +189,7 @@ Deno.serve(async (req: Request) => {
       p_team_password: teamPassword,
     });
     if (verifyErr || verified !== true) {
-      return jsonResponse({ ok: false, message: 'Unauthorized: invalid team verification secret.' }, 403);
+      return respond({ ok: false, message: 'Unauthorized: invalid team verification secret.' }, 403);
     }
 
     const { data: teamRow, error: teamErr } = await adminClient
@@ -144,14 +199,14 @@ Deno.serve(async (req: Request) => {
       .maybeSingle();
 
     if (teamErr || !teamRow) {
-      return jsonResponse({ ok: false, message: 'Pending team registration not found.' }, 404);
+      return respond({ ok: false, message: 'Pending team registration not found.' }, 404);
     }
     if (teamRow.checked_in) {
-      return jsonResponse({ ok: false, message: 'Uploads are locked after check-in.' }, 409);
+      return respond({ ok: false, message: 'Uploads are locked after check-in.' }, 409);
     }
     const targetCol = docType === 'receipt' ? 'payment_screenshot_url' : 'college_id_card_url';
     if (teamRow[targetCol]) {
-      return jsonResponse({ ok: false, message: 'Document already uploaded for this team.' }, 409);
+      return respond({ ok: false, message: 'Document already uploaded for this team.' }, 409);
     }
 
     const folder = docType === 'receipt' ? 'receipts' : 'id-cards';
@@ -165,7 +220,7 @@ Deno.serve(async (req: Request) => {
 
     if (uploadErr) {
       console.error('upload-registration-doc storage error:', uploadErr.message);
-      return jsonResponse({ ok: false, message: 'Storage rejected the uploaded file.' }, 502);
+      return respond({ ok: false, message: 'Storage rejected the uploaded file.' }, 502);
     }
 
     const updatePayload =
@@ -185,12 +240,12 @@ Deno.serve(async (req: Request) => {
 
     if (updateErr || !updatedRow) {
       await adminClient.storage.from('receipts').remove([path]).catch(() => {});
-      return jsonResponse({ ok: false, message: 'Upload conflicted with an existing document or check-in state.' }, 409);
+      return respond({ ok: false, message: 'Upload conflicted with an existing document or check-in state.' }, 409);
     }
 
-    return jsonResponse({ ok: true, path }, 200);
+    return respond({ ok: true, path }, 200);
   } catch (err) {
     console.error('upload-registration-doc error:', err);
-    return jsonResponse({ ok: false, message: 'Internal error processing upload.' }, 500);
+    return respond({ ok: false, message: 'Internal error processing upload.' }, 500);
   }
 });
