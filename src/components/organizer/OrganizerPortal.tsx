@@ -282,7 +282,11 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
   const [isTestingPing, setIsTestingPing] = useState(false);
   const [autoSyncInterval, setAutoSyncInterval] = useState<'off' | '1s' | '5s' | '15s' | '30s' | '60s'>('off');
   const [isKioskMode, setIsKioskMode] = useState(true); // Continuous rapid scanner mode enabled by default
-  const [sessionScanHistory, setSessionScanHistory] = useState<Array<{ teamId: string; teamName: string; time: string; timestamp: number }>>([]);
+  const [sessionScanHistory, setSessionScanHistory] = useState<Array<{ teamId: string; teamName: string; time: string; timestamp: number; memberCount?: number; alreadyCheckedIn?: boolean }>>([]);
+  const [lastScannedTeam, setLastScannedTeam] = useState<TeamTicket | null>(null);
+  const [lastScannedAlreadyCheckedIn, setLastScannedAlreadyCheckedIn] = useState(false);
+  const [loadingLastScannedDetails, setLoadingLastScannedDetails] = useState(false);
+  const lastScannedCardRef = useRef<HTMLDivElement>(null);
   const [collegeFilter, setCollegeFilter] = useState<'all' | 'internal' | 'external'>('all');
   const [sortBy, setSortBy] = useState<'registeredAt' | 'teamName' | 'teamId' | 'college' | 'checkinTime' | 'totalFee'>('registeredAt');
   const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('desc');
@@ -1210,32 +1214,96 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
       }
 
       if (hit) {
-        soundFX.playSuccess();
+        const wasAlreadyCheckedIn = Boolean(hit.checkedIn);
         const res = await SynoraApi.markAttendance(hit.teamId, organizerName);
         loadAttendanceData();
+        const initialTicket: TeamTicket = {
+          ...hit,
+          ...(res.ticket || {}),
+          checkedIn: true,
+        };
+        const initialCoDelegates =
+          Array.isArray(initialTicket.memberDetails) && initialTicket.memberDetails.length > 0
+            ? initialTicket.memberDetails.length
+            : Array.isArray(initialTicket.members)
+              ? initialTicket.members.length
+              : 0;
+
+        setLastScannedTeam(initialTicket);
+        setLastScannedAlreadyCheckedIn(wasAlreadyCheckedIn);
+        setLoadingLastScannedDetails(true);
+
+        void fetchTeamProofsFromSupabase(initialTicket.teamId)
+          .then((proofs) => {
+            if (!proofs) return;
+            setLastScannedTeam((prev) => {
+              if (!prev || prev.teamId !== initialTicket.teamId) return prev;
+              const mergedMembers =
+                proofs.memberDetails && proofs.memberDetails.length > 0
+                  ? proofs.memberDetails
+                  : prev.memberDetails;
+              const mergedCount =
+                1 +
+                (mergedMembers && mergedMembers.length > 0
+                  ? mergedMembers.length
+                  : Array.isArray(prev.members)
+                    ? prev.members.length
+                    : 0);
+              setSessionScanHistory((hist) =>
+                hist.map((s) => (s.teamId === prev.teamId ? { ...s, memberCount: mergedCount } : s))
+              );
+              return {
+                ...prev,
+                paymentScreenshotUrl: proofs.paymentScreenshotUrl || prev.paymentScreenshotUrl,
+                paymentScreenshotBase64: proofs.paymentScreenshotBase64 || prev.paymentScreenshotBase64,
+                addonFeeAmount: proofs.addonFeeAmount ?? prev.addonFeeAmount,
+                addonTxnId: proofs.addonTxnId || prev.addonTxnId,
+                addonPaymentScreenshotUrl: proofs.addonPaymentScreenshotUrl || prev.addonPaymentScreenshotUrl,
+                paymentHistory: proofs.paymentHistory || prev.paymentHistory,
+                collegeIdCardUrl: proofs.collegeIdCardUrl || prev.collegeIdCardUrl,
+                collegeIdCardBase64: proofs.collegeIdCardBase64 || prev.collegeIdCardBase64,
+                memberDetails: mergedMembers,
+              };
+            });
+          })
+          .finally(() => setLoadingLastScannedDetails(false));
 
         setSessionScanHistory((prev) => [
           {
-            teamId: hit!.teamId,
-            teamName: hit!.teamName,
+            teamId: initialTicket.teamId,
+            teamName: initialTicket.teamName,
             time: new Date().toLocaleTimeString(),
-            timestamp: Date.now()
+            timestamp: Date.now(),
+            memberCount: 1 + initialCoDelegates,
+            alreadyCheckedIn: wasAlreadyCheckedIn,
           },
-          ...prev.slice(0, 19)
+          ...prev.slice(0, 19),
         ]);
 
-        setScanFeedback(`✅ Verified & Checked In: ${hit.teamName} (${hit.teamId})`);
-        try {
-          confetti({ particleCount: 75, spread: 60, origin: { y: 0.5 } });
-        } catch {}
+        if (wasAlreadyCheckedIn) {
+          soundFX.playClick();
+          setScanFeedback(`⚠️ Already Checked In: ${initialTicket.teamName} (${initialTicket.teamId})`);
+        } else {
+          soundFX.playSuccess();
+          setScanFeedback(`✅ Verified & Checked In: ${initialTicket.teamName} (${initialTicket.teamId})`);
+          try {
+            confetti({ particleCount: 75, spread: 60, origin: { y: 0.5 } });
+          } catch {}
+        }
+
+        setTimeout(() => {
+          lastScannedCardRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        }, 80);
 
         if (!isKioskMode) {
-          setSelectedTeam(res.ticket || hit);
+          setSelectedTeam(initialTicket);
           setIsDetailModalOpen(true);
           await stopCameraScanner();
         }
       } else {
         soundFX.playClick();
+        setLastScannedTeam(null);
+        setLastScannedAlreadyCheckedIn(false);
         setScanFeedback(`⚠️ Scanned ID "${extractedId}" not found in registered records.`);
       }
     } catch (err) {
@@ -1249,6 +1317,8 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
     soundFX.playClick();
     setIsScannerOpen(true);
     setScanFeedback(null);
+    setLastScannedTeam(null);
+    setLastScannedAlreadyCheckedIn(false);
     setCameraError(null);
     setIsCameraActive(false);
 
@@ -3315,10 +3385,239 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
 
               {/* Scan Feedback Banner */}
               {scanFeedback && (
-                <div className="p-2.5 rounded-xl bg-orange-950/60 border border-orange-500/40 text-orange-200 text-xs text-center font-semibold animate-in fade-in">
+                <div
+                  className={`p-2.5 rounded-xl border text-xs text-center font-semibold animate-in fade-in ${
+                    lastScannedAlreadyCheckedIn && lastScannedTeam
+                      ? 'bg-amber-950/70 border-amber-500/50 text-amber-200'
+                      : scanFeedback.startsWith('⚠️')
+                        ? 'bg-rose-950/60 border-rose-500/40 text-rose-200'
+                        : 'bg-emerald-950/60 border-emerald-500/45 text-emerald-200'
+                  }`}
+                >
                   {scanFeedback}
                 </div>
               )}
+
+              {/* Complete Scanned Team & Members Details Card */}
+              {lastScannedTeam && (() => {
+                const detailMembers =
+                  Array.isArray(lastScannedTeam.memberDetails) && lastScannedTeam.memberDetails.length > 0
+                    ? lastScannedTeam.memberDetails
+                    : [];
+                const nameMembers =
+                  Array.isArray(lastScannedTeam.members)
+                    ? lastScannedTeam.members
+                    : typeof lastScannedTeam.members === 'string' && lastScannedTeam.members.trim()
+                      ? lastScannedTeam.members.split(',').map((s) => s.trim()).filter(Boolean)
+                      : [];
+                const coDelegateCount = detailMembers.length > 0 ? detailMembers.length : nameMembers.length;
+                const totalDelegatesCount = 1 + coDelegateCount;
+                const isInternal = lastScannedTeam.collegeType === 'internal';
+                const pStatus = isInternal ? 'verified' : lastScannedTeam.paymentStatus || 'pending';
+                const paymentBadgeCls =
+                  pStatus === 'verified'
+                    ? 'bg-emerald-500/20 text-emerald-200 border-emerald-500/40'
+                    : pStatus === 'rejected'
+                      ? 'bg-rose-500/25 text-rose-200 border-rose-500/50'
+                      : 'bg-amber-500/20 text-amber-200 border-amber-500/40';
+                return (
+                  <div
+                    ref={lastScannedCardRef}
+                    className={`rounded-2xl border p-3.5 space-y-3 text-xs animate-in fade-in ${
+                      !isInternal && pStatus === 'rejected'
+                        ? 'bg-rose-950/40 border-rose-500/50'
+                        : lastScannedAlreadyCheckedIn
+                          ? 'bg-amber-950/30 border-amber-500/45'
+                          : 'bg-stone-950/85 border-emerald-500/40'
+                    }`}
+                  >
+                    {/* Top Identity Strip */}
+                    <div className="flex items-start justify-between gap-2 border-b border-stone-800 pb-2.5">
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <h4 className="font-bold text-sm text-white truncate">{lastScannedTeam.teamName}</h4>
+                          <span className="px-1.5 py-0.5 rounded bg-orange-500/20 text-orange-200 border border-orange-500/35 text-[10px] font-bold">
+                            {totalDelegatesCount} Delegate{totalDelegatesCount === 1 ? '' : 's'}
+                          </span>
+                        </div>
+                        <div className="font-mono text-[11px] text-orange-300 mt-0.5">{lastScannedTeam.teamId}</div>
+                        <div className="text-[11px] text-stone-300 mt-0.5 truncate">
+                          {lastScannedTeam.college || '—'} · {isInternal ? 'SIMATS Internal' : 'External'} ·{' '}
+                          <span className="capitalize">{lastScannedTeam.participantCategory || 'student'}</span>
+                        </div>
+                      </div>
+                      <span
+                        className={`shrink-0 px-2 py-0.5 rounded-full text-[10px] font-bold uppercase border ${paymentBadgeCls}`}
+                      >
+                        {isInternal
+                          ? 'Free ✓'
+                          : pStatus === 'verified'
+                            ? 'Paid ✓'
+                            : pStatus === 'rejected'
+                              ? 'Pay Hold!'
+                              : 'Pay Pending'}
+                      </span>
+                    </div>
+
+                    {/* Fee & Ref Summary */}
+                    <div className="grid grid-cols-2 gap-2 text-[11px] bg-stone-900/70 rounded-xl p-2 border border-stone-800">
+                      <div>
+                        <span className="text-stone-400 block text-[10px] uppercase">Fee</span>
+                        <span className="font-mono font-bold text-amber-300">
+                          {isInternal ? '₹0 (SIMATS)' : `₹${lastScannedTeam.totalFee ?? 0}`}
+                        </span>
+                        {!isInternal && Number(lastScannedTeam.addonFeeAmount || 0) > 0 && (
+                          <span className="text-cyan-300 font-semibold ml-1">(+₹{lastScannedTeam.addonFeeAmount})</span>
+                        )}
+                      </div>
+                      <div className="min-w-0">
+                        <span className="text-stone-400 block text-[10px] uppercase">
+                          {isInternal ? 'SIMATS Reg No' : 'UTR / Ref ID'}
+                        </span>
+                        <span className="font-mono text-stone-200 truncate block">
+                          {isInternal
+                            ? lastScannedTeam.internalRegNo || lastScannedTeam.txnId || '—'
+                            : lastScannedTeam.txnId || '—'}
+                        </span>
+                        {lastScannedTeam.addonTxnId && (
+                          <span className="font-mono text-cyan-300 text-[10px] truncate block">
+                            Add-on: {lastScannedTeam.addonTxnId}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Team Leader */}
+                    <div className="rounded-xl bg-stone-900/80 border border-orange-500/25 p-2.5 space-y-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[10px] uppercase font-bold tracking-wider text-orange-300">
+                          Member 1 · Team Leader
+                        </span>
+                        {lastScannedTeam.leaderDesignation && (
+                          <span className="text-[10px] text-stone-400 truncate max-w-[140px]">
+                            {lastScannedTeam.leaderDesignation}
+                          </span>
+                        )}
+                      </div>
+                      <div className="font-bold text-white text-xs">{lastScannedTeam.leaderName || '—'}</div>
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] font-mono">
+                        {lastScannedTeam.leaderPhone && (
+                          <a
+                            href={`tel:${lastScannedTeam.leaderPhone.replace(/[^0-9+]/g, '')}`}
+                            className="text-amber-300 hover:underline"
+                          >
+                            📞 {lastScannedTeam.leaderPhone}
+                          </a>
+                        )}
+                        {lastScannedTeam.leaderEmail && (
+                          <span className="text-cyan-300 break-all">{lastScannedTeam.leaderEmail}</span>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Co-Delegates / Team Members */}
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between text-[10px] uppercase font-bold tracking-wider text-cyan-300">
+                        <span>Co-Delegates / Team Members ({coDelegateCount})</span>
+                        {loadingLastScannedDetails && (
+                          <span className="text-stone-400 normal-case font-normal">Loading full info...</span>
+                        )}
+                      </div>
+                      {detailMembers.length > 0 ? (
+                        <div className="space-y-1.5">
+                          {detailMembers.map((m, idx) => (
+                            <div
+                              key={idx}
+                              className="rounded-xl bg-stone-900/75 border border-stone-800 px-2.5 py-2 space-y-0.5"
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="font-semibold text-white text-xs">
+                                  Member {idx + 2}: {m.name}
+                                </span>
+                                {m.designation && (
+                                  <span className="text-[10px] text-stone-400 truncate max-w-[120px]">
+                                    {m.designation}
+                                  </span>
+                                )}
+                              </div>
+                              {(m.phone || m.email) && (
+                                <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] font-mono">
+                                  {m.phone && (
+                                    <a
+                                      href={`tel:${String(m.phone).replace(/[^0-9+]/g, '')}`}
+                                      className="text-amber-300 hover:underline"
+                                    >
+                                      📞 {m.phone}
+                                    </a>
+                                  )}
+                                  {m.email && <span className="text-cyan-300 break-all">{m.email}</span>}
+                                </div>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      ) : nameMembers.length > 0 ? (
+                        <div className="space-y-1">
+                          {nameMembers.map((name, idx) => (
+                            <div
+                              key={idx}
+                              className="rounded-lg bg-stone-900/70 border border-stone-800 px-2.5 py-1.5 text-stone-200 text-xs"
+                            >
+                              Member {idx + 2}: <span className="font-semibold text-white">{name}</span>
+                            </div>
+                          ))}
+                        </div>
+                      ) : (
+                        <div className="text-[11px] text-stone-400 italic">No co-delegates registered.</div>
+                      )}
+                    </div>
+
+                    {/* Action Row */}
+                    <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-stone-800">
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          soundFX.playClick();
+                          const t = lastScannedTeam;
+                          setSelectedTeam(t);
+                          setIsDetailModalOpen(true);
+                          await stopCameraScanner();
+                        }}
+                        className="flex-1 min-w-[140px] px-3 py-2 rounded-xl bg-orange-500 hover:bg-orange-400 text-stone-950 font-bold text-[11px] transition cursor-pointer"
+                      >
+                        Full Details &amp; Proofs
+                      </button>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          soundFX.playClick();
+                          const id = lastScannedTeam.teamId;
+                          await SynoraApi.unmarkAttendance(id);
+                          loadAttendanceData();
+                          setSessionScanHistory((prev) => prev.filter((s) => s.teamId !== id));
+                          setLastScannedTeam(null);
+                          setLastScannedAlreadyCheckedIn(false);
+                          setScanFeedback(`↩️ Undid check-in for ${id}`);
+                        }}
+                        className="px-3 py-2 rounded-xl bg-rose-950/70 hover:bg-rose-900 border border-rose-500/40 text-rose-200 font-semibold text-[11px] cursor-pointer"
+                      >
+                        Undo Check-in
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setLastScannedTeam(null);
+                          setLastScannedAlreadyCheckedIn(false);
+                          setScanFeedback(null);
+                        }}
+                        className="px-3 py-2 rounded-xl bg-stone-800 hover:bg-stone-700 text-stone-200 font-semibold text-[11px] cursor-pointer"
+                      >
+                        Next Scan
+                      </button>
+                    </div>
+                  </div>
+                );
+              })()}
 
               {/* Session Scan History */}
               {sessionScanHistory.length > 0 && (
@@ -3333,16 +3632,51 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
                       Clear Log
                     </button>
                   </div>
-                  <div className="max-h-24 overflow-y-auto space-y-1 pr-1">
+                  <div className="max-h-28 overflow-y-auto space-y-1 pr-1">
                     {sessionScanHistory.map((item, idx) => (
                       <div
                         key={`${item.teamId}-${idx}`}
-                        className="p-2 rounded-lg bg-stone-950/60 border border-stone-800 text-xs flex items-center justify-between"
+                        className="p-2 rounded-lg bg-stone-950/60 border border-stone-800 text-xs flex items-center justify-between gap-2"
                       >
-                        <div className="truncate mr-2">
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            soundFX.playClick();
+                            const found = teams.find((t) => t.teamId === item.teamId) || SynoraApi.getAllTeams().find((t) => t.teamId === item.teamId);
+                            if (found) {
+                              setLastScannedTeam(found);
+                              setLastScannedAlreadyCheckedIn(Boolean(item.alreadyCheckedIn));
+                              setLoadingLastScannedDetails(true);
+                              const proofs = await fetchTeamProofsFromSupabase(found.teamId);
+                              setLoadingLastScannedDetails(false);
+                              if (proofs) {
+                                setLastScannedTeam((prev) =>
+                                  prev && prev.teamId === found.teamId
+                                    ? {
+                                        ...prev,
+                                        ...proofs,
+                                        memberDetails:
+                                          proofs.memberDetails && proofs.memberDetails.length > 0
+                                            ? proofs.memberDetails
+                                            : prev.memberDetails,
+                                      }
+                                    : prev
+                                );
+                              }
+                            }
+                          }}
+                          className="truncate mr-1 text-left cursor-pointer hover:text-orange-200 flex-1 min-w-0"
+                          title="Tap to view complete team member details"
+                        >
                           <span className="font-bold text-white">{item.teamName}</span>{' '}
                           <span className="text-[10px] font-mono text-orange-300">({item.teamId})</span>
-                        </div>
+                          {item.memberCount ? (
+                            <span className="text-[10px] text-cyan-300 ml-1">· {item.memberCount} mem</span>
+                          ) : null}
+                          {item.alreadyCheckedIn ? (
+                            <span className="text-[10px] text-amber-300 ml-1">· dup</span>
+                          ) : null}
+                        </button>
                         <div className="flex items-center gap-2 flex-shrink-0">
                           <span className="text-[10px] text-stone-400 font-mono">{item.time}</span>
                           <button
@@ -3352,6 +3686,9 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
                               await SynoraApi.unmarkAttendance(item.teamId);
                               loadAttendanceData();
                               setSessionScanHistory((prev) => prev.filter((s) => s.teamId !== item.teamId));
+                              if (lastScannedTeam?.teamId === item.teamId) {
+                                setLastScannedTeam(null);
+                              }
                             }}
                             className="text-[10px] text-red-400 hover:text-red-300 underline cursor-pointer"
                           >

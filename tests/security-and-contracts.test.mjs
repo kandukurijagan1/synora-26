@@ -669,6 +669,9 @@ test('Migration 019 and edit-mode upload enforce server-side fee recomputation, 
   const orgSrc = readText('src/components/organizer/OrganizerPortal.tsx');
   assert.match(orgSrc, /addonPaymentScreenshotUrl/);
   assert.match(orgSrc, /Add-on Payment History/);
+  assert.match(orgSrc, /lastScannedTeam/);
+  assert.match(orgSrc, /Full Details &amp; Proofs/);
+  assert.match(orgSrc, /Already Checked In:/);
 
   const hubSrc = readText('src/components/organizer/RegistrationsHub.tsx');
   assert.match(hubSrc, /Add-on/);
