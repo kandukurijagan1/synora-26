@@ -198,6 +198,31 @@ class SoundFXManager {
       });
     } catch {}
   }
+
+  // Distinct double-beep warning tone for duplicate QR check-ins / alerts
+  public playWarning() {
+    try {
+      const ctx = this.getContext();
+      if (!ctx) return;
+      const now = ctx.currentTime;
+      [0, 0.16].forEach((offset) => {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(340, now + offset);
+        osc.frequency.exponentialRampToValueAtTime(240, now + offset + 0.11);
+
+        gain.gain.setValueAtTime(0, now + offset);
+        gain.gain.linearRampToValueAtTime(0.09, now + offset + 0.015);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + offset + 0.12);
+
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(now + offset);
+        osc.stop(now + offset + 0.13);
+      });
+    } catch {}
+  }
 }
 
 export const soundFX = new SoundFXManager();

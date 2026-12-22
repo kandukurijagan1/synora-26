@@ -879,7 +879,31 @@ export const DigitalPassView: React.FC<DigitalPassViewProps> = ({
                             Payment Review Pending
                           </span>
                         ) : null}
+                        {ticket.checkedIn && (
+                          <span className="px-2.5 py-1 rounded-full text-[10px] font-bold bg-emerald-500/20 text-emerald-200 border border-emerald-400/50">
+                            ✓ Attendance Marked
+                          </span>
+                        )}
                       </div>
+
+                      {ticket.checkedIn && (
+                        <div className="p-3 rounded-xl bg-emerald-950/50 border border-emerald-500/45 text-xs text-emerald-100 flex items-center gap-2">
+                          <ShieldCheck className="w-4 h-4 text-emerald-300 shrink-0" />
+                          <span>
+                            <strong className="text-emerald-200">Your team attendance is marked!</strong>
+                            {ticket.checkinTime ? (
+                              <span className="font-mono text-emerald-300/90 ml-1.5">
+                                ({new Date(ticket.checkinTime).toLocaleString([], {
+                                  day: '2-digit',
+                                  month: 'short',
+                                  hour: '2-digit',
+                                  minute: '2-digit',
+                                })})
+                              </span>
+                            ) : null}
+                          </span>
+                        </div>
+                      )}
 
                       {ticket.collegeType !== 'internal' && ticket.paymentStatus === 'rejected' && (
                         <div className="p-3 rounded-xl bg-rose-950/60 border border-rose-500/50 text-xs text-rose-100">

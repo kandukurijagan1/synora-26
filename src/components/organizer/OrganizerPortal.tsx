@@ -71,6 +71,7 @@ import {
   setTeamPaymentStatus,
   deleteTeamRegistrationInSupabase,
   fetchTeamProofsFromSupabase,
+  fetchTeamStatusFromSupabase,
   searchTeamsInSupabase,
 } from '../../services/supabaseApi';
 import {
@@ -282,9 +283,14 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
   const [isTestingPing, setIsTestingPing] = useState(false);
   const [autoSyncInterval, setAutoSyncInterval] = useState<'off' | '1s' | '5s' | '15s' | '30s' | '60s'>('off');
   const [isKioskMode, setIsKioskMode] = useState(true); // Continuous rapid scanner mode enabled by default
-  const [sessionScanHistory, setSessionScanHistory] = useState<Array<{ teamId: string; teamName: string; time: string; timestamp: number; memberCount?: number; alreadyCheckedIn?: boolean }>>([]);
+  const [sessionScanHistory, setSessionScanHistory] = useState<Array<{ teamId: string; teamName: string; time: string; timestamp: number; memberCount?: number; alreadyCheckedIn?: boolean; scanNumber?: number }>>([]);
   const [lastScannedTeam, setLastScannedTeam] = useState<TeamTicket | null>(null);
   const [lastScannedAlreadyCheckedIn, setLastScannedAlreadyCheckedIn] = useState(false);
+  const [lastScannedMeta, setLastScannedMeta] = useState<{
+    scanNumber: number;
+    originalCheckinTime?: string;
+    originalVerifiedBy?: string;
+  } | null>(null);
   const [loadingLastScannedDetails, setLoadingLastScannedDetails] = useState(false);
   const lastScannedCardRef = useRef<HTMLDivElement>(null);
   const [collegeFilter, setCollegeFilter] = useState<'all' | 'internal' | 'external'>('all');
@@ -1214,14 +1220,37 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
       }
 
       if (hit) {
-        const wasAlreadyCheckedIn = Boolean(hit.checkedIn);
-        const res = await SynoraApi.markAttendance(hit.teamId, organizerName);
-        loadAttendanceData();
-        const initialTicket: TeamTicket = {
-          ...hit,
-          ...(res.ticket || {}),
-          checkedIn: true,
-        };
+        // Cross-desk live duplicate check BEFORE marking attendance (never overwrite original timestamp/verifier!)
+        let liveTicket: TeamTicket = hit;
+        try {
+          const fresh = await fetchTeamStatusFromSupabase(hit.teamId);
+          if (fresh) {
+            liveTicket = { ...hit, ...fresh };
+          }
+        } catch {}
+
+        const wasAlreadyCheckedIn = Boolean(liveTicket.checkedIn);
+        const originalCheckinTime = liveTicket.checkinTime;
+        const originalVerifiedBy = liveTicket.verifiedBy;
+        let initialTicket: TeamTicket = liveTicket;
+
+        if (!wasAlreadyCheckedIn) {
+          const res = await SynoraApi.markAttendance(liveTicket.teamId, organizerName);
+          loadAttendanceData();
+          initialTicket = {
+            ...liveTicket,
+            ...(res.ticket || {}),
+            checkedIn: true,
+            checkinTime: res.ticket?.checkinTime || new Date().toISOString(),
+            verifiedBy: res.ticket?.verifiedBy || organizerName,
+          };
+        }
+
+        const priorTeamScans = sessionScanHistory.filter(
+          (s) => s.teamId.toUpperCase() === initialTicket.teamId.toUpperCase()
+        ).length;
+        const scanNumber = wasAlreadyCheckedIn ? Math.max(2, priorTeamScans + 1) : 1;
+
         const initialCoDelegates =
           Array.isArray(initialTicket.memberDetails) && initialTicket.memberDetails.length > 0
             ? initialTicket.memberDetails.length
@@ -1231,6 +1260,11 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
 
         setLastScannedTeam(initialTicket);
         setLastScannedAlreadyCheckedIn(wasAlreadyCheckedIn);
+        setLastScannedMeta({
+          scanNumber,
+          originalCheckinTime: wasAlreadyCheckedIn ? originalCheckinTime : initialTicket.checkinTime,
+          originalVerifiedBy: wasAlreadyCheckedIn ? originalVerifiedBy : initialTicket.verifiedBy,
+        });
         setLoadingLastScannedDetails(true);
 
         void fetchTeamProofsFromSupabase(initialTicket.teamId)
@@ -1276,16 +1310,27 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
             timestamp: Date.now(),
             memberCount: 1 + initialCoDelegates,
             alreadyCheckedIn: wasAlreadyCheckedIn,
+            scanNumber,
           },
           ...prev.slice(0, 19),
         ]);
 
         if (wasAlreadyCheckedIn) {
-          soundFX.playClick();
-          setScanFeedback(`⚠️ Already Checked In: ${initialTicket.teamName} (${initialTicket.teamId})`);
+          soundFX.playWarning();
+          try {
+            navigator.vibrate?.([120, 60, 120]);
+          } catch {}
+          setScanFeedback(
+            `⚠️ Attendance Already Marked! Your team attendance is already marked (${initialTicket.teamName} · Scan #${scanNumber})`
+          );
         } else {
           soundFX.playSuccess();
-          setScanFeedback(`✅ Verified & Checked In: ${initialTicket.teamName} (${initialTicket.teamId})`);
+          try {
+            navigator.vibrate?.(60);
+          } catch {}
+          setScanFeedback(
+            `✅ Your team attendance is marked! ${initialTicket.teamName} (${initialTicket.teamId})`
+          );
           try {
             confetti({ particleCount: 75, spread: 60, origin: { y: 0.5 } });
           } catch {}
@@ -1301,9 +1346,10 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
           await stopCameraScanner();
         }
       } else {
-        soundFX.playClick();
+        soundFX.playWarning();
         setLastScannedTeam(null);
         setLastScannedAlreadyCheckedIn(false);
+        setLastScannedMeta(null);
         setScanFeedback(`⚠️ Scanned ID "${extractedId}" not found in registered records.`);
       }
     } catch (err) {
@@ -1319,6 +1365,7 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
     setScanFeedback(null);
     setLastScannedTeam(null);
     setLastScannedAlreadyCheckedIn(false);
+    setLastScannedMeta(null);
     setCameraError(null);
     setIsCameraActive(false);
 
@@ -3431,6 +3478,60 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
                           : 'bg-stone-950/85 border-emerald-500/40'
                     }`}
                   >
+                    {/* Pro Check-In Status Banner (First Scan vs Repeat Scan) */}
+                    {lastScannedAlreadyCheckedIn ? (
+                      <div className="rounded-xl bg-amber-500/15 border border-amber-400/55 px-3 py-2.5 flex items-start gap-2.5">
+                        <ShieldAlert className="w-5 h-5 text-amber-300 shrink-0 mt-0.5" />
+                        <div className="min-w-0">
+                          <div className="font-extrabold text-amber-200 text-xs flex flex-wrap items-center gap-1.5">
+                            <span>Your team attendance is already marked!</span>
+                            <span className="px-1.5 py-0.5 rounded bg-amber-500/25 border border-amber-400/40 text-[10px] font-mono">
+                              Scan #{lastScannedMeta?.scanNumber || 2}
+                            </span>
+                          </div>
+                          <div className="text-[11px] text-amber-100/90 mt-0.5 leading-snug">
+                            First checked in{' '}
+                            <strong className="font-mono text-white">
+                              {lastScannedMeta?.originalCheckinTime || lastScannedTeam.checkinTime
+                                ? new Date(
+                                    lastScannedMeta?.originalCheckinTime || lastScannedTeam.checkinTime!
+                                  ).toLocaleString([], {
+                                    day: '2-digit',
+                                    month: 'short',
+                                    hour: '2-digit',
+                                    minute: '2-digit',
+                                    second: '2-digit',
+                                  })
+                                : 'earlier'}
+                            </strong>
+                            {(lastScannedMeta?.originalVerifiedBy || lastScannedTeam.verifiedBy) && (
+                              <>
+                                {' '}
+                                by{' '}
+                                <strong className="text-white">
+                                  {lastScannedMeta?.originalVerifiedBy || lastScannedTeam.verifiedBy}
+                                </strong>
+                              </>
+                            )}
+                            . Original record preserved.
+                          </div>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="rounded-xl bg-emerald-500/15 border border-emerald-400/50 px-3 py-2 flex items-center gap-2">
+                        <CheckCheck className="w-4 h-4 text-emerald-300 shrink-0" />
+                        <div className="text-[11px] text-emerald-100">
+                          <strong className="text-emerald-200">Your team attendance is marked!</strong>{' '}
+                          <span className="font-mono text-emerald-300">
+                            First scan verified
+                            {lastScannedMeta?.originalCheckinTime
+                              ? ` · ${new Date(lastScannedMeta.originalCheckinTime).toLocaleTimeString()}`
+                              : ''}
+                          </span>
+                        </div>
+                      </div>
+                    )}
+
                     {/* Top Identity Strip */}
                     <div className="flex items-start justify-between gap-2 border-b border-stone-800 pb-2.5">
                       <div className="min-w-0">
@@ -3646,6 +3747,11 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
                             if (found) {
                               setLastScannedTeam(found);
                               setLastScannedAlreadyCheckedIn(Boolean(item.alreadyCheckedIn));
+                              setLastScannedMeta({
+                                scanNumber: item.scanNumber || (item.alreadyCheckedIn ? 2 : 1),
+                                originalCheckinTime: found.checkinTime,
+                                originalVerifiedBy: found.verifiedBy,
+                              });
                               setLoadingLastScannedDetails(true);
                               const proofs = await fetchTeamProofsFromSupabase(found.teamId);
                               setLoadingLastScannedDetails(false);
@@ -3674,7 +3780,9 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
                             <span className="text-[10px] text-cyan-300 ml-1">· {item.memberCount} mem</span>
                           ) : null}
                           {item.alreadyCheckedIn ? (
-                            <span className="text-[10px] text-amber-300 ml-1">· dup</span>
+                            <span className="text-[10px] text-amber-300 font-semibold ml-1">
+                              · #{item.scanNumber || 2} marked
+                            </span>
                           ) : null}
                         </button>
                         <div className="flex items-center gap-2 flex-shrink-0">

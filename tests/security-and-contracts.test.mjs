@@ -671,7 +671,12 @@ test('Migration 019 and edit-mode upload enforce server-side fee recomputation, 
   assert.match(orgSrc, /Add-on Payment History/);
   assert.match(orgSrc, /lastScannedTeam/);
   assert.match(orgSrc, /Full Details &amp; Proofs/);
-  assert.match(orgSrc, /Already Checked In:/);
+  assert.match(orgSrc, /Your team attendance is already marked!/);
+  assert.match(orgSrc, /if \(!wasAlreadyCheckedIn\) \{[\s\S]{0,200}SynoraApi\.markAttendance/);
+  assert.match(orgSrc, /fetchTeamStatusFromSupabase/);
+  assert.match(readText('src/utils/audio.ts'), /public playWarning\(\)/);
+  assert.match(readText('src/components/pass/DigitalPassView.tsx'), /Your team attendance is marked!/);
+  assert.match(readText('src/components/team/TeamPortalView.tsx'), /Your team attendance is marked!/);
 
   const hubSrc = readText('src/components/organizer/RegistrationsHub.tsx');
   assert.match(hubSrc, /Add-on/);

@@ -539,10 +539,29 @@ export const TeamPortalView: React.FC<TeamPortalViewProps> = ({ onBackHome }) =>
                         : 'bg-amber-500/15 text-amber-300 border border-amber-500/30'
                     }`}
                   >
-                    {ticket.checkedIn ? 'Checked In' : 'Pending Check-In'}
+                    {ticket.checkedIn ? '✓ Attendance Marked' : 'Pending Check-In'}
                   </span>
                 </div>
               </div>
+
+              {ticket.checkedIn && (
+                <div className="rounded-xl bg-emerald-500/15 border border-emerald-500/35 px-3.5 py-2.5 text-xs text-emerald-100 flex items-center gap-2">
+                  <CheckCircle2 className="w-4 h-4 text-emerald-300 shrink-0" />
+                  <span>
+                    <strong className="text-emerald-200">Your team attendance is marked!</strong>
+                    {ticket.checkinTime ? (
+                      <span className="font-mono text-emerald-300/90 ml-1.5">
+                        ({new Date(ticket.checkinTime).toLocaleString([], {
+                          day: '2-digit',
+                          month: 'short',
+                          hour: '2-digit',
+                          minute: '2-digit',
+                        })})
+                      </span>
+                    ) : null}
+                  </span>
+                </div>
+              )}
 
               <div className="pt-3 border-t border-slate-800">
                 <h3 className="text-xs uppercase text-slate-400 font-semibold mb-2 flex items-center gap-1.5">
