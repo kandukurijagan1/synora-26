@@ -575,6 +575,10 @@ test('Security headers, Netlify config, CSP meta tag, Dependabot, and staging mi
   assert.doesNotMatch(m17, /coalesce\(v_team\.members/);
   assert.doesNotMatch(m17, /total_score <= 400/);
   assert.doesNotMatch(m17, /length\(v_raw\) < 6/);
+  assert.doesNotMatch(
+    m17,
+    /pg_catalog\.(coalesce|nullif|greatest|least|cast|extract|substring|position|trim|overlay)\s*\(/i
+  );
 
   const verifySql = readText('supabase/tests/verify_security_and_rls.sql');
   assert.match(verifySql, /truncate table public\.audit_logs/i);

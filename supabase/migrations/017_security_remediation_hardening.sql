@@ -69,7 +69,7 @@ declare
   v_bad_multi integer := 0;
   v_bad_single integer := 0;
 begin
-  select pg_catalog.coalesce(sum(r.max_score * r.weight), 100)
+  select coalesce(sum(r.max_score * r.weight), 100)
     into v_rubric_max
     from public.judging_rubrics r
     where r.active = true;
