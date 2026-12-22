@@ -226,6 +226,57 @@ async function sendTelegramAlert(params: {
   return sentAny;
 }
 
+async function lookupLeaderContact(
+  adminClient: ReturnType<typeof createClient>,
+  teamId: string | null,
+  verifiedEmail?: string | null
+): Promise<{
+  teamId: string;
+  teamName: string;
+  leaderName: string;
+  leaderPhone: string;
+  college: string;
+} | null> {
+  try {
+    if (teamId) {
+      const { data } = await adminClient
+        .from('teams')
+        .select('team_id, team_name, leader_name, leader_phone, college')
+        .eq('team_id', teamId)
+        .maybeSingle();
+      if (data) {
+        return {
+          teamId: String(data.team_id || ''),
+          teamName: String(data.team_name || ''),
+          leaderName: String(data.leader_name || ''),
+          leaderPhone: String(data.leader_phone || '').trim(),
+          college: String(data.college || ''),
+        };
+      }
+    }
+    const cleanEmail = String(verifiedEmail || '').trim().toLowerCase();
+    if (cleanEmail && EMAIL_REGEX.test(cleanEmail)) {
+      const { data } = await adminClient
+        .from('teams')
+        .select('team_id, team_name, leader_name, leader_phone, college')
+        .ilike('leader_email', cleanEmail)
+        .order('registered_at', { ascending: false })
+        .limit(1)
+        .maybeSingle();
+      if (data) {
+        return {
+          teamId: String(data.team_id || ''),
+          teamName: String(data.team_name || ''),
+          leaderName: String(data.leader_name || ''),
+          leaderPhone: String(data.leader_phone || '').trim(),
+          college: String(data.college || ''),
+        };
+      }
+    }
+  } catch {}
+  return null;
+}
+
 async function resolveAdminRecipients(
   adminClient: ReturnType<typeof createClient>
 ): Promise<string[]> {
@@ -471,6 +522,9 @@ Deno.serve(async (req: Request) => {
       const subject = stripHeaderBreaks(String(body.subject || '')).slice(0, 160);
       const message = String(body.message || '').trim().slice(0, 4000);
       const pageContext = stripHeaderBreaks(String(body.pageContext || 'home')).slice(0, 40);
+      const suppliedPhone = stripHeaderBreaks(String(body.phone || ''))
+        .replace(/[^0-9+()\- ]/g, '')
+        .slice(0, 20);
 
       if (!EMAIL_REGEX.test(reporterEmail)) {
         return respond({ ok: false, message: 'Please provide a valid email address so the admin can reply.' }, 400);
@@ -506,12 +560,22 @@ Deno.serve(async (req: Request) => {
         return respond({ ok: false, message: 'Could not save your message. Please try again.' }, 500);
       }
 
+      const leaderContact = await lookupLeaderContact(
+        adminClient,
+        teamId,
+        authUser?.email || reporterEmail
+      );
+      const resolvedTeamId = teamId || leaderContact?.teamId || null;
+      const leaderPhoneDisplay = leaderContact?.leaderPhone || suppliedPhone || '';
+
       const adminEmails = await resolveAdminRecipients(adminClient);
       const adminSubject = `[${ticketCode}] ${urgency.toUpperCase()} · ${category.replace('_', ' ')}: ${subject}`;
       const adminText = [
         `New Support Ticket: ${ticketCode}`,
         `From: ${reporterName} <${reporterEmail}>`,
-        teamId ? `Team ID: ${teamId}` : null,
+        leaderPhoneDisplay ? `Team Leader Mobile: ${leaderPhoneDisplay}` : null,
+        resolvedTeamId ? `Team ID: ${resolvedTeamId}${leaderContact?.teamName ? ` (${leaderContact.teamName})` : ''}` : null,
+        leaderContact?.college ? `College: ${leaderContact.college}` : null,
         `Category: ${category} | Urgency: ${urgency} | Page: ${pageContext}`,
         `Subject: ${subject}`,
         ``,
@@ -529,7 +593,9 @@ Deno.serve(async (req: Request) => {
         `<table width="100%" cellpadding="0" cellspacing="0" style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;margin-bottom:16px;">
           <tr><td style="padding:8px 14px;font-size:12.5px;color:#64748b;width:30%;border-bottom:1px solid #e2e8f0;">Ticket ID</td><td style="padding:8px 14px;font-size:13px;font-weight:700;color:#0284c7;border-bottom:1px solid #e2e8f0;">${escapeHtml(ticketCode)}</td></tr>
           <tr><td style="padding:8px 14px;font-size:12.5px;color:#64748b;border-bottom:1px solid #e2e8f0;">From</td><td style="padding:8px 14px;font-size:13px;color:#0f172a;border-bottom:1px solid #e2e8f0;"><strong>${escapeHtml(reporterName)}</strong> &lt;${escapeHtml(reporterEmail)}&gt;</td></tr>
-          ${teamId ? `<tr><td style="padding:8px 14px;font-size:12.5px;color:#64748b;border-bottom:1px solid #e2e8f0;">Team ID</td><td style="padding:8px 14px;font-size:13px;font-family:monospace;color:#0f172a;border-bottom:1px solid #e2e8f0;">${escapeHtml(teamId)}</td></tr>` : ''}
+          ${leaderPhoneDisplay ? `<tr><td style="padding:8px 14px;font-size:12.5px;color:#64748b;border-bottom:1px solid #e2e8f0;">Leader Mobile</td><td style="padding:8px 14px;font-size:13px;font-weight:700;font-family:monospace;color:#0f172a;border-bottom:1px solid #e2e8f0;">${escapeHtml(leaderPhoneDisplay)}</td></tr>` : ''}
+          ${resolvedTeamId ? `<tr><td style="padding:8px 14px;font-size:12.5px;color:#64748b;border-bottom:1px solid #e2e8f0;">Team ID</td><td style="padding:8px 14px;font-size:13px;font-family:monospace;color:#0f172a;border-bottom:1px solid #e2e8f0;">${escapeHtml(resolvedTeamId)}${leaderContact?.teamName ? ` (${escapeHtml(leaderContact.teamName)})` : ''}</td></tr>` : ''}
+          ${leaderContact?.college ? `<tr><td style="padding:8px 14px;font-size:12.5px;color:#64748b;border-bottom:1px solid #e2e8f0;">College</td><td style="padding:8px 14px;font-size:13px;color:#0f172a;border-bottom:1px solid #e2e8f0;">${escapeHtml(leaderContact.college)}</td></tr>` : ''}
           <tr><td style="padding:8px 14px;font-size:12.5px;color:#64748b;border-bottom:1px solid #e2e8f0;">Page</td><td style="padding:8px 14px;font-size:13px;color:#0f172a;border-bottom:1px solid #e2e8f0;">${escapeHtml(pageContext)}</td></tr>
           <tr><td style="padding:8px 14px;font-size:12.5px;color:#64748b;">Subject</td><td style="padding:8px 14px;font-size:13px;font-weight:600;color:#0f172a;">${escapeHtml(subject)}</td></tr>
         </table>
@@ -585,7 +651,9 @@ Deno.serve(async (req: Request) => {
         title: `New Support Ticket · ${ticketCode} (${urgency.toUpperCase()})`,
         lines: [
           `From: ${reporterName} <${reporterEmail}>`,
-          teamId ? `Team ID: ${teamId}` : '',
+          leaderPhoneDisplay ? `Mobile: ${leaderPhoneDisplay}` : '',
+          resolvedTeamId ? `Team: ${resolvedTeamId}${leaderContact?.teamName ? ` (${leaderContact.teamName})` : ''}` : '',
+          leaderContact?.college ? `College: ${leaderContact.college}` : '',
           `Category: ${category} | Page: ${pageContext}`,
           `Subject: ${subject}`,
           `Message: ${message.slice(0, 800)}`,
@@ -742,12 +810,17 @@ Deno.serve(async (req: Request) => {
       const summary = String(body.summary || '').trim().slice(0, 2000);
       const replyToCandidate = authUser?.email || String(body.replyTo || '').trim().toLowerCase();
       const replyTo = EMAIL_REGEX.test(replyToCandidate) ? replyToCandidate : undefined;
+      const evtContact = authUser?.email
+        ? await lookupLeaderContact(adminClient, null, authUser.email)
+        : null;
 
       if (isTelegramOnly) {
         const telegramSent = await sendTelegramAlert({
           title,
           lines: [
             summary || eventType.replace(/_/g, ' ').toUpperCase(),
+            evtContact?.teamId ? `Team: ${evtContact.teamId} (${evtContact.teamName})` : '',
+            evtContact?.leaderPhone ? `Leader Mobile: ${evtContact.leaderPhone}` : '',
             replyTo ? `User: ${replyTo}` : '',
           ].filter(Boolean),
         });

@@ -1220,6 +1220,7 @@ async function extractEdgeErrorMessage(error: any, fallback: string): Promise<st
 export async function submitSupportTicket(payload: {
   name: string;
   email: string;
+  phone?: string;
   teamId?: string;
   category: SupportTicketCategory;
   urgency: SupportTicketUrgency;

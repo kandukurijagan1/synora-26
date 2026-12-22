@@ -684,6 +684,8 @@ test('Migration 019 and edit-mode upload enforce server-side fee recomputation, 
   assert.match(hubSrc, /Add-on/);
 
   const adminCommsLive = readText('supabase/functions/admin-comms/index.ts');
+  assert.match(adminCommsLive, /lookupLeaderContact/);
+  assert.match(adminCommsLive, /Leader Mobile/);
   assert.match(adminCommsLive, /TELEGRAM_ONLY_EVENTS/);
   assert.match(adminCommsLive, /tel_act_ip/);
   assert.match(adminCommsLive, /user_logged_in/);

@@ -73,6 +73,7 @@ export const ContactAdminModal: React.FC<ContactAdminModalProps> = ({
   const [signedInEmail, setSignedInEmail] = useState('');
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
+  const [phone, setPhone] = useState('');
   const [teamId, setTeamId] = useState('');
   const [category, setCategory] = useState<SupportTicketCategory>('other');
   const [urgency, setUrgency] = useState<SupportTicketUrgency>('normal');
@@ -140,6 +141,7 @@ export const ContactAdminModal: React.FC<ContactAdminModalProps> = ({
     const res = await submitSupportTicket({
       name: name.trim() || 'Participant',
       email: (signedInEmail || email).trim().toLowerCase(),
+      phone: phone.trim() || undefined,
       teamId: teamId.trim().toUpperCase() || undefined,
       category,
       urgency,
@@ -291,7 +293,36 @@ export const ContactAdminModal: React.FC<ContactAdminModalProps> = ({
                   </div>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-300 mb-1">
+                      Mobile Number (optional)
+                    </label>
+                    <input
+                      type="tel"
+                      maxLength={20}
+                      value={phone}
+                      onChange={(e) => setPhone(e.target.value)}
+                      placeholder="10-digit WhatsApp / mobile"
+                      className="w-full px-3 py-2 rounded-xl bg-white/5 border border-white/10 text-xs font-mono text-white placeholder-slate-500 focus:outline-none focus:border-cyan-400"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-300 mb-1">
+                      Pass ID (optional)
+                    </label>
+                    <input
+                      type="text"
+                      maxLength={32}
+                      value={teamId}
+                      onChange={(e) => setTeamId(e.target.value.toUpperCase())}
+                      placeholder="SYN26-XXXX-XXXX"
+                      className="w-full px-3 py-2 rounded-xl bg-white/5 border border-white/10 text-xs font-mono text-white placeholder-slate-500 uppercase focus:outline-none focus:border-cyan-400"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
                     <label className="block text-[11px] font-semibold text-slate-300 mb-1">
                       Issue Type
@@ -321,19 +352,6 @@ export const ContactAdminModal: React.FC<ContactAdminModalProps> = ({
                       <option value="high">High (Blocking me)</option>
                       <option value="urgent">Urgent (Payment/Check-in)</option>
                     </select>
-                  </div>
-                  <div>
-                    <label className="block text-[11px] font-semibold text-slate-300 mb-1">
-                      Pass ID (optional)
-                    </label>
-                    <input
-                      type="text"
-                      maxLength={32}
-                      value={teamId}
-                      onChange={(e) => setTeamId(e.target.value.toUpperCase())}
-                      placeholder="SYN26-XXXX-XXXX"
-                      className="w-full px-3 py-2 rounded-xl bg-white/5 border border-white/10 text-xs font-mono text-white placeholder-slate-500 uppercase focus:outline-none focus:border-cyan-400"
-                    />
                   </div>
                 </div>
 
