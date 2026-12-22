@@ -613,8 +613,11 @@ test('Migration 018, admin-comms Edge Function, CollegeMailer, and UI enforce Te
   assert.match(adminComms, /resolveAdminRecipients/);
   assert.match(adminComms, /if \(accessErr \|\| !accessRow \|\| !STAFF_ROLES\.has/);
   assert.match(adminComms, /allowNoAttachments:\s*true/);
-  assert.doesNotMatch(adminCommsCode, /from\('user_pings'\)\.insert\([\s\S]*?\)\.catch\(/);
-  assert.doesNotMatch(adminCommsCode, /kandukurijagan99|telegram/i);
+  assert.match(adminComms, /Deno\.env\.get\('TELEGRAM_BOT_TOKEN'\)/);
+  assert.match(adminComms, /Deno\.env\.get\('TELEGRAM_CHAT_ID'\)/);
+  assert.doesNotMatch(adminCommsCode, /\d{8,12}:AA[A-Za-z0-9_-]{20,}/);
+  assert.doesNotMatch(adminCommsCode, /from\('user_pings'\)\.insert\(\{[\s\S]{0,400}?\}\)\s*\.catch\(/);
+  assert.doesNotMatch(adminCommsCode, /kandukurijagan99/i);
 
   const cm = readText('google-apps-script/CollegeMailer.gs');
   assert.doesNotThrow(() => new Function(cm));

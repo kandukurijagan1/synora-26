@@ -1,13 +1,17 @@
 // Supabase Edge Function: Two-Way Admin Communication, Support Tickets & Event Alerts
-// Replaces Telegram entirely with reliable email notifications + in-app Support Inbox + live pings.
+// Dispatches reliable email confirmations + in-app Support Inbox + live pings,
+// plus OPTIONAL Telegram alerts configured strictly via Supabase Edge Function Secrets
+// (`TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` — never hardcoded in source or Git).
 //
 // Actions:
 //   - submit_ticket      (Public or signed-in; rate-limited via consume_rate_limit)
-//                        Saves ticket, emails Admin (Reply-To: reporter), emails receipt to reporter.
+//                        Saves ticket, emails Admin (Reply-To: reporter), emails receipt,
+//                        and sends an optional Telegram alert if secrets are set.
 //   - reply_ticket       (Admin/Coordinator JWT required)
-//                        Saves reply, emails reporter (Reply-To: actor), sends live in-app ping.
+//                        Saves reply, emails reporter (Reply-To: actor), sends live in-app ping,
+//                        and posts an optional Telegram confirmation if secrets are set.
 //   - notify_admin_event (Signed-in or heavily rate-limited registration/error events)
-//                        Sends immediate structured confirmation/alert email to Admin.
+//                        Sends immediate structured confirmation/alert email + optional Telegram alert.
 //
 // Deploy:
 //   supabase functions deploy admin-comms --no-verify-jwt
@@ -157,6 +161,54 @@ async function checkLimit(
     };
   }
   return { ok: true };
+}
+
+async function sendTelegramAlert(params: {
+  title: string;
+  lines: string[];
+}): Promise<boolean> {
+  const token = (Deno.env.get('TELEGRAM_BOT_TOKEN') || '').trim();
+  const chatIdRaw = (Deno.env.get('TELEGRAM_CHAT_ID') || '').trim();
+  if (!token || !chatIdRaw) return false;
+
+  // Support single or comma-separated chat IDs configured via secret
+  const chatIds = chatIdRaw
+    .split(',')
+    .map((id) => id.trim())
+    .filter((id) => /^-?\d{5,20}$/.test(id));
+  if (chatIds.length === 0) return false;
+
+  const safeText = [
+    `<b>${escapeHtml(stripHeaderBreaks(params.title).slice(0, 160))}</b>`,
+    '',
+    ...params.lines.map((line) => escapeHtml(String(line || '').slice(0, 600))),
+  ]
+    .join('\n')
+    .slice(0, 3900);
+
+  let sentAny = false;
+  for (const chatId of chatIds) {
+    try {
+      const res = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          chat_id: chatId,
+          text: safeText,
+          parse_mode: 'HTML',
+          disable_web_page_preview: true,
+        }),
+      });
+      if (res.ok) {
+        sentAny = true;
+      } else {
+        console.error('admin-comms telegram error:', res.status);
+      }
+    } catch {
+      console.error('admin-comms telegram exception');
+    }
+  }
+  return sentAny;
 }
 
 async function resolveAdminRecipients(
@@ -514,14 +566,30 @@ Deno.serve(async (req: Request) => {
         replyTo: adminEmails[0],
       }).catch(() => {});
 
+      const telegramSent = await sendTelegramAlert({
+        title: `New Support Ticket · ${ticketCode} (${urgency.toUpperCase()})`,
+        lines: [
+          `From: ${reporterName} <${reporterEmail}>`,
+          teamId ? `Team ID: ${teamId}` : '',
+          `Category: ${category} | Page: ${pageContext}`,
+          `Subject: ${subject}`,
+          `Message: ${message.slice(0, 800)}`,
+          '',
+          'Reply via your email client or Organizer Desk -> Inbox.',
+        ].filter(Boolean),
+      });
+
       return respond(
         {
           ok: true,
           ticketCode,
           adminEmailSent: anyAdminSent,
+          telegramSent,
           message: anyAdminSent
             ? `Message sent (${ticketCode}). Confirmation emailed to Admin and to your inbox.`
-            : `Message saved in Admin Inbox (${ticketCode}). Email notification could not be dispatched right now, but organizers can still see it.`,
+            : telegramSent
+              ? `Message saved (${ticketCode}). Admin notified via Telegram.`
+              : `Message saved in Admin Inbox (${ticketCode}). Email notification could not be dispatched right now, but organizers can still see it.`,
         },
         200
       );
@@ -607,6 +675,15 @@ Deno.serve(async (req: Request) => {
         });
       } catch {}
 
+      await sendTelegramAlert({
+        title: `Ticket Replied · ${ticket.ticket_code} (${nextStatus.toUpperCase()})`,
+        lines: [
+          `By: ${authUser.email}`,
+          `To: ${ticket.reporter_email}`,
+          `Reply: ${replyText.slice(0, 500)}`,
+        ],
+      }).catch(() => {});
+
       return respond(
         {
           ok: true,
@@ -675,7 +752,25 @@ Deno.serve(async (req: Request) => {
         if (res.ok) sentAny = true;
       }
 
-      return respond({ ok: sentAny, message: sentAny ? 'Admin notified.' : 'Email dispatch failed.' }, sentAny ? 200 : 502);
+      const telegramSent = await sendTelegramAlert({
+        title: `[CRISPR '26] ${title}`,
+        lines: [
+          `Event: ${eventType.replace(/_/g, ' ').toUpperCase()}`,
+          summary || 'Event confirmation recorded.',
+          replyTo ? `Reply-To / Actor: ${replyTo}` : '',
+        ].filter(Boolean),
+      });
+
+      const delivered = sentAny || telegramSent;
+      return respond(
+        {
+          ok: delivered,
+          emailSent: sentAny,
+          telegramSent,
+          message: delivered ? 'Admin notified.' : 'Notification dispatch failed.',
+        },
+        delivered ? 200 : 502
+      );
     }
 
     return respond({ ok: false, message: 'Unknown action.' }, 400);
