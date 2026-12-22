@@ -480,6 +480,11 @@ export const RegistrationsHub: React.FC<RegistrationsHubProps> = ({
                     <span className="inline-flex items-center gap-1 text-amber-300 font-semibold">
                       <CreditCard className="w-3 h-3" />
                       {team.collegeType === 'internal' ? '₹0 (Free)' : `₹${team.totalFee ?? 0}`}
+                      {team.collegeType !== 'internal' && Number(team.addonFeeAmount || 0) > 0 && (
+                        <span className="px-1.5 py-0.5 rounded bg-cyan-500/20 text-cyan-200 border border-cyan-500/35 text-[10px]">
+                          +₹{team.addonFeeAmount} Add-on
+                        </span>
+                      )}
                     </span>
                   </div>
                 </div>
@@ -613,6 +618,11 @@ export const RegistrationsHub: React.FC<RegistrationsHubProps> = ({
                         <span className="font-mono text-orange-300">
                           {team.collegeType === 'internal' ? team.internalRegNo || 'SIMATS Verified' : team.txnId || '—'}
                         </span>
+                        {team.addonTxnId && (
+                          <span className="font-mono text-cyan-300 ml-2">
+                            (Add-on: {team.addonTxnId})
+                          </span>
+                        )}
                       </div>
                       <div>
                         <span className="text-stone-500">Problem Statement:</span>{' '}

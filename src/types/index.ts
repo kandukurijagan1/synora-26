@@ -92,6 +92,20 @@ export interface TeamTicket {
   paymentNote?: string;
   paymentVerifiedBy?: string;
   paymentVerifiedAt?: string;
+  addonFeeAmount?: number;
+  addonTxnId?: string;
+  addonPaymentScreenshotUrl?: string;
+  paymentHistory?: Array<{
+    recordedAt: string;
+    kind: string;
+    prevMembers?: number;
+    newMembers?: number;
+    prevFee?: number;
+    newFee?: number;
+    extraFee: number;
+    txnId?: string;
+    receiptUrl?: string;
+  }>;
 }
 
 export interface EventConfig {

@@ -633,3 +633,40 @@ test('Migration 018, admin-comms Edge Function, CollegeMailer, and UI enforce Te
   assert.match(passSrc, /Exact Pass \/ Team ID \(Required\)/);
   assert.match(passSrc, /openContactAdminModal/);
 });
+
+test('Migration 019 and edit-mode upload enforce server-side fee recomputation, add-on UTR uniqueness, and private receipt proofs', () => {
+  const m19 = readText('supabase/migrations/019_edit_addon_payment_proof.sql');
+  assert.match(m19, /add column if not exists addon_fee_amount integer/i);
+  assert.match(m19, /add column if not exists addon_txn_id text/i);
+  assert.match(m19, /add column if not exists addon_payment_screenshot_url text/i);
+  assert.match(m19, /add column if not exists payment_history jsonb/i);
+  assert.match(m19, /set search_path = pg_catalog, public, pg_temp/i);
+  assert.match(m19, /from public\.event_config ec/i);
+  assert.match(m19, /DUPLICATE_UTR/);
+  assert.match(m19, /\^addons\//);
+  assert.match(m19, /v_next_payment_status := 'pending'/);
+  assert.match(m19, /TEAM_REGISTRATION_ADDON_PAYMENT/);
+  assert.match(m19, /revoke execute on function public\.update_my_registered_team/i);
+  assert.doesNotMatch(
+    m19,
+    /pg_catalog\.(coalesce|nullif|greatest|least|cast|extract|substring|position|trim|overlay)\s*\(/i
+  );
+
+  const uploadFn = readText('supabase/functions/upload-registration-doc/index.ts');
+  assert.match(uploadFn, /'addon_receipt'/);
+  assert.match(uploadFn, /'id_card_update'/);
+  assert.match(uploadFn, /teamRow\.registration_edit_unlocked !== true/);
+  assert.match(uploadFn, /adminClient\.auth\.getUser\(jwt\)/);
+
+  const regSrc = readText('src/components/home/RegistrationSection.tsx');
+  assert.match(regSrc, /uploadEditModeDocViaEdge/);
+  assert.match(regSrc, /team_addon_payment/);
+  assert.match(regSrc, /Additional Due: \+₹/);
+
+  const orgSrc = readText('src/components/organizer/OrganizerPortal.tsx');
+  assert.match(orgSrc, /addonPaymentScreenshotUrl/);
+  assert.match(orgSrc, /Add-on Payment History/);
+
+  const hubSrc = readText('src/components/organizer/RegistrationsHub.tsx');
+  assert.match(hubSrc, /Add-on/);
+});

@@ -47,6 +47,7 @@ import {
   checkUtrAvailable,
   fetchMyRegisteredTeamFromSupabase,
   updateMyRegisteredTeamInSupabase,
+  uploadEditModeDocViaEdge,
 } from '../../services/supabaseApi';
 import { TeamTicket, TeamTicketMember } from '../../types';
 import { supabase, isSupabaseConfigured } from '../../services/supabaseClient';
@@ -100,6 +101,20 @@ export const RegistrationSection: React.FC<RegistrationSectionProps> = ({
   const [editTxnId, setEditTxnId] = useState('');
   const [editInternalRegNo, setEditInternalRegNo] = useState('');
   const [editMembers, setEditMembers] = useState<TeamTicketMember[]>([]);
+  const [editError, setEditError] = useState<string | null>(null);
+  const [editAddonTxnId, setEditAddonTxnId] = useState('');
+  const [editAddonUtrCheck, setEditAddonUtrCheck] = useState<{ status: 'idle' | 'checking' | 'ok' | 'duplicate'; message?: string }>({ status: 'idle' });
+  const [editAddonReceiptName, setEditAddonReceiptName] = useState('');
+  const [editAddonReceiptBase64, setEditAddonReceiptBase64] = useState('');
+  const [editAddonReceiptMime, setEditAddonReceiptMime] = useState('image/jpeg');
+  const [editAddonCompressing, setEditAddonCompressing] = useState(false);
+  const [editIdCardName, setEditIdCardName] = useState('');
+  const [editIdCardBase64, setEditIdCardBase64] = useState('');
+  const [editIdCardMime, setEditIdCardMime] = useState('image/jpeg');
+  const [editIdCardCompressing, setEditIdCardCompressing] = useState(false);
+  const [editCopiedUpi, setEditCopiedUpi] = useState(false);
+  const [liveStudentFee, setLiveStudentFee] = useState<number>(EVENT_DETAILS.studentFee);
+  const [liveFacultyFee, setLiveFacultyFee] = useState<number>(EVENT_DETAILS.facultyFee);
 
   // Step 1: Category, Team Name (MUST), & College
   const [participantCategory, setParticipantCategory] = useState<'student' | 'faculty'>('student');
@@ -214,6 +229,15 @@ export const RegistrationSection: React.FC<RegistrationSectionProps> = ({
           ? t.members.map((name, idx) => ({ name, role: `Member ${idx + 2}` }))
           : [];
     setEditMembers(details.map((m, idx) => ({ ...m, role: m.role || `Member ${idx + 2}` })));
+    setEditError(null);
+    setEditAddonTxnId('');
+    setEditAddonUtrCheck({ status: 'idle' });
+    setEditAddonReceiptName('');
+    setEditAddonReceiptBase64('');
+    setEditAddonReceiptMime('image/jpeg');
+    setEditIdCardName('');
+    setEditIdCardBase64('');
+    setEditIdCardMime('image/jpeg');
   };
 
   const loadExistingTeamForSignedInUser = async (showSpinner = false) => {
@@ -299,6 +323,8 @@ export const RegistrationSection: React.FC<RegistrationSectionProps> = ({
       void fetchEventConfig(force).then((cfg) => {
         if (!active) return;
         setRegistrationOpen(cfg.registrationOpen !== false);
+        if (Number(cfg.studentFee) > 0) setLiveStudentFee(Number(cfg.studentFee));
+        if (Number(cfg.facultyFee) > 0) setLiveFacultyFee(Number(cfg.facultyFee));
         setRegistrationStatusLoaded(true);
       });
     };
@@ -494,41 +520,239 @@ export const RegistrationSection: React.FC<RegistrationSectionProps> = ({
     setAuthError(null);
   };
 
+  const compressEditProofFile = (
+    file: File,
+    onDone: (name: string, base64: string, mime: string) => void,
+    setBusy: (b: boolean) => void
+  ) => {
+    setEditError(null);
+    if (file.size > 5 * 1024 * 1024) {
+      setEditError('File size exceeds 5 MB limit. Please upload a smaller screenshot or PDF.');
+      return;
+    }
+    const isPdf = file.type === 'application/pdf' || /\.pdf$/i.test(file.name);
+    const isAllowedImg = ['image/png', 'image/jpeg', 'image/jpg', 'image/webp'].includes(file.type.toLowerCase());
+    if (!isPdf && !isAllowedImg) {
+      setEditError('Only PNG, JPEG, WebP images or PDF receipts are allowed.');
+      return;
+    }
+    setBusy(true);
+    const reader = new FileReader();
+    reader.onload = (ev) => {
+      const dataUrl = String(ev.target?.result || '');
+      if (isPdf) {
+        onDone(file.name, dataUrl, 'application/pdf');
+        setBusy(false);
+        return;
+      }
+      const img = new Image();
+      img.onload = () => {
+        const canvas = document.createElement('canvas');
+        const maxDim = 1000;
+        let w = img.width;
+        let h = img.height;
+        if (w > maxDim || h > maxDim) {
+          if (w > h) {
+            h = Math.round((h * maxDim) / w);
+            w = maxDim;
+          } else {
+            w = Math.round((w * maxDim) / h);
+            h = maxDim;
+          }
+        }
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d');
+        if (ctx) {
+          ctx.drawImage(img, 0, 0, w, h);
+          const compressed = canvas.toDataURL('image/jpeg', 0.72);
+          const safeName = file.name.replace(/\.[^.]+$/, '') + '.jpg';
+          onDone(safeName, compressed, 'image/jpeg');
+        } else {
+          onDone(file.name, dataUrl, file.type === 'image/png' ? 'image/png' : file.type === 'image/webp' ? 'image/webp' : 'image/jpeg');
+        }
+        setBusy(false);
+      };
+      img.onerror = () => {
+        setEditError('Could not read the selected image. Please try another file.');
+        setBusy(false);
+      };
+      img.src = dataUrl;
+    };
+    reader.readAsDataURL(file);
+  };
+
+  // Authoritative preview calculation matching Migration 019 server-side math
+  const editPrevCoDelegates = existingTeam
+    ? (Array.isArray(existingTeam.memberDetails) && existingTeam.memberDetails.length > 0
+        ? existingTeam.memberDetails.length
+        : Array.isArray(existingTeam.members)
+          ? existingTeam.members.length
+          : 0)
+    : 0;
+  const editPrevDelegateCount = 1 + editPrevCoDelegates;
+  const editFilledMembers = editMembers
+    .map((m, idx) => ({
+      name: (m.name || '').trim(),
+      email: m.email?.trim() || undefined,
+      phone: m.phone?.trim() || undefined,
+      designation: m.designation?.trim() || undefined,
+      role: `Member ${idx + 2}`,
+    }))
+    .filter((m) => m.name.length > 0);
+  const editNewDelegateCount = 1 + editFilledMembers.length;
+  const editPrevUnitFee =
+    existingTeam?.participantCategory === 'faculty' ? liveFacultyFee : liveStudentFee;
+  const editNewUnitFee = editCategory === 'faculty' ? liveFacultyFee : liveStudentFee;
+  const editPrevFee = !existingTeam || existingTeam.collegeType === 'internal'
+    ? 0
+    : Number(existingTeam.totalFee || 0) > 0
+      ? Number(existingTeam.totalFee)
+      : editPrevDelegateCount * editPrevUnitFee;
+  const editNewTotalFee = editCollegeType === 'internal' ? 0 : editNewDelegateCount * editNewUnitFee;
+  const editExtraFee = Math.max(0, editNewTotalFee - editPrevFee);
+  const editAddonUpiUrl = existingTeam
+    ? `upi://pay?pa=9014978716@indus&pn=CRISPR%20Workshop%20SIMATS&am=${editExtraFee}&cu=INR&tn=${encodeURIComponent(`CRISPR26_ADDON_${existingTeam.teamId}`)}`
+    : '';
+
+  const verifyEditAddonUtrLive = async (raw: string): Promise<{ ok: boolean; reason?: string }> => {
+    const clean = raw.trim();
+    if (editExtraFee <= 0 || !clean) {
+      setEditAddonUtrCheck({ status: 'idle' });
+      return { ok: true };
+    }
+    if (clean.length < 6) {
+      const reason = 'Enter at least 6 characters for the new UPI Ref / UTR ID.';
+      setEditAddonUtrCheck({ status: 'duplicate', message: reason });
+      return { ok: false, reason };
+    }
+    const norm = (v?: string) => String(v || '').replace(/[^A-Za-z0-9]/g, '').toUpperCase();
+    if (
+      norm(clean) === norm(existingTeam?.txnId) ||
+      norm(clean) === norm(existingTeam?.addonTxnId)
+    ) {
+      const reason = 'Please enter the NEW transaction ID for the extra payment (cannot reuse your previous UTR).';
+      setEditAddonUtrCheck({ status: 'duplicate', message: reason });
+      return { ok: false, reason };
+    }
+    setEditAddonUtrCheck({ status: 'checking' });
+    const res = await checkUtrAvailable(clean);
+    if (!res.available) {
+      const reason = res.reason || 'This UTR is already used by another team.';
+      setEditAddonUtrCheck({ status: 'duplicate', message: reason });
+      return { ok: false, reason };
+    }
+    setEditAddonUtrCheck({ status: 'ok', message: 'New UTR verified unique & available ✓' });
+    return { ok: true };
+  };
+
   const handleSaveApprovedEdits = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!existingTeam) return;
-    setEditSaving(true);
+    setEditError(null);
     setEditFeedback(null);
-    const cleanedMembers = editMembers
-      .map((m, idx) => ({
-        name: (m.name || '').trim(),
-        email: m.email?.trim() || undefined,
-        phone: m.phone?.trim() || undefined,
-        designation: m.designation?.trim() || undefined,
-        role: `Member ${idx + 2}`,
-      }))
-      .filter((m) => m.name.length > 0);
 
-    const res = await updateMyRegisteredTeamInSupabase({
-      teamId: existingTeam.teamId,
-      teamName: editTeamName,
-      college: editCollege,
-      collegeType: editCollegeType,
-      participantCategory: editCategory,
-      leaderName: editLeaderName,
-      leaderPhone: editLeaderPhone,
-      leaderDesignation: editLeaderDesignation,
-      members: cleanedMembers.map((m) => m.name),
-      memberDetails: cleanedMembers,
-      txnId: editCollegeType === 'external' ? editTxnId : undefined,
-      internalRegNo: editCollegeType === 'internal' ? editInternalRegNo : undefined,
-    });
-    setEditSaving(false);
-    setEditFeedback(res.message);
-    if (res.ok && res.ticket) {
-      soundFX.playSuccess();
-      setExistingTeam(res.ticket);
-      hydrateEditFormFromTeam(res.ticket);
+    if (editFilledMembers.length > 3) {
+      setEditError('Maximum 4 members allowed per team (1 leader + 3 co-delegates).');
+      return;
+    }
+
+    // Validate additional payment requirements BEFORE uploading files
+    let addonReceiptUrl: string | undefined;
+    if (editExtraFee > 0) {
+      const cleanAddonUtr = editAddonTxnId.trim();
+      if (cleanAddonUtr.length < 6) {
+        setEditError(`Additional fee of ₹${editExtraFee} requires a valid NEW UPI Ref / UTR ID (minimum 6 characters).`);
+        return;
+      }
+      const utrOk = await verifyEditAddonUtrLive(cleanAddonUtr);
+      if (!utrOk.ok) {
+        setEditError(utrOk.reason || 'Please enter a valid, unused add-on UTR ID.');
+        return;
+      }
+      if (!editAddonReceiptBase64) {
+        setEditError(`Please upload the payment screenshot / PDF for the additional ₹${editExtraFee} payment before saving.`);
+        return;
+      }
+    }
+
+    setEditSaving(true);
+
+    try {
+      if (editExtraFee > 0 && editAddonReceiptBase64) {
+        const upAddon = await uploadEditModeDocViaEdge({
+          teamId: existingTeam.teamId,
+          docType: 'addon_receipt',
+          fileName: editAddonReceiptName || 'addon_receipt.jpg',
+          mimeType: editAddonReceiptMime || 'image/jpeg',
+          base64Data: editAddonReceiptBase64,
+        });
+        if (!upAddon.ok || !upAddon.path) {
+          setEditSaving(false);
+          setEditError(upAddon.message || 'Could not upload the add-on payment screenshot. Please retry.');
+          return;
+        }
+        addonReceiptUrl = upAddon.path;
+      }
+
+      let updatedIdCardUrl: string | undefined;
+      if (editIdCardBase64) {
+        const upId = await uploadEditModeDocViaEdge({
+          teamId: existingTeam.teamId,
+          docType: 'id_card_update',
+          fileName: editIdCardName || 'id_card.jpg',
+          mimeType: editIdCardMime || 'image/jpeg',
+          base64Data: editIdCardBase64,
+        });
+        if (!upId.ok || !upId.path) {
+          setEditSaving(false);
+          setEditError(upId.message || 'Could not upload the College ID card. Please retry.');
+          return;
+        }
+        updatedIdCardUrl = upId.path;
+      }
+
+      const res = await updateMyRegisteredTeamInSupabase({
+        teamId: existingTeam.teamId,
+        teamName: editTeamName,
+        college: editCollege,
+        collegeType: editCollegeType,
+        participantCategory: editCategory,
+        leaderName: editLeaderName,
+        leaderPhone: editLeaderPhone,
+        leaderDesignation: editLeaderDesignation,
+        members: editFilledMembers.map((m) => m.name),
+        memberDetails: editFilledMembers,
+        txnId: editCollegeType === 'external' ? editTxnId : undefined,
+        internalRegNo: editCollegeType === 'internal' ? editInternalRegNo : undefined,
+        addonTxnId: editExtraFee > 0 ? editAddonTxnId.trim() : undefined,
+        addonPaymentScreenshotUrl: addonReceiptUrl,
+        collegeIdCardUrl: updatedIdCardUrl,
+      });
+
+      setEditSaving(false);
+      if (!res.ok) {
+        setEditError(res.message || 'Unable to save registration changes.');
+        return;
+      }
+
+      setEditFeedback(res.message);
+      if (res.ticket) {
+        soundFX.playSuccess();
+        if (editExtraFee > 0) {
+          void notifyAdminEvent({
+            eventType: 'team_addon_payment',
+            title: `Add-on Payment Proof: ${existingTeam.teamId} (+₹${editExtraFee})`,
+            summary: `Team "${editTeamName.trim()}" updated delegates (${editPrevDelegateCount} → ${editNewDelegateCount}) and uploaded an additional payment proof.\nPrevious Fee: ₹${editPrevFee}\nNew Total Fee: ₹${editNewTotalFee}\nAdd-on Amount: +₹${editExtraFee}\nAdd-on UTR: ${editAddonTxnId.trim()}\nOriginal UTR: ${existingTeam.txnId || 'N/A'}\nLeader: ${editLeaderName.trim()} (${verifiedGoogleEmail})`,
+            replyTo: verifiedGoogleEmail,
+          });
+        }
+        setExistingTeam(res.ticket);
+        hydrateEditFormFromTeam(res.ticket);
+      }
+    } catch (err: any) {
+      setEditSaving(false);
+      setEditError(err?.message || 'Unexpected error while saving edits.');
     }
   };
 
@@ -1694,9 +1918,19 @@ export const RegistrationSection: React.FC<RegistrationSectionProps> = ({
                       <span className="text-amber-300 font-bold">
                         {existingTeam.collegeType === 'internal' ? '₹0 (SIMATS Free)' : `₹${existingTeam.totalFee ?? 0}`}
                       </span>
+                      {existingTeam.collegeType !== 'internal' && Number(existingTeam.addonFeeAmount || 0) > 0 && (
+                        <div className="text-[11px] text-cyan-300 font-semibold mt-0.5">
+                          Includes +₹{existingTeam.addonFeeAmount} Add-on Fee
+                        </div>
+                      )}
                       {(existingTeam.txnId || existingTeam.internalRegNo) && (
                         <div className="text-[11px] text-gray-400 font-mono mt-0.5 truncate">
                           {existingTeam.collegeType === 'internal' ? existingTeam.internalRegNo : existingTeam.txnId}
+                        </div>
+                      )}
+                      {existingTeam.addonTxnId && (
+                        <div className="text-[11px] text-cyan-300/90 font-mono mt-0.5 truncate">
+                          Add-on UTR: {existingTeam.addonTxnId}
                         </div>
                       )}
                     </div>
@@ -1798,17 +2032,26 @@ export const RegistrationSection: React.FC<RegistrationSectionProps> = ({
                     </div>
                     <div>
                       <label className="text-gray-300 font-semibold block mb-1">
-                        {editCollegeType === 'internal' ? 'SIMATS Reg No' : 'UPI Ref / UTR ID'}
+                        {editCollegeType === 'internal'
+                          ? 'SIMATS Reg No'
+                          : editExtraFee > 0
+                            ? 'Original UPI Ref / UTR ID (Preserved)'
+                            : 'UPI Ref / UTR ID'}
                       </label>
                       <input
                         type="text"
+                        readOnly={editCollegeType !== 'internal' && editExtraFee > 0}
                         value={editCollegeType === 'internal' ? editInternalRegNo : editTxnId}
                         onChange={(e) =>
                           editCollegeType === 'internal'
                             ? setEditInternalRegNo(e.target.value)
                             : setEditTxnId(e.target.value)
                         }
-                        className="w-full px-3 py-2 rounded-xl bg-black/40 border border-white/15 text-white font-mono"
+                        className={`w-full px-3 py-2 rounded-xl border text-white font-mono ${
+                          editCollegeType !== 'internal' && editExtraFee > 0
+                            ? 'bg-black/25 border-white/10 text-gray-400 cursor-not-allowed'
+                            : 'bg-black/40 border-white/15'
+                        }`}
                       />
                     </div>
                   </div>
@@ -1879,13 +2122,227 @@ export const RegistrationSection: React.FC<RegistrationSectionProps> = ({
                     ))}
                   </div>
 
+                  {/* Live Fee Difference Summary & Add-on Payment Proof */}
+                  <div
+                    className={`p-4 rounded-2xl border text-xs space-y-3 ${
+                      editExtraFee > 0
+                        ? 'bg-amber-950/35 border-amber-500/45'
+                        : 'bg-emerald-950/20 border-emerald-500/30'
+                    }`}
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <div className="font-bold text-white flex items-center gap-2">
+                          <CreditCard className={`w-4 h-4 ${editExtraFee > 0 ? 'text-amber-400' : 'text-emerald-400'}`} />
+                          <span>
+                            Delegate Count: {editPrevDelegateCount} → {editNewDelegateCount}
+                          </span>
+                        </div>
+                        <div className="text-[11px] text-gray-300 mt-0.5">
+                          Previous Recorded Fee: <strong className="font-mono text-white">₹{editPrevFee}</strong> ·
+                          New Total Fee: <strong className="font-mono text-white">₹{editNewTotalFee}</strong>
+                          {editCollegeType === 'internal' ? ' (SIMATS Internal — Free)' : ` (₹${editNewUnitFee}/delegate)`}
+                        </div>
+                      </div>
+                      <span
+                        className={`px-3 py-1 rounded-full font-extrabold text-xs border ${
+                          editExtraFee > 0
+                            ? 'bg-amber-500/20 text-amber-200 border-amber-400/50'
+                            : 'bg-emerald-500/20 text-emerald-200 border-emerald-400/40'
+                        }`}
+                      >
+                        {editExtraFee > 0 ? `Additional Due: +₹${editExtraFee}` : 'No Extra Payment Due'}
+                      </span>
+                    </div>
+
+                    {editExtraFee > 0 && (
+                      <div className="space-y-3 pt-3 border-t border-amber-500/25">
+                        <p className="text-[11px] text-amber-100 leading-relaxed">
+                          Because your updated registration costs <strong>₹{editExtraFee} more</strong> than your original fee, please pay only the difference (<strong>₹{editExtraFee}</strong>) via UPI, enter the <strong>NEW</strong> UTR / Ref ID, and upload the new payment screenshot. Your original receipt stays safely preserved for Admin verification.
+                        </p>
+
+                        <div className="flex flex-wrap items-center gap-2">
+                          <a
+                            href={editAddonUpiUrl}
+                            className="px-4 py-2 rounded-xl text-xs font-bold bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-400 text-black inline-flex items-center gap-1.5"
+                          >
+                            <span>⚡ 1-Tap Pay ₹{editExtraFee} via UPI</span>
+                            <ExternalLink className="w-3.5 h-3.5" />
+                          </a>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              navigator.clipboard.writeText('9014978716@indus');
+                              setEditCopiedUpi(true);
+                              setTimeout(() => setEditCopiedUpi(false), 2000);
+                            }}
+                            className="px-3.5 py-2 rounded-xl text-xs font-semibold bg-black/40 hover:bg-black/60 text-orange-300 border border-orange-500/35 inline-flex items-center gap-1.5 cursor-pointer"
+                          >
+                            {editCopiedUpi ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                            <span>{editCopiedUpi ? 'Copied!' : '9014978716@indus'}</span>
+                          </button>
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                          <div>
+                            <label className="text-amber-200 font-semibold block mb-1">
+                              NEW Add-on UPI Ref / UTR ID *
+                            </label>
+                            <input
+                              type="text"
+                              required
+                              value={editAddonTxnId}
+                              onChange={(e) => {
+                                setEditAddonTxnId(e.target.value);
+                                setEditAddonUtrCheck({ status: 'idle' });
+                              }}
+                              onBlur={(e) => void verifyEditAddonUtrLive(e.target.value)}
+                              placeholder="12-digit UTR for the extra ₹ amount"
+                              className="w-full px-3 py-2 rounded-xl bg-black/50 border border-amber-500/40 text-white font-mono"
+                            />
+                            {editAddonUtrCheck.status === 'checking' && (
+                              <span className="text-[10px] text-gray-300 block mt-1">Checking UTR uniqueness...</span>
+                            )}
+                            {editAddonUtrCheck.status === 'ok' && (
+                              <span className="text-[10px] text-emerald-300 block mt-1">{editAddonUtrCheck.message}</span>
+                            )}
+                            {editAddonUtrCheck.status === 'duplicate' && (
+                              <span className="text-[10px] text-rose-300 block mt-1">{editAddonUtrCheck.message}</span>
+                            )}
+                          </div>
+
+                          <div>
+                            <label className="text-amber-200 font-semibold block mb-1">
+                              NEW Add-on Payment Screenshot / PDF *
+                            </label>
+                            {editAddonReceiptBase64 ? (
+                              <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-black/50 border border-emerald-500/40">
+                                <span className="text-[11px] text-emerald-200 truncate">
+                                  ✓ {editAddonReceiptName}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setEditAddonReceiptBase64('');
+                                    setEditAddonReceiptName('');
+                                  }}
+                                  className="text-rose-300 hover:text-rose-200 text-[11px] font-semibold cursor-pointer shrink-0"
+                                >
+                                  Remove
+                                </button>
+                              </div>
+                            ) : (
+                              <label className="flex items-center justify-center gap-2 px-3 py-2 rounded-xl bg-black/50 hover:bg-black/70 border border-dashed border-amber-400/50 text-amber-200 cursor-pointer">
+                                <Upload className="w-4 h-4 shrink-0" />
+                                <span className="text-[11px] font-semibold">
+                                  {editAddonCompressing ? 'Compressing...' : 'Upload Screenshot / PDF (max 5 MB)'}
+                                </span>
+                                <input
+                                  type="file"
+                                  accept="image/png,image/jpeg,image/webp,application/pdf"
+                                  className="hidden"
+                                  onChange={(e) => {
+                                    const f = e.target.files?.[0];
+                                    if (!f) return;
+                                    compressEditProofFile(
+                                      f,
+                                      (name, b64, mime) => {
+                                        setEditAddonReceiptName(name);
+                                        setEditAddonReceiptBase64(b64);
+                                        setEditAddonReceiptMime(mime);
+                                      },
+                                      setEditAddonCompressing
+                                    );
+                                    e.target.value = '';
+                                  }}
+                                />
+                              </label>
+                            )}
+                          </div>
+                        </div>
+
+                        {editAddonReceiptBase64 && editAddonReceiptMime.startsWith('image/') && (
+                          <img
+                            src={editAddonReceiptBase64}
+                            alt="Add-on payment proof preview"
+                            className="max-h-36 rounded-xl border border-white/15 object-contain bg-black/40 p-1"
+                          />
+                        )}
+                      </div>
+                    )}
+
+                    {editCollegeType === 'internal' && (
+                      <div className="pt-2 border-t border-white/10">
+                        <label className="text-gray-300 font-semibold block mb-1">
+                          Optional: Upload / Replace SIMATS College ID Card
+                        </label>
+                        {editIdCardBase64 ? (
+                          <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-black/40 border border-emerald-500/40 max-w-md">
+                            <span className="text-[11px] text-emerald-200 truncate">✓ {editIdCardName}</span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditIdCardBase64('');
+                                setEditIdCardName('');
+                              }}
+                              className="text-rose-300 hover:text-rose-200 text-[11px] font-semibold cursor-pointer"
+                            >
+                              Remove
+                            </button>
+                          </div>
+                        ) : (
+                          <label className="inline-flex items-center gap-2 px-3 py-2 rounded-xl bg-black/40 hover:bg-black/60 border border-dashed border-white/25 text-gray-200 cursor-pointer">
+                            <Upload className="w-3.5 h-3.5" />
+                            <span className="text-[11px]">
+                              {editIdCardCompressing ? 'Compressing...' : 'Upload ID Card (PNG/JPG/WebP/PDF, max 5 MB)'}
+                            </span>
+                            <input
+                              type="file"
+                              accept="image/png,image/jpeg,image/webp,application/pdf"
+                              className="hidden"
+                              onChange={(e) => {
+                                const f = e.target.files?.[0];
+                                if (!f) return;
+                                compressEditProofFile(
+                                  f,
+                                  (name, b64, mime) => {
+                                    setEditIdCardName(name);
+                                    setEditIdCardBase64(b64);
+                                    setEditIdCardMime(mime);
+                                  },
+                                  setEditIdCardCompressing
+                                );
+                                e.target.value = '';
+                              }}
+                            />
+                          </label>
+                        )}
+                      </div>
+                    )}
+                  </div>
+
+                  {editError && (
+                    <div className="p-3 rounded-xl bg-rose-950/50 border border-rose-500/45 text-rose-200 text-xs flex items-start gap-2">
+                      <AlertCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+                      <span>{editError}</span>
+                    </div>
+                  )}
+
                   <button
                     type="submit"
-                    disabled={editSaving}
+                    disabled={editSaving || editAddonCompressing || editIdCardCompressing}
                     className="w-full sm:w-auto px-6 py-2.5 rounded-xl bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-400 hover:to-orange-400 text-black font-bold text-xs inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
                   >
                     <Save className="w-4 h-4" />
-                    <span>{editSaving ? 'Saving & Re-Locking...' : 'Save Changes & Re-Lock Registration'}</span>
+                    <span>
+                      {editSaving
+                        ? editExtraFee > 0
+                          ? 'Uploading Proof & Re-Locking...'
+                          : 'Saving & Re-Locking...'
+                        : editExtraFee > 0
+                          ? `Submit +₹${editExtraFee} Proof & Re-Lock`
+                          : 'Save Changes & Re-Lock Registration'}
+                    </span>
                   </button>
                 </form>
               )}

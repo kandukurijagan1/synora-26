@@ -240,6 +240,10 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
             ...prev,
             paymentScreenshotUrl: proofs.paymentScreenshotUrl || prev.paymentScreenshotUrl,
             paymentScreenshotBase64: proofs.paymentScreenshotBase64 || prev.paymentScreenshotBase64,
+            addonFeeAmount: proofs.addonFeeAmount ?? prev.addonFeeAmount,
+            addonTxnId: proofs.addonTxnId || prev.addonTxnId,
+            addonPaymentScreenshotUrl: proofs.addonPaymentScreenshotUrl || prev.addonPaymentScreenshotUrl,
+            paymentHistory: proofs.paymentHistory || prev.paymentHistory,
             collegeIdCardUrl: proofs.collegeIdCardUrl || prev.collegeIdCardUrl,
             collegeIdCardBase64: proofs.collegeIdCardBase64 || prev.collegeIdCardBase64,
             memberDetails:
@@ -3675,21 +3679,33 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
                       ? '₹0 (SIMATS Free)'
                       : `₹${selectedTeam.totalFee ?? (selectedTeam.participantCategory === 'faculty' ? 500 : 200)}`}
                   </div>
+                  {selectedTeam.collegeType !== 'internal' && Number(selectedTeam.addonFeeAmount || 0) > 0 && (
+                    <div className="text-[11px] text-cyan-300 font-semibold mt-0.5">
+                      Includes +₹{selectedTeam.addonFeeAmount} Add-on Member Fee
+                    </div>
+                  )}
                 </div>
 
                 <div>
                   <span className="text-stone-400">
-                    {selectedTeam.collegeType === 'internal' ? 'SIMATS Reg No:' : 'UPI Ref / UTR ID:'}
+                    {selectedTeam.collegeType === 'internal' ? 'SIMATS Reg No:' : 'Original UPI Ref / UTR ID:'}
                   </span>
                   <div className="font-mono font-bold text-orange-300">
                     {selectedTeam.collegeType === 'internal'
                       ? selectedTeam.internalRegNo || selectedTeam.txnId || 'SIMATS Verified'
                       : selectedTeam.txnId || 'Verified via UPI'}
                   </div>
+                  {selectedTeam.addonTxnId && (
+                    <div className="mt-1">
+                      <span className="text-stone-400 block text-[11px]">Add-on Member UTR ID:</span>
+                      <span className="font-mono font-bold text-cyan-300">{selectedTeam.addonTxnId}</span>
+                    </div>
+                  )}
                 </div>
 
                 {(selectedTeam.paymentScreenshotBase64 ||
                   selectedTeam.paymentScreenshotUrl ||
+                  selectedTeam.addonPaymentScreenshotUrl ||
                   selectedTeam.collegeIdCardBase64 ||
                   selectedTeam.collegeIdCardUrl ||
                   loadingTeamProofs) ? (
@@ -3697,6 +3713,7 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
                     {loadingTeamProofs &&
                       !selectedTeam.paymentScreenshotBase64 &&
                       !selectedTeam.paymentScreenshotUrl &&
+                      !selectedTeam.addonPaymentScreenshotUrl &&
                       !selectedTeam.collegeIdCardBase64 &&
                       !selectedTeam.collegeIdCardUrl && (
                         <span className="text-[11px] text-stone-400 italic">Checking attached proof...</span>
@@ -3722,6 +3739,23 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
                       >
                         <ExternalLink className="w-3.5 h-3.5" />
                         <span>{openingDocLabel === 'Payment Receipt' ? 'Signing Link...' : 'Open Receipt (Storage)'}</span>
+                      </button>
+                    )}
+                    {selectedTeam.addonPaymentScreenshotUrl && (
+                      <button
+                        type="button"
+                        disabled={openingDocLabel === 'Add-on Payment Receipt'}
+                        onClick={() =>
+                          void handleOpenPrivateDoc('receipts', selectedTeam.addonPaymentScreenshotUrl!, 'Add-on Payment Receipt')
+                        }
+                        className="text-xs font-bold text-amber-300 hover:text-amber-200 underline flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                      >
+                        <CreditCard className="w-3.5 h-3.5" />
+                        <span>
+                          {openingDocLabel === 'Add-on Payment Receipt'
+                            ? 'Signing Link...'
+                            : `Open Add-on Receipt (+₹${selectedTeam.addonFeeAmount || 0})`}
+                        </span>
                       </button>
                     )}
                     {selectedTeam.collegeIdCardBase64 && !selectedTeam.collegeIdCardUrl && (
@@ -3757,6 +3791,32 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
                 ) : (
                   <div className="sm:col-span-2 pt-2 border-t border-stone-800 text-[11px] text-stone-500 italic">
                     No receipt or ID card proof attached for this registration record.
+                  </div>
+                )}
+
+                {Array.isArray(selectedTeam.paymentHistory) && selectedTeam.paymentHistory.length > 0 && (
+                  <div className="sm:col-span-2 pt-2 border-t border-stone-800 space-y-1.5">
+                    <div className="text-[10px] uppercase font-bold tracking-wider text-cyan-300">
+                      Add-on Payment History ({selectedTeam.paymentHistory.length})
+                    </div>
+                    {selectedTeam.paymentHistory.map((h, i) => (
+                      <div key={i} className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-stone-900 border border-stone-800 text-[11px]">
+                        <span className="text-stone-300">
+                          {h.prevMembers ?? '?'} → {h.newMembers ?? '?'} delegates ·{' '}
+                          <strong className="text-amber-300">+₹{h.extraFee}</strong> (₹{h.prevFee ?? 0} → ₹{h.newFee ?? 0})
+                          {h.txnId ? <span className="font-mono text-cyan-300 ml-2">UTR: {h.txnId}</span> : null}
+                        </span>
+                        {h.receiptUrl && (
+                          <button
+                            type="button"
+                            onClick={() => void handleOpenPrivateDoc('receipts', h.receiptUrl!, `Add-on Receipt #${i + 1}`)}
+                            className="text-amber-300 hover:text-amber-200 underline font-semibold cursor-pointer"
+                          >
+                            View Receipt
+                          </button>
+                        )}
+                      </div>
+                    ))}
                   </div>
                 )}
               </div>

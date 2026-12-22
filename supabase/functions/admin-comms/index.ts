@@ -58,6 +58,7 @@ const ALLOWED_URGENCIES = new Set(['low', 'normal', 'high', 'urgent']);
 const ALLOWED_REPLY_STATUSES = new Set(['in_progress', 'answered', 'resolved', 'closed']);
 const ALLOWED_EVENTS = new Set([
   'new_registration',
+  'team_addon_payment',
   'registration_closed',
   'registration_reopened',
   'payment_issue',

@@ -130,6 +130,10 @@ export function mapRowToTeamTicket(row: any): TeamTicket {
     paymentNote: row.payment_note ?? undefined,
     paymentVerifiedBy: row.payment_verified_by ?? undefined,
     paymentVerifiedAt: row.payment_verified_at ?? undefined,
+    addonFeeAmount: row.addon_fee_amount != null ? Number(row.addon_fee_amount) : 0,
+    addonTxnId: row.addon_txn_id ?? undefined,
+    addonPaymentScreenshotUrl: row.addon_payment_screenshot_url ?? undefined,
+    paymentHistory: Array.isArray(row.payment_history) ? row.payment_history : [],
   };
 }
 
@@ -667,6 +671,14 @@ const TEAM_LIST_COLUMNS_FULL = [
   'payment_verified_at',
 ].join(',');
 
+const TEAM_LIST_COLUMNS_WITH_ADDON = [
+  TEAM_LIST_COLUMNS_FULL,
+  'addon_fee_amount',
+  'addon_txn_id',
+  'addon_payment_screenshot_url',
+  'payment_history',
+].join(',');
+
 // High-speed 12s SWR micro-cache + in-flight request deduplication for roster reads
 let teamsCacheData: TeamTicket[] | null = null;
 let teamsCacheTs = 0;
@@ -691,9 +703,18 @@ export async function listTeamsFromSupabase(limit = 1000, forceRefresh = false):
   const run = async (): Promise<TeamTicket[]> => {
     let res = await supabase!
       .from('teams')
-      .select(TEAM_LIST_COLUMNS_FULL)
+      .select(TEAM_LIST_COLUMNS_WITH_ADDON)
       .order('registered_at', { ascending: false })
       .limit(limit);
+
+    // Fallback gracefully if migration 019 addon columns aren't applied yet
+    if (res.error && (res.error.code === '42703' || res.error.message.toLowerCase().includes('addon_') || res.error.message.toLowerCase().includes('payment_history'))) {
+      res = await supabase!
+        .from('teams')
+        .select(TEAM_LIST_COLUMNS_FULL)
+        .order('registered_at', { ascending: false })
+        .limit(limit);
+    }
 
     // Only retry legacy column subsets if Postgres explicitly reports a missing column (42703)
     if (res.error && (res.error.code === '42703' || res.error.message.toLowerCase().includes('does not exist'))) {
@@ -732,22 +753,41 @@ export async function listTeamsFromSupabase(limit = 1000, forceRefresh = false):
 export async function fetchTeamProofsFromSupabase(teamId: string): Promise<{
   paymentScreenshotUrl?: string;
   paymentScreenshotBase64?: string;
+  addonFeeAmount?: number;
+  addonTxnId?: string;
+  addonPaymentScreenshotUrl?: string;
+  paymentHistory?: TeamTicket['paymentHistory'];
   collegeIdCardUrl?: string;
   collegeIdCardBase64?: string;
   memberDetails?: TeamTicket['memberDetails'];
 } | null> {
   if (!isSupabaseConfigured || !supabase || !teamId) return null;
-  const { data, error } = await supabase
+  let { data, error } = await supabase
     .from('teams')
     .select(
-      'payment_screenshot_url, payment_screenshot_base64, college_id_card_url, college_id_card_base64, member_details'
+      'payment_screenshot_url, payment_screenshot_base64, addon_fee_amount, addon_txn_id, addon_payment_screenshot_url, payment_history, college_id_card_url, college_id_card_base64, member_details'
     )
     .eq('team_id', teamId)
     .maybeSingle();
+  if (error && (error.code === '42703' || error.message.toLowerCase().includes('addon_') || error.message.toLowerCase().includes('payment_history'))) {
+    const fallback = await supabase
+      .from('teams')
+      .select(
+        'payment_screenshot_url, payment_screenshot_base64, college_id_card_url, college_id_card_base64, member_details'
+      )
+      .eq('team_id', teamId)
+      .maybeSingle();
+    data = fallback.data as any;
+    error = fallback.error;
+  }
   if (error || !data) return null;
   return {
     paymentScreenshotUrl: data.payment_screenshot_url ?? undefined,
     paymentScreenshotBase64: data.payment_screenshot_base64 ?? undefined,
+    addonFeeAmount: (data as any).addon_fee_amount != null ? Number((data as any).addon_fee_amount) : undefined,
+    addonTxnId: (data as any).addon_txn_id ?? undefined,
+    addonPaymentScreenshotUrl: (data as any).addon_payment_screenshot_url ?? undefined,
+    paymentHistory: Array.isArray((data as any).payment_history) ? (data as any).payment_history : undefined,
     collegeIdCardUrl: data.college_id_card_url ?? undefined,
     collegeIdCardBase64: data.college_id_card_base64 ?? undefined,
     memberDetails: Array.isArray(data.member_details) ? data.member_details : undefined,
@@ -1470,6 +1510,51 @@ export async function fetchMyRegisteredTeamFromSupabase(
   return myRegisteredTeamInFlight;
 }
 
+export async function uploadEditModeDocViaEdge(params: {
+  teamId: string;
+  docType: 'addon_receipt' | 'id_card_update';
+  fileName: string;
+  mimeType: string;
+  base64Data: string;
+}): Promise<{ ok: boolean; path?: string; message: string }> {
+  if (!isSupabaseConfigured || !supabase) {
+    return { ok: false, message: 'Supabase is not configured.' };
+  }
+  const { data: sessionData } = await supabase.auth.getSession();
+  const accessToken = sessionData?.session?.access_token;
+  if (!accessToken) {
+    return { ok: false, message: 'Please sign in with your Team Leader Google account first.' };
+  }
+  try {
+    const { data, error } = await supabase.functions.invoke('upload-registration-doc', {
+      body: {
+        teamId: params.teamId,
+        docType: params.docType,
+        fileName: params.fileName,
+        mimeType: params.mimeType,
+        base64Data: params.base64Data,
+      },
+      headers: { Authorization: `Bearer ${accessToken}` },
+    });
+    if (error) {
+      let detail = error.message || 'Upload failed.';
+      try {
+        if (error.context && typeof error.context.json === 'function') {
+          const parsed = await error.context.json();
+          if (parsed?.message) detail = String(parsed.message);
+        }
+      } catch {}
+      return { ok: false, message: detail };
+    }
+    if (!data?.ok || !data?.path) {
+      return { ok: false, message: String(data?.message || 'Upload rejected by server.') };
+    }
+    return { ok: true, path: String(data.path), message: 'Proof uploaded securely.' };
+  } catch (err: any) {
+    return { ok: false, message: err?.message || 'Network error uploading proof.' };
+  }
+}
+
 export async function updateMyRegisteredTeamInSupabase(payload: {
   teamId: string;
   teamName: string;
@@ -1483,7 +1568,18 @@ export async function updateMyRegisteredTeamInSupabase(payload: {
   memberDetails: Array<{ name: string; email?: string; phone?: string; designation?: string; role?: string }>;
   txnId?: string;
   internalRegNo?: string;
-}): Promise<{ ok: boolean; ticket?: TeamTicket; message: string }> {
+  addonTxnId?: string;
+  addonPaymentScreenshotUrl?: string;
+  collegeIdCardUrl?: string;
+}): Promise<{
+  ok: boolean;
+  ticket?: TeamTicket;
+  extraFee?: number;
+  prevFee?: number;
+  newTotalFee?: number;
+  paymentVerificationRequired?: boolean;
+  message: string;
+}> {
   if (!isSupabaseConfigured || !supabase) {
     return { ok: false, message: 'Supabase is not configured.' };
   }
@@ -1500,6 +1596,9 @@ export async function updateMyRegisteredTeamInSupabase(payload: {
     p_member_details: payload.memberDetails,
     p_txn_id: payload.txnId || null,
     p_internal_reg_no: payload.internalRegNo || null,
+    p_addon_txn_id: payload.addonTxnId || null,
+    p_addon_payment_screenshot_url: payload.addonPaymentScreenshotUrl || null,
+    p_college_id_card_url: payload.collegeIdCardUrl || null,
   });
   if (error) {
     return { ok: false, message: error.message };
@@ -1512,6 +1611,10 @@ export async function updateMyRegisteredTeamInSupabase(payload: {
   return {
     ok: true,
     ticket: mapRowToTeamTicket(data.team),
+    extraFee: Number(data.extraFee || 0),
+    prevFee: Number(data.prevFee || 0),
+    newTotalFee: Number(data.newTotalFee || 0),
+    paymentVerificationRequired: Boolean(data.paymentVerificationRequired),
     message: data.message || 'Team details updated and registration re-locked.',
   };
 }

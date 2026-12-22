@@ -88,7 +88,7 @@ async function checkPersistentRateLimit(
   return { ok: true };
 }
 
-const ALLOWED_DOC_TYPES = new Set(['receipt', 'id_card']);
+const ALLOWED_DOC_TYPES = new Set(['receipt', 'id_card', 'addon_receipt', 'id_card_update']);
 const ALLOWED_MIME_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'application/pdf']);
 const TEAM_ID_PATTERN = /^[A-Z0-9-]{4,32}$/;
 const MAX_BYTES = 5 * 1024 * 1024; // 5 MB decoded
@@ -192,8 +192,15 @@ Deno.serve(async (req: Request) => {
       ? String(body.base64Data).split(',')[1]
       : String(body?.base64Data || '');
     const cleanB64 = rawB64.replace(/\s+/g, '');
+    const isEditModeDoc = docType === 'addon_receipt' || docType === 'id_card_update';
 
-    if (!TEAM_ID_PATTERN.test(teamId) || !teamPassword || !ALLOWED_DOC_TYPES.has(docType) || !ALLOWED_MIME_TYPES.has(mimeType) || !cleanB64) {
+    if (
+      !TEAM_ID_PATTERN.test(teamId) ||
+      (!isEditModeDoc && !teamPassword) ||
+      !ALLOWED_DOC_TYPES.has(docType) ||
+      !ALLOWED_MIME_TYPES.has(mimeType) ||
+      !cleanB64
+    ) {
       return respond({ ok: false, message: 'Invalid upload request.' }, 400);
     }
     const teamLimit = await checkPersistentRateLimit(adminClient, 'upload_team', teamId, RATE_MAX_PER_TEAM);
@@ -220,7 +227,50 @@ Deno.serve(async (req: Request) => {
       return respond({ ok: false, message: 'Uploaded file signature does not match declared MIME type.' }, 400);
     }
 
-    // Verify caller owns the pending team via bcrypt hash (prevents first-write hijacking)
+    // Mode A: One-Time Edit Mode upload (addon receipt / updated ID card) — requires verified Team Leader JWT + Admin unlock
+    if (isEditModeDoc) {
+      const authHeader = req.headers.get('authorization') || '';
+      const jwt = authHeader.toLowerCase().startsWith('bearer ') ? authHeader.slice(7).trim() : '';
+      if (!jwt) {
+        return respond({ ok: false, message: 'Google sign-in session required to upload edit-mode proof.' }, 401);
+      }
+      const { data: userData, error: userErr } = await adminClient.auth.getUser(jwt);
+      const userEmail = String(userData?.user?.email || '').trim().toLowerCase();
+      if (userErr || !userEmail) {
+        return respond({ ok: false, message: 'Invalid or expired sign-in session.' }, 401);
+      }
+
+      const { data: teamRow, error: teamErr } = await adminClient
+        .from('teams')
+        .select('team_id, leader_email, registration_edit_unlocked')
+        .eq('team_id', teamId)
+        .maybeSingle();
+
+      if (teamErr || !teamRow) {
+        return respond({ ok: false, message: 'Team registration not found.' }, 404);
+      }
+      if (String(teamRow.leader_email || '').trim().toLowerCase() !== userEmail) {
+        return respond({ ok: false, message: 'Forbidden: only the registered Team Leader can upload proof.' }, 403);
+      }
+      if (teamRow.registration_edit_unlocked !== true) {
+        return respond({ ok: false, message: 'Registration is locked. Ask Admin to unlock one-time edit mode first.' }, 403);
+      }
+
+      const folder = docType === 'addon_receipt' ? 'addons' : 'id-cards';
+      const path = `${folder}/${teamId}/${Date.now()}_${crypto.randomUUID().slice(0, 8)}_${fileName}`;
+      const { error: uploadErr } = await adminClient.storage.from('receipts').upload(path, bytes, {
+        contentType: mimeType,
+        upsert: false,
+        cacheControl: '3600',
+      });
+      if (uploadErr) {
+        console.error('upload-registration-doc edit-mode storage error:', uploadErr.message);
+        return respond({ ok: false, message: 'Storage rejected the uploaded file.' }, 502);
+      }
+      return respond({ ok: true, path }, 200);
+    }
+
+    // Mode B: Initial registration pending upload — verifies caller owns the pending team via bcrypt hash
     const { data: verified, error: verifyErr } = await adminClient.rpc('verify_team_upload_secret', {
       p_team_id: teamId,
       p_team_password: teamPassword,

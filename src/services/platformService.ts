@@ -1183,6 +1183,7 @@ export async function fetchActiveSessions(
 // ============================================================================
 export type AdminEventType =
   | 'new_registration'
+  | 'team_addon_payment'
   | 'registration_closed'
   | 'registration_reopened'
   | 'payment_issue'
