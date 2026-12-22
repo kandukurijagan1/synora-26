@@ -414,4 +414,101 @@ analyze public.teams;
 analyze public.active_sessions;
 analyze public.user_pings;
 
+-- Optimize get_active_sessions: replace 600x lateral seq scans with 1 hash join
+create or replace function public.get_active_sessions(p_window_seconds int default 180)
+returns jsonb
+language plpgsql
+stable
+security definer
+set search_path = public
+as $$
+declare
+  v_window int := greatest(30, least(coalesce(p_window_seconds, 180), 1800));
+  v_sessions jsonb := '[]'::jsonb;
+  v_summary jsonb := '{}'::jsonb;
+begin
+  if not public.auth_has_role(array['admin']) then
+    raise exception 'UNAUTHORIZED: Only Admin can view active logged-in sessions.'
+      using errcode = '42501';
+  end if;
+
+  with latest_teams as (
+    select distinct on (lower(trim(coalesce(tm.leader_email, ''))))
+      lower(trim(coalesce(tm.leader_email, ''))) as norm_email,
+      tm.team_id,
+      tm.team_name,
+      tm.total_fee,
+      tm.txn_id,
+      tm.college_type
+    from public.teams tm
+    where tm.leader_email is not null
+    order by lower(trim(coalesce(tm.leader_email, ''))), tm.registered_at desc nulls last
+  ),
+  recent as (
+    select
+      s.user_id,
+      s.email,
+      s.full_name,
+      s.current_view,
+      s.registration_step,
+      s.last_seen_at,
+      greatest(0, floor(extract(epoch from (now() - s.last_seen_at)))::int) as seconds_ago,
+      t.team_id,
+      t.team_name,
+      t.total_fee,
+      t.txn_id,
+      t.college_type,
+      (t.team_id is not null) as is_registered
+    from public.active_sessions s
+    left join latest_teams t
+      on t.norm_email = lower(trim(s.email))
+    where s.last_seen_at >= now() - make_interval(secs => v_window)
+    order by
+      case
+        when t.team_id is null and s.current_view = 'register' and coalesce(s.registration_step, 0) >= 4 then 0
+        when t.team_id is null and s.current_view = 'register' then 1
+        when t.team_id is null then 2
+        else 3
+      end asc,
+      s.last_seen_at desc
+  )
+  select
+    coalesce(jsonb_agg(jsonb_build_object(
+      'userId', user_id,
+      'email', email,
+      'fullName', full_name,
+      'currentView', current_view,
+      'registrationStep', registration_step,
+      'lastSeenAt', last_seen_at,
+      'secondsAgo', seconds_ago,
+      'isRegistered', is_registered,
+      'teamId', team_id,
+      'teamName', team_name,
+      'totalFee', total_fee,
+      'txnId', txn_id,
+      'collegeType', college_type
+    )), '[]'::jsonb),
+    jsonb_build_object(
+      'totalActive', count(*),
+      'inRegistration', count(*) filter (where current_view = 'register' and not is_registered),
+      'onPaymentStep', count(*) filter (where current_view = 'register' and not is_registered and coalesce(registration_step, 0) >= 4),
+      'unregisteredActive', count(*) filter (where not is_registered),
+      'alreadyRegistered', count(*) filter (where is_registered)
+    )
+  into v_sessions, v_summary
+  from recent;
+
+  return jsonb_build_object(
+    'ok', true,
+    'windowSeconds', v_window,
+    'checkedAt', now(),
+    'summary', v_summary,
+    'sessions', v_sessions
+  );
+end;
+$$;
+
+revoke execute on function public.get_active_sessions(int) from public, anon;
+grant execute on function public.get_active_sessions(int) to authenticated, service_role;
+
 notify pgrst, 'reload schema';
