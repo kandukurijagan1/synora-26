@@ -39,7 +39,7 @@ var CONFIG = {
   DEFAULT_TIMEZONE: "Asia/Kolkata", // Indian Standard Time (IST)
   DEFAULT_DELAY_MINUTES: 5,         // 5-minute delayed email queue
   WHATSAPP_GROUP_LINK: "https://chat.whatsapp.com/ESMuU0nwLljLXbWpREEmo2",
-  ACTIVE_WEB_APP_URL: "https://script.google.com/macros/s/AKfycbwf7i6ijkX-i7gJ6aQ1mxACoKwyaTTadABNUinzQ3aZsYXVEsYYG73t_WF1_fN1S2GcAA/exec"
+  ACTIVE_WEB_APP_URL: "https://script.google.com/macros/s/AKfycbwM70r4XZUezZK0J3KPe5H-FO9FM1JOot5Aba8i-yS4TFeTOL-mfXoRk5q3cUDAXjgiig/exec"
 };
 
 // Aliases for backwards compatibility with non-secret defaults
