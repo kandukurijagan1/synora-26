@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Settings,
   Save,
@@ -798,128 +799,150 @@ export const EventConfigManager: React.FC<EventConfigManagerProps> = ({
         </button>
       </div>
 
-      {/* Confirm Close Registration Modal (shows active users on Payment step!) */}
-      {closeModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
-          <div className="max-w-lg w-full rounded-2xl bg-slate-900 border border-rose-500/40 shadow-2xl overflow-hidden">
-            <div className="flex items-center justify-between px-5 py-3.5 bg-rose-950/40 border-b border-rose-500/30">
-              <div className="flex items-center gap-2 text-rose-200 font-semibold text-sm">
-                <Lock className="w-4 h-4 text-rose-400" />
-                <span>Confirm Closing Registration</span>
-              </div>
-              <button
-                type="button"
-                onClick={() => setCloseModalOpen(false)}
-                className="p-1 rounded-lg hover:bg-white/10 text-slate-300"
-                aria-label="Close dialog"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="p-5 space-y-4 text-xs">
-              <p className="text-slate-300 leading-relaxed">
-                Once closed, <strong>no new teams can register</strong> (blocked on the live form, before Google Sheets sync, and inside the Supabase database).
-              </p>
-
-              {closeCheckLoading ? (
-                <div className="p-4 rounded-xl bg-slate-950/70 border border-slate-800 text-slate-400 text-center">
-                  Checking who is currently logged in...
+      {/* Confirm Close Registration Modal rendered via portal so parent backdrop-blur never traps it */}
+      {closeModalOpen &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            className="fixed inset-0 z-[100] flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
+            onClick={() => setCloseModalOpen(false)}
+          >
+            <div
+              className="max-w-lg w-full max-h-[85vh] overflow-y-auto rounded-2xl bg-slate-900 border border-rose-500/40 shadow-2xl"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-center justify-between px-5 py-3.5 bg-rose-950/40 border-b border-rose-500/30 sticky top-0">
+                <div className="flex items-center gap-2 text-rose-200 font-semibold text-sm">
+                  <Lock className="w-4 h-4 text-rose-400" />
+                  <span>Confirm Closing Registration</span>
                 </div>
-              ) : closeSnapshot && closeSnapshot.ok ? (
-                <div className="space-y-3">
-                  {closeSnapshot.summary.onPaymentStep > 0 ? (
-                    <div className="p-3.5 rounded-xl bg-rose-950/50 border border-rose-500/50 text-rose-100 flex items-start gap-2.5">
-                      <AlertTriangle className="w-5 h-5 text-rose-400 shrink-0 mt-0.5" />
-                      <div>
-                        <strong className="text-rose-200 block mb-0.5">
-                          {closeSnapshot.summary.onPaymentStep}{' '}
-                          {closeSnapshot.summary.onPaymentStep === 1 ? 'user is' : 'users are'} currently on Payment / Final Submit!
-                        </strong>
-                        <span>
-                          Wait 2–3 minutes if they might already be transferring the fee.
-                        </span>
-                      </div>
-                    </div>
-                  ) : closeSnapshot.summary.inRegistration > 0 ? (
-                    <div className="p-3.5 rounded-xl bg-amber-950/40 border border-amber-500/40 text-amber-100 flex items-start gap-2.5">
-                      <AlertTriangle className="w-4 h-4 text-amber-300 shrink-0 mt-0.5" />
-                      <span>
-                        {closeSnapshot.summary.inRegistration} unregistered{' '}
-                        {closeSnapshot.summary.inRegistration === 1 ? 'user is' : 'users are'} currently filling out the registration form.
-                      </span>
-                    </div>
-                  ) : (
-                    <div className="p-3.5 rounded-xl bg-emerald-950/35 border border-emerald-500/35 text-emerald-200 flex items-start gap-2">
-                      <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
-                      <span>
-                        Safe to close: 0 unregistered users are currently inside the registration form ({closeSnapshot.summary.totalActive} total logged in).
-                      </span>
-                    </div>
-                  )}
-
-                  {closeSnapshot.sessions.filter((s) => !s.isRegistered && s.currentView === 'register').length > 0 && (
-                    <div className="max-h-40 overflow-y-auto rounded-lg border border-slate-800 bg-slate-950/70 divide-y divide-slate-800">
-                      {closeSnapshot.sessions
-                        .filter((s) => !s.isRegistered && s.currentView === 'register')
-                        .map((s) => (
-                          <div key={s.userId} className="px-3 py-2 flex items-center justify-between gap-2">
-                            <div className="min-w-0">
-                              <div className="text-white font-semibold truncate">{s.fullName || s.email}</div>
-                              <div className="text-[11px] font-mono text-slate-400 truncate">{s.email}</div>
-                            </div>
-                            <span
-                              className={`text-[10px] font-semibold shrink-0 px-2 py-0.5 rounded-full border ${
-                                (s.registrationStep || 0) >= 4
-                                  ? 'bg-rose-500/20 text-rose-200 border-rose-500/40'
-                                  : 'bg-amber-500/15 text-amber-200 border-amber-500/30'
-                              }`}
-                            >
-                              {formatRegistrationStepLabel(s.registrationStep)}
-                            </span>
-                          </div>
-                        ))}
-                    </div>
-                  )}
-                </div>
-              ) : (
-                <div className="p-3 rounded-xl bg-cyan-950/35 border border-cyan-500/35 text-cyan-100 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-                  <span>
-                    {(closeSnapshot?.message || 'Live session check unavailable.').replace('NEEDS_GOOGLE_AUTH:', '').trim()}
-                  </span>
-                  {closeSnapshot?.message?.startsWith('NEEDS_GOOGLE_AUTH:') && (
-                    <button
-                      type="button"
-                      onClick={() => void signInWithSupabaseGoogleOAuth()}
-                      className="px-3 py-1.5 rounded-lg bg-white hover:bg-slate-100 text-slate-900 font-semibold text-xs shrink-0 cursor-pointer"
-                    >
-                      Sign In with Google
-                    </button>
-                  )}
-                </div>
-              )}
-
-              <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-800">
                 <button
                   type="button"
                   onClick={() => setCloseModalOpen(false)}
-                  className="px-4 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold"
+                  className="p-1 rounded-lg hover:bg-white/10 text-slate-300 cursor-pointer"
+                  aria-label="Close dialog"
                 >
-                  Cancel &amp; Wait
-                </button>
-                <button
-                  type="button"
-                  disabled={saving}
-                  onClick={() => void handleConfirmCloseRegistration()}
-                  className="px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-semibold disabled:opacity-50"
-                >
-                  Close Registration Now
+                  <X className="w-4 h-4" />
                 </button>
               </div>
+
+              <div className="p-5 space-y-4 text-xs">
+                <p className="text-slate-300 leading-relaxed">
+                  Once closed, <strong>no new teams can register</strong> (blocked on the live form, before Google Sheets sync, and inside the Supabase database).
+                </p>
+
+                {closeCheckLoading ? (
+                  <div className="p-4 rounded-xl bg-slate-950/70 border border-slate-800 text-slate-400 text-center">
+                    Checking who is currently logged in...
+                  </div>
+                ) : closeSnapshot && closeSnapshot.ok ? (
+                  <div className="space-y-3">
+                    {closeSnapshot.summary.onPaymentStep > 0 ? (
+                      <div className="p-3.5 rounded-xl bg-rose-950/50 border border-rose-500/50 text-rose-100 flex items-start gap-2.5">
+                        <AlertTriangle className="w-5 h-5 text-rose-400 shrink-0 mt-0.5" />
+                        <div>
+                          <strong className="text-rose-200 block mb-0.5">
+                            {closeSnapshot.summary.onPaymentStep}{' '}
+                            {closeSnapshot.summary.onPaymentStep === 1 ? 'user is' : 'users are'} currently on Payment / Final Submit!
+                          </strong>
+                          <span>
+                            Wait 2–3 minutes if they might already be transferring the fee.
+                          </span>
+                        </div>
+                      </div>
+                    ) : closeSnapshot.summary.inRegistration > 0 ? (
+                      <div className="p-3.5 rounded-xl bg-amber-950/40 border border-amber-500/40 text-amber-100 flex items-start gap-2.5">
+                        <AlertTriangle className="w-4 h-4 text-amber-300 shrink-0 mt-0.5" />
+                        <span>
+                          {closeSnapshot.summary.inRegistration} unregistered{' '}
+                          {closeSnapshot.summary.inRegistration === 1 ? 'user is' : 'users are'} currently filling out the registration form.
+                        </span>
+                      </div>
+                    ) : (
+                      <div className="p-3.5 rounded-xl bg-emerald-950/35 border border-emerald-500/35 text-emerald-200 flex items-start gap-2">
+                        <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+                        <span>
+                          Safe to close: 0 unregistered users are currently inside the registration form ({closeSnapshot.summary.totalActive} total logged in).
+                        </span>
+                      </div>
+                    )}
+
+                    {closeSnapshot.sessions.length > 0 && (
+                      <div className="space-y-1.5">
+                        <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                          Currently Online ({closeSnapshot.sessions.length})
+                        </div>
+                        <div className="max-h-48 overflow-y-auto rounded-lg border border-slate-800 bg-slate-950/70 divide-y divide-slate-800">
+                          {closeSnapshot.sessions.map((s) => (
+                            <div key={s.userId} className="px-3 py-2 flex items-center justify-between gap-2">
+                              <div className="min-w-0">
+                                <div className="text-white font-semibold truncate">{s.fullName || s.email}</div>
+                                <div className="text-[11px] font-mono text-slate-400 truncate">{s.email}</div>
+                              </div>
+                              {s.isRegistered ? (
+                                <span className="text-[10px] font-semibold shrink-0 px-2 py-0.5 rounded-full border bg-emerald-500/15 text-emerald-300 border-emerald-500/30">
+                                  Registered {s.teamId ? `· ${s.teamId}` : ''}
+                                </span>
+                              ) : s.currentView === 'register' ? (
+                                <span
+                                  className={`text-[10px] font-semibold shrink-0 px-2 py-0.5 rounded-full border ${
+                                    (s.registrationStep || 0) >= 4
+                                      ? 'bg-rose-500/20 text-rose-200 border-rose-500/40'
+                                      : 'bg-amber-500/15 text-amber-200 border-amber-500/30'
+                                  }`}
+                                >
+                                  {formatRegistrationStepLabel(s.registrationStep)}
+                                </span>
+                              ) : (
+                                <span className="text-[10px] font-semibold shrink-0 px-2 py-0.5 rounded-full border bg-slate-800 text-slate-300 border-slate-700">
+                                  Browsing ({s.currentView})
+                                </span>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <div className="p-3 rounded-xl bg-cyan-950/35 border border-cyan-500/35 text-cyan-100 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                    <span>
+                      {(closeSnapshot?.message || 'Live session check unavailable.').replace('NEEDS_GOOGLE_AUTH:', '').trim()}
+                    </span>
+                    {closeSnapshot?.message?.startsWith('NEEDS_GOOGLE_AUTH:') && (
+                      <button
+                        type="button"
+                        onClick={() => void signInWithSupabaseGoogleOAuth()}
+                        className="px-3 py-1.5 rounded-lg bg-white hover:bg-slate-100 text-slate-900 font-semibold text-xs shrink-0 cursor-pointer"
+                      >
+                        Sign In with Google
+                      </button>
+                    )}
+                  </div>
+                )}
+
+                <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-800">
+                  <button
+                    type="button"
+                    onClick={() => setCloseModalOpen(false)}
+                    className="px-4 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold cursor-pointer"
+                  >
+                    Cancel &amp; Wait
+                  </button>
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={() => void handleConfirmCloseRegistration()}
+                    className="px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-semibold disabled:opacity-50 cursor-pointer"
+                  >
+                    Close Registration Now
+                  </button>
+                </div>
+              </div>
             </div>
-          </div>
-        </div>
-      )}
+          </div>,
+          document.body
+        )}
     </div>
   );
 };

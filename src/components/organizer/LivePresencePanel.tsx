@@ -129,7 +129,7 @@ export const LivePresencePanel: React.FC<LivePresencePanelProps> = ({
               Live Logged-In Users Monitor
               <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
                 <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-                Zero WebSockets · Auto 20s
+                Live · Updates every 20s
               </span>
             </h4>
             <p className="text-xs text-slate-400 mt-0.5">
@@ -261,9 +261,27 @@ export const LivePresencePanel: React.FC<LivePresencePanelProps> = ({
                           </div>
                         ) : null}
                       </td>
-                      <td className="py-2.5 px-3">{renderStatusBadge(s)}</td>
+                      <td className="py-2.5 px-3">
+                        <div>{renderStatusBadge(s)}</div>
+                        {s.isRegistered && (s.teamName || s.collegeType || s.totalFee != null) && (
+                          <div className="text-[11px] text-slate-400 mt-0.5">
+                            {s.teamName ? <span className="text-slate-300">{s.teamName}</span> : null}
+                            {s.collegeType ? ` · ${s.collegeType === 'internal' ? 'SIMATS' : 'External'}` : ''}
+                            {s.totalFee != null ? ` · ₹${s.totalFee}` : ''}
+                          </div>
+                        )}
+                      </td>
                       <td className="py-2.5 px-3 text-right font-mono text-[11px] text-slate-400 whitespace-nowrap">
-                        {formatSecondsAgo(s.secondsAgo)}
+                        <div className="text-slate-200">{formatSecondsAgo(s.secondsAgo)}</div>
+                        <div className="text-[10px] text-slate-500">
+                          {s.lastSeenAt
+                            ? new Date(s.lastSeenAt).toLocaleTimeString([], {
+                                hour: '2-digit',
+                                minute: '2-digit',
+                                second: '2-digit',
+                              })
+                            : ''}
+                        </div>
                       </td>
                     </tr>
                   ))}
