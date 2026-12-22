@@ -88,7 +88,7 @@ export const EventConfigManager: React.FC<EventConfigManagerProps> = ({
   const handleRequestCloseRegistration = async () => {
     setCloseModalOpen(true);
     setCloseCheckLoading(true);
-    const snap = await fetchActiveSessions(180);
+    const snap = await fetchActiveSessions(300);
     setCloseSnapshot(snap);
     setCloseCheckLoading(false);
   };
@@ -264,6 +264,61 @@ export const EventConfigManager: React.FC<EventConfigManagerProps> = ({
         </div>
       )}
 
+      {/* 0. Prominent Registration Open / Closed Gate (Hard Server-Side Lock) */}
+      <div
+        className={`flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-xl p-4 border ${
+          config.registrationOpen
+            ? 'bg-emerald-950/25 border-emerald-500/35'
+            : 'bg-rose-950/35 border-rose-500/45'
+        }`}
+      >
+        <div>
+          <div className="text-sm font-semibold text-white flex flex-wrap items-center gap-2">
+            Workshop Registration Gate
+            <span
+              className={`px-2 py-0.5 rounded-full text-[10px] font-semibold border ${
+                config.registrationOpen
+                  ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                  : 'bg-rose-500/20 text-rose-200 border-rose-500/40'
+              }`}
+            >
+              {config.registrationOpen
+                ? 'Open (Accepting Teams)'
+                : 'Closed (Blocked on UI & Database)'}
+            </span>
+          </div>
+          <p className="text-xs text-slate-300 mt-1">
+            {config.registrationOpen
+              ? 'Closing registration checks active logged-in users first, then blocks all new registrations on both the website and Supabase/Apps Script.'
+              : 'No new registrations can be submitted. Already-registered teams can still view their Digital Pass and locked team details.'}
+          </p>
+        </div>
+        {config.registrationOpen ? (
+          <button
+            type="button"
+            disabled={saving}
+            onClick={() => void handleRequestCloseRegistration()}
+            className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg text-xs font-semibold border shrink-0 disabled:opacity-50 bg-rose-600 hover:bg-rose-500 text-white border-rose-400 cursor-pointer"
+          >
+            <Lock className="w-3.5 h-3.5" />
+            Close Registration
+          </button>
+        ) : (
+          <button
+            type="button"
+            disabled={saving}
+            onClick={() => void handleSaveConfig({ registrationOpen: true })}
+            className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg text-xs font-semibold border shrink-0 disabled:opacity-50 bg-emerald-500 hover:bg-emerald-400 text-slate-950 border-emerald-300 cursor-pointer"
+          >
+            <Unlock className="w-3.5 h-3.5" />
+            Re-open Registration
+          </button>
+        )}
+      </div>
+
+      {/* 0b. Live Logged-In Users Monitor (Zero WebSockets) */}
+      <LivePresencePanel refreshSignal={presenceRefreshSignal} />
+
       {/* 1. Core Event Branding & Template */}
       <div className="bg-slate-900/60 border border-slate-800 rounded-xl p-4 space-y-4">
         <div className="flex items-center justify-between">
@@ -356,58 +411,6 @@ export const EventConfigManager: React.FC<EventConfigManagerProps> = ({
             </div>
           </div>
           <div className="sm:col-span-2 lg:col-span-3 space-y-3 pt-1">
-            {/* Registration Open / Closed Control (Hard Server-Side Lock) */}
-            <div
-              className={`flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-xl p-3.5 border ${
-                config.registrationOpen
-                  ? 'bg-emerald-950/25 border-emerald-500/35'
-                  : 'bg-rose-950/35 border-rose-500/45'
-              }`}
-            >
-              <div>
-                <div className="text-xs font-semibold text-white flex flex-wrap items-center gap-2">
-                  Workshop Registration Gate
-                  <span
-                    className={`px-2 py-0.5 rounded-full text-[10px] font-semibold border ${
-                      config.registrationOpen
-                        ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
-                        : 'bg-rose-500/20 text-rose-200 border-rose-500/40'
-                    }`}
-                  >
-                    {config.registrationOpen
-                      ? 'Open (Accepting Teams)'
-                      : 'Closed (Blocked on UI & Database)'}
-                  </span>
-                </div>
-                <p className="text-[11px] text-slate-300 mt-1">
-                  {config.registrationOpen
-                    ? 'Closing registration checks active logged-in users first, then blocks all new registrations on both the website and Supabase/Apps Script.'
-                    : 'No new registrations can be submitted. Already-registered teams can still view their Digital Pass and locked team details.'}
-                </p>
-              </div>
-              {config.registrationOpen ? (
-                <button
-                  type="button"
-                  disabled={saving}
-                  onClick={() => void handleRequestCloseRegistration()}
-                  className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold border shrink-0 disabled:opacity-50 bg-rose-600 hover:bg-rose-500 text-white border-rose-400"
-                >
-                  <Lock className="w-3.5 h-3.5" />
-                  Close Registration
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  disabled={saving}
-                  onClick={() => void handleSaveConfig({ registrationOpen: true })}
-                  className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold border shrink-0 disabled:opacity-50 bg-emerald-500 hover:bg-emerald-400 text-slate-950 border-emerald-300"
-                >
-                  <Unlock className="w-3.5 h-3.5" />
-                  Re-open Registration
-                </button>
-              )}
-            </div>
-
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-xl bg-slate-950/70 border border-cyan-500/30 p-3.5">
               <div>
                 <div className="text-xs font-semibold text-white flex flex-wrap items-center gap-2">
@@ -519,9 +522,6 @@ export const EventConfigManager: React.FC<EventConfigManagerProps> = ({
           </div>
         </div>
       </div>
-
-      {/* 1b. Live Logged-In Users Monitor (Zero WebSockets) */}
-      <LivePresencePanel refreshSignal={presenceRefreshSignal} />
 
       {/* 2. Dynamic Problem Statements & Quotas */}
       <div className="bg-slate-900/60 border border-slate-800 rounded-xl p-4 space-y-4">
@@ -883,8 +883,19 @@ export const EventConfigManager: React.FC<EventConfigManagerProps> = ({
                   )}
                 </div>
               ) : (
-                <div className="p-3 rounded-xl bg-amber-950/30 border border-amber-500/30 text-amber-200">
-                  {closeSnapshot?.message || 'Live session check unavailable (migration 012 pending).'}
+                <div className="p-3 rounded-xl bg-cyan-950/35 border border-cyan-500/35 text-cyan-100 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                  <span>
+                    {(closeSnapshot?.message || 'Live session check unavailable.').replace('NEEDS_GOOGLE_AUTH:', '').trim()}
+                  </span>
+                  {closeSnapshot?.message?.startsWith('NEEDS_GOOGLE_AUTH:') && (
+                    <button
+                      type="button"
+                      onClick={() => void signInWithSupabaseGoogleOAuth()}
+                      className="px-3 py-1.5 rounded-lg bg-white hover:bg-slate-100 text-slate-900 font-semibold text-xs shrink-0 cursor-pointer"
+                    >
+                      Sign In with Google
+                    </button>
+                  )}
                 </div>
               )}
 

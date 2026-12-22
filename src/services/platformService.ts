@@ -1062,17 +1062,23 @@ export async function fetchActiveSessions(
     });
     if (error) {
       const msg = error.message || '';
+      const lower = msg.toLowerCase();
       const missingMigration =
-        msg.toLowerCase().includes('get_active_sessions') ||
-        msg.toLowerCase().includes('could not find the function') ||
         error.code === 'PGRST202' ||
-        error.code === '42883';
+        error.code === '42883' ||
+        lower.includes('could not find the function');
+      const needsGoogleJwt =
+        error.code === '42501' ||
+        lower.includes('permission denied') ||
+        lower.includes('unauthorized');
       return {
         ok: false,
         missingMigration,
         message: missingMigration
           ? 'Run supabase/migrations/012_registration_lock_and_presence.sql in Supabase SQL Editor to activate live logged-in tracking and server-side registration locking.'
-          : msg,
+          : needsGoogleJwt
+            ? 'NEEDS_GOOGLE_AUTH: Sign in to the Organizer Desk with Google Sign-In (Supabase Auth JWT) to view live logged-in users.'
+            : msg,
         windowSeconds,
         summary: emptySummary,
         sessions: [],

@@ -5,10 +5,14 @@ import {
   CheckCircle2,
   CreditCard,
   RefreshCw,
+  ShieldCheck,
   Users,
 } from 'lucide-react';
 import { ActiveSessionsSnapshot, ActiveUserSession } from '../../types';
-import { fetchActiveSessions } from '../../services/platformService';
+import {
+  fetchActiveSessions,
+  signInWithSupabaseGoogleOAuth,
+} from '../../services/platformService';
 
 interface LivePresencePanelProps {
   onSnapshot?: (snapshot: ActiveSessionsSnapshot) => void;
@@ -53,11 +57,11 @@ export const LivePresencePanel: React.FC<LivePresencePanelProps> = ({
   onSnapshot,
   refreshSignal = 0,
 }) => {
-  const [windowSeconds, setWindowSeconds] = useState<number>(180);
+  const [windowSeconds, setWindowSeconds] = useState<number>(300);
   const [loading, setLoading] = useState<boolean>(false);
   const [snapshot, setSnapshot] = useState<ActiveSessionsSnapshot>({
     ok: true,
-    windowSeconds: 180,
+    windowSeconds: 300,
     summary: {
       totalActive: 0,
       inRegistration: 0,
@@ -159,10 +163,26 @@ export const LivePresencePanel: React.FC<LivePresencePanelProps> = ({
       </div>
 
       {!snapshot.ok ? (
-        <div className="p-3 rounded-lg bg-amber-950/30 border border-amber-500/30 text-xs text-amber-200 flex items-start gap-2">
-          <AlertTriangle className="w-4 h-4 shrink-0 text-amber-400 mt-0.5" />
-          <span>{snapshot.message || 'Unable to load active sessions.'}</span>
-        </div>
+        snapshot.message?.startsWith('NEEDS_GOOGLE_AUTH:') ? (
+          <div className="p-3.5 rounded-lg bg-cyan-950/35 border border-cyan-500/35 text-xs text-cyan-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-start gap-2">
+              <ShieldCheck className="w-4 h-4 shrink-0 text-cyan-300 mt-0.5" />
+              <span>{snapshot.message.replace('NEEDS_GOOGLE_AUTH:', '').trim()}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => void signInWithSupabaseGoogleOAuth()}
+              className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg bg-white hover:bg-slate-100 text-slate-900 font-semibold text-xs shrink-0 cursor-pointer"
+            >
+              Sign In with Google
+            </button>
+          </div>
+        ) : (
+          <div className="p-3 rounded-lg bg-amber-950/30 border border-amber-500/30 text-xs text-amber-200 flex items-start gap-2">
+            <AlertTriangle className="w-4 h-4 shrink-0 text-amber-400 mt-0.5" />
+            <span>{snapshot.message || 'Unable to load active sessions.'}</span>
+          </div>
+        )
       ) : (
         <>
           {paymentUsers.length > 0 && (
