@@ -869,9 +869,6 @@ export const RegistrationSection: React.FC<RegistrationSectionProps> = ({
       !existingTeam &&
       !teammateNotice;
     onRegistrationStepChange(activeInForm ? currentStep : null);
-    return () => {
-      onRegistrationStepChange(null);
-    };
   }, [
     onRegistrationStepChange,
     verifiedGoogleEmail,
@@ -881,6 +878,12 @@ export const RegistrationSection: React.FC<RegistrationSectionProps> = ({
     teammateNotice,
     currentStep,
   ]);
+
+  useEffect(() => {
+    return () => {
+      onRegistrationStepChange?.(null);
+    };
+  }, [onRegistrationStepChange]);
 
   // Hard UI lock: once Admin closes registration, block new registrations immediately
   if (
@@ -893,7 +896,7 @@ export const RegistrationSection: React.FC<RegistrationSectionProps> = ({
     return (
       <RegistrationClosed
         onOpenPass={() => onPassGenerated('')}
-        hasPendingPayment={Boolean(txnId.trim() || paymentScreenshotBase64)}
+        hasPendingPayment={currentStep >= 4 || Boolean(txnId.trim() || paymentScreenshotBase64)}
         pendingTxnId={txnId.trim()}
       />
     );

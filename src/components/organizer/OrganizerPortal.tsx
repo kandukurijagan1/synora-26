@@ -72,6 +72,7 @@ import {
   searchTeamsInSupabase,
 } from '../../services/supabaseApi';
 import {
+  fetchActiveSessions,
   signInWithSupabaseGoogleOAuth,
   signOutSupabaseAuth,
 } from '../../services/platformService';
@@ -173,7 +174,8 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
   // Live Attendance Data
   const [teams, setTeams] = useState<TeamTicket[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
-  const [activeTab, setActiveTab] = useState<'all' | 'registrations' | 'present' | 'pending' | 'student' | 'faculty' | 'submissions' | 'judging' | 'certificates' | 'analytics' | 'access' | 'setup'>('all');
+  const [activeTab, setActiveTab] = useState<'all' | 'registrations' | 'present' | 'pending' | 'student' | 'faculty' | 'submissions' | 'judging' | 'certificates' | 'analytics' | 'access' | 'live' | 'setup'>('all');
+  const [liveBadge, setLiveBadge] = useState<{ total: number; paymentRisk: number }>({ total: 0, paymentRisk: 0 });
 
   useEffect(() => {
     syncAccessListToLocalSecurity().then(() => {
@@ -1033,6 +1035,28 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
       setActiveTab('judging');
     }
   }, [effectiveRole, isJudge, canViewAttendance]);
+
+  // Lightweight live online counter pill for Admin (30s poll while visible)
+  useEffect(() => {
+    if (!isChiefAdmin || !isAuthenticated) return;
+    let active = true;
+    const poll = () => {
+      if (document.hidden) return;
+      void fetchActiveSessions(300).then((snap) => {
+        if (!active || !snap.ok) return;
+        setLiveBadge({
+          total: snap.summary.totalActive || snap.sessions.length,
+          paymentRisk: snap.summary.onPaymentStep || 0,
+        });
+      });
+    };
+    poll();
+    const t = setInterval(poll, 30000);
+    return () => {
+      active = false;
+      clearInterval(t);
+    };
+  }, [isChiefAdmin, isAuthenticated]);
 
   // Add Authorized Organizer (Restricted to Chief Organizer only)
   const handleAddNewOrganizer = async (e: React.FormEvent) => {
@@ -2393,6 +2417,27 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
 
                       <button
                         type="button"
+                        onClick={() => { setActiveTab('live'); soundFX.playClick(); }}
+                        className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer inline-flex items-center gap-1.5 ${
+                          activeTab === 'live'
+                            ? 'bg-emerald-500/20 text-emerald-200 border border-emerald-400/50'
+                            : liveBadge.paymentRisk > 0
+                              ? 'bg-rose-950/60 text-rose-200 border border-rose-500/50 animate-pulse'
+                              : 'bg-stone-800/80 text-emerald-300 hover:text-white border border-stone-700'
+                        }`}
+                      >
+                        <span
+                          className={`w-1.5 h-1.5 rounded-full ${
+                            liveBadge.paymentRisk > 0 ? 'bg-rose-400' : 'bg-emerald-400'
+                          } animate-pulse`}
+                        />
+                        <span>
+                          Live Users{liveBadge.total > 0 ? ` (${liveBadge.total})` : ''}
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
                         onClick={() => { setActiveTab('setup'); soundFX.playClick(); }}
                         className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer ${
                           activeTab === 'setup'
@@ -2504,9 +2549,23 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
                 <div className="flex items-center gap-2">
                   <FileSpreadsheet className="w-4 h-4 text-orange-400" />
                   <span className="font-bold text-xs uppercase tracking-wider text-white">
-                    {activeTab === 'registrations'
-                      ? 'Registered Teams Directory & Edit Control'
-                      : 'Attendance Register & Certificate Dispatch'}
+                    {activeTab === 'live'
+                      ? 'Live Logged-In Users & Registration Gate'
+                      : activeTab === 'setup'
+                        ? 'Event Platform Setup & Controls'
+                        : activeTab === 'certificates'
+                          ? 'Certificates, Eligibility & Mail Hub'
+                          : activeTab === 'analytics'
+                            ? 'Analytics & Live Broadcasts'
+                            : activeTab === 'access'
+                              ? 'Access Control & Team Locks'
+                              : activeTab === 'submissions'
+                                ? 'Project Submissions Hub'
+                                : activeTab === 'judging'
+                                  ? 'Judging & Leaderboard'
+                                  : activeTab === 'registrations'
+                                    ? 'Registered Teams Directory & Edit Control'
+                                    : 'Attendance Register & Certificate Dispatch'}
                   </span>
                 </div>
                 <div className="flex items-center gap-3 text-xs text-stone-400 font-mono">
@@ -2515,9 +2574,11 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
                       {selectedTeamIds.length} Selected
                     </span>
                   )}
-                  <span>
-                    Showing {filteredTeams.length} of {totalRegisteredTeams} Teams
-                  </span>
+                  {activeTab !== 'live' && activeTab !== 'setup' && activeTab !== 'access' && activeTab !== 'analytics' && (
+                    <span>
+                      Showing {filteredTeams.length} of {totalRegisteredTeams} Teams
+                    </span>
+                  )}
                 </div>
               </div>
 
@@ -2616,9 +2677,20 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
                 </div>
               )}
 
-              {activeTab === 'setup' && isChiefAdmin && (
+              {(activeTab === 'live' || activeTab === 'setup') && isChiefAdmin && (
                 <div className="mb-6">
                   <EventConfigManager
+                    mode={activeTab === 'live' ? 'live-only' : 'full'}
+                    teams={teams}
+                    staffEmails={authorizedOrganizersList.map((o) => o.email)}
+                    onPresenceUpdated={(snap) => {
+                      if (snap.ok) {
+                        setLiveBadge({
+                          total: snap.summary.totalActive || snap.sessions.length,
+                          paymentRisk: snap.summary.onPaymentStep || 0,
+                        });
+                      }
+                    }}
                     currentUserEmail={
                       isPrimaryAdmin(session?.email) ||
                       isPrimaryAdmin(organizerName) ||
@@ -2663,6 +2735,7 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
                   activeTab === 'certificates' ||
                   activeTab === 'analytics' ||
                   activeTab === 'access' ||
+                  activeTab === 'live' ||
                   activeTab === 'setup'
                     ? 'hidden'
                     : 'overflow-x-auto'

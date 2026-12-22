@@ -26,6 +26,7 @@ import {
   EventConfig,
   JudgingRubricItem,
   ProblemStatementItem,
+  TeamTicket,
 } from '../../types';
 import {
   DatabaseHealthItem,
@@ -48,16 +49,25 @@ import { isPrimaryAdmin, PRIMARY_ADMIN_EMAIL } from '../../services/supabaseApi'
 import {
   LivePresencePanel,
   formatRegistrationStepLabel,
+  isStaffSession,
 } from './LivePresencePanel';
 
 interface EventConfigManagerProps {
   currentUserEmail: string;
+  teams?: TeamTicket[];
+  staffEmails?: string[];
+  mode?: 'full' | 'live-only';
   onConfigUpdated?: (cfg: EventConfig) => void;
+  onPresenceUpdated?: (snapshot: ActiveSessionsSnapshot) => void;
 }
 
 export const EventConfigManager: React.FC<EventConfigManagerProps> = ({
   currentUserEmail,
+  teams = [],
+  staffEmails = [],
+  mode = 'full',
   onConfigUpdated,
+  onPresenceUpdated,
 }) => {
   const isOwner = isPrimaryAdmin(currentUserEmail);
   const [config, setConfig] = useState<EventConfig>(DEFAULT_EVENT_CONFIG);
@@ -92,7 +102,19 @@ export const EventConfigManager: React.FC<EventConfigManagerProps> = ({
     const snap = await fetchActiveSessions(300);
     setCloseSnapshot(snap);
     setCloseCheckLoading(false);
+    onPresenceUpdated?.(snap);
   };
+
+  useEffect(() => {
+    if (!closeModalOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setCloseModalOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [closeModalOpen]);
+
+  const staffEmailSet = new Set(staffEmails.map((e) => e.trim().toLowerCase()));
 
   const handleConfirmCloseRegistration = async () => {
     setCloseModalOpen(false);
@@ -317,10 +339,17 @@ export const EventConfigManager: React.FC<EventConfigManagerProps> = ({
         )}
       </div>
 
-      {/* 0b. Live Logged-In Users Monitor (Zero WebSockets) */}
-      <LivePresencePanel refreshSignal={presenceRefreshSignal} />
+      {/* 0b. Live Logged-In Users Monitor */}
+      <LivePresencePanel
+        teams={teams}
+        staffEmails={staffEmails}
+        refreshSignal={presenceRefreshSignal}
+        onSnapshot={onPresenceUpdated}
+      />
 
-      {/* 1. Core Event Branding & Template */}
+      {mode === 'full' && (
+        <>
+          {/* 1. Core Event Branding & Template */}
       <div className="bg-slate-900/60 border border-slate-800 rounded-xl p-4 space-y-4">
         <div className="flex items-center justify-between">
           <h4 className="text-sm font-semibold text-white">Event Configuration & Certificate Template</h4>
@@ -798,6 +827,8 @@ export const EventConfigManager: React.FC<EventConfigManagerProps> = ({
           Link Supabase Auth JWT
         </button>
       </div>
+        </>
+      )}
 
       {/* Confirm Close Registration Modal rendered via portal so parent backdrop-blur never traps it */}
       {closeModalOpen &&
@@ -836,74 +867,95 @@ export const EventConfigManager: React.FC<EventConfigManagerProps> = ({
                     Checking who is currently logged in...
                   </div>
                 ) : closeSnapshot && closeSnapshot.ok ? (
-                  <div className="space-y-3">
-                    {closeSnapshot.summary.onPaymentStep > 0 ? (
-                      <div className="p-3.5 rounded-xl bg-rose-950/50 border border-rose-500/50 text-rose-100 flex items-start gap-2.5">
-                        <AlertTriangle className="w-5 h-5 text-rose-400 shrink-0 mt-0.5" />
-                        <div>
-                          <strong className="text-rose-200 block mb-0.5">
-                            {closeSnapshot.summary.onPaymentStep}{' '}
-                            {closeSnapshot.summary.onPaymentStep === 1 ? 'user is' : 'users are'} currently on Payment / Final Submit!
-                          </strong>
-                          <span>
-                            Wait 2–3 minutes if they might already be transferring the fee.
-                          </span>
-                        </div>
-                      </div>
-                    ) : closeSnapshot.summary.inRegistration > 0 ? (
-                      <div className="p-3.5 rounded-xl bg-amber-950/40 border border-amber-500/40 text-amber-100 flex items-start gap-2.5">
-                        <AlertTriangle className="w-4 h-4 text-amber-300 shrink-0 mt-0.5" />
-                        <span>
-                          {closeSnapshot.summary.inRegistration} unregistered{' '}
-                          {closeSnapshot.summary.inRegistration === 1 ? 'user is' : 'users are'} currently filling out the registration form.
-                        </span>
-                      </div>
-                    ) : (
-                      <div className="p-3.5 rounded-xl bg-emerald-950/35 border border-emerald-500/35 text-emerald-200 flex items-start gap-2">
-                        <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
-                        <span>
-                          Safe to close: 0 unregistered users are currently inside the registration form ({closeSnapshot.summary.totalActive} total logged in).
-                        </span>
-                      </div>
-                    )}
+                  (() => {
+                    const rows = closeSnapshot.sessions.map((s) => ({
+                      ...s,
+                      isStaff: isStaffSession(s, staffEmailSet),
+                    }));
+                    const paymentRiskRows = rows.filter(
+                      (s) => !s.isStaff && !s.isRegistered && s.currentView === 'register' && (s.registrationStep || 0) >= 4
+                    );
+                    const fillingRows = rows.filter(
+                      (s) => !s.isStaff && !s.isRegistered && s.currentView === 'register' && (s.registrationStep || 0) < 4
+                    );
+                    const participantCount = rows.filter((s) => !s.isStaff).length;
+                    const staffCount = rows.filter((s) => s.isStaff).length;
 
-                    {closeSnapshot.sessions.length > 0 && (
-                      <div className="space-y-1.5">
-                        <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                          Currently Online ({closeSnapshot.sessions.length})
-                        </div>
-                        <div className="max-h-48 overflow-y-auto rounded-lg border border-slate-800 bg-slate-950/70 divide-y divide-slate-800">
-                          {closeSnapshot.sessions.map((s) => (
-                            <div key={s.userId} className="px-3 py-2 flex items-center justify-between gap-2">
-                              <div className="min-w-0">
-                                <div className="text-white font-semibold truncate">{s.fullName || s.email}</div>
-                                <div className="text-[11px] font-mono text-slate-400 truncate">{s.email}</div>
-                              </div>
-                              {s.isRegistered ? (
-                                <span className="text-[10px] font-semibold shrink-0 px-2 py-0.5 rounded-full border bg-emerald-500/15 text-emerald-300 border-emerald-500/30">
-                                  Registered {s.teamId ? `· ${s.teamId}` : ''}
-                                </span>
-                              ) : s.currentView === 'register' ? (
-                                <span
-                                  className={`text-[10px] font-semibold shrink-0 px-2 py-0.5 rounded-full border ${
-                                    (s.registrationStep || 0) >= 4
-                                      ? 'bg-rose-500/20 text-rose-200 border-rose-500/40'
-                                      : 'bg-amber-500/15 text-amber-200 border-amber-500/30'
-                                  }`}
-                                >
-                                  {formatRegistrationStepLabel(s.registrationStep)}
-                                </span>
-                              ) : (
-                                <span className="text-[10px] font-semibold shrink-0 px-2 py-0.5 rounded-full border bg-slate-800 text-slate-300 border-slate-700">
-                                  Browsing ({s.currentView})
-                                </span>
-                              )}
+                    return (
+                      <div className="space-y-3">
+                        {paymentRiskRows.length > 0 ? (
+                          <div className="p-3.5 rounded-xl bg-rose-950/50 border border-rose-500/50 text-rose-100 flex items-start gap-2.5">
+                            <AlertTriangle className="w-5 h-5 text-rose-400 shrink-0 mt-0.5" />
+                            <div>
+                              <strong className="text-rose-200 block mb-0.5">
+                                {paymentRiskRows.length}{' '}
+                                {paymentRiskRows.length === 1 ? 'participant is' : 'participants are'} currently on Payment / Final Submit!
+                              </strong>
+                              <span>
+                                Wait 2–3 minutes if they might already be transferring the fee.
+                              </span>
                             </div>
-                          ))}
-                        </div>
+                          </div>
+                        ) : fillingRows.length > 0 ? (
+                          <div className="p-3.5 rounded-xl bg-amber-950/40 border border-amber-500/40 text-amber-100 flex items-start gap-2.5">
+                            <AlertTriangle className="w-4 h-4 text-amber-300 shrink-0 mt-0.5" />
+                            <span>
+                              {fillingRows.length} unregistered{' '}
+                              {fillingRows.length === 1 ? 'participant is' : 'participants are'} currently filling out the registration form.
+                            </span>
+                          </div>
+                        ) : (
+                          <div className="p-3.5 rounded-xl bg-emerald-950/35 border border-emerald-500/35 text-emerald-200 flex items-start gap-2">
+                            <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+                            <span>
+                              Safe to close: 0 unregistered participants are inside the registration form ({participantCount} participant{participantCount === 1 ? '' : 's'}, {staffCount} staff online).
+                            </span>
+                          </div>
+                        )}
+
+                        {rows.length > 0 && (
+                          <div className="space-y-1.5">
+                            <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                              Currently Online ({rows.length})
+                            </div>
+                            <div className="max-h-52 overflow-y-auto rounded-lg border border-slate-800 bg-slate-950/70 divide-y divide-slate-800">
+                              {rows.map((s) => (
+                                <div key={s.userId} className="px-3 py-2 flex items-center justify-between gap-2">
+                                  <div className="min-w-0">
+                                    <div className="text-white font-semibold truncate">{s.fullName || s.email}</div>
+                                    <div className="text-[11px] font-mono text-slate-400 truncate">{s.email}</div>
+                                  </div>
+                                  {s.isStaff ? (
+                                    <span className="text-[10px] font-semibold shrink-0 px-2 py-0.5 rounded-full border bg-cyan-500/15 text-cyan-200 border-cyan-500/35">
+                                      Admin / Staff
+                                    </span>
+                                  ) : s.isRegistered ? (
+                                    <span className="text-[10px] font-semibold shrink-0 px-2 py-0.5 rounded-full border bg-emerald-500/15 text-emerald-300 border-emerald-500/30">
+                                      Registered {s.teamId ? `· ${s.teamId}` : ''}
+                                    </span>
+                                  ) : s.currentView === 'register' ? (
+                                    <span
+                                      className={`text-[10px] font-semibold shrink-0 px-2 py-0.5 rounded-full border ${
+                                        (s.registrationStep || 0) >= 4
+                                          ? 'bg-rose-500/20 text-rose-200 border-rose-500/40'
+                                          : 'bg-amber-500/15 text-amber-200 border-amber-500/30'
+                                      }`}
+                                    >
+                                      {formatRegistrationStepLabel(s.registrationStep)}
+                                    </span>
+                                  ) : (
+                                    <span className="text-[10px] font-semibold shrink-0 px-2 py-0.5 rounded-full border bg-slate-800 text-slate-300 border-slate-700">
+                                      Browsing
+                                    </span>
+                                  )}
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        )}
                       </div>
-                    )}
-                  </div>
+                    );
+                  })()
                 ) : (
                   <div className="p-3 rounded-xl bg-cyan-950/35 border border-cyan-500/35 text-cyan-100 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
                     <span>

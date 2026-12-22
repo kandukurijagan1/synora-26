@@ -1,27 +1,35 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
   CheckCircle2,
   CreditCard,
+  Phone,
   RefreshCw,
+  Search,
+  Shield,
   ShieldCheck,
   Users,
 } from 'lucide-react';
-import { ActiveSessionsSnapshot, ActiveUserSession } from '../../types';
+import { ActiveSessionsSnapshot, ActiveUserSession, TeamTicket } from '../../types';
 import {
   fetchActiveSessions,
   signInWithSupabaseGoogleOAuth,
 } from '../../services/platformService';
+import { isPrimaryAdmin } from '../../services/supabaseApi';
 
 interface LivePresencePanelProps {
+  teams?: TeamTicket[];
+  staffEmails?: string[];
   onSnapshot?: (snapshot: ActiveSessionsSnapshot) => void;
   refreshSignal?: number;
 }
 
+type PresenceFilter = 'all' | 'payment' | 'unregistered' | 'registered' | 'staff';
+
 const VIEW_LABELS: Record<string, string> = {
   home: 'Home Page',
-  register: 'Registration',
+  register: 'Registration Form',
   team: 'Team Portal',
   pass: 'Digital Pass',
   organizer: 'Organizer Desk',
@@ -46,19 +54,38 @@ export function formatRegistrationStepLabel(step?: number | null): string {
 }
 
 export function formatSecondsAgo(sec: number): string {
-  if (sec < 15) return 'just now';
-  if (sec < 60) return `${sec}s ago`;
-  const mins = Math.floor(sec / 60);
+  const s = Math.max(0, Math.floor(sec));
+  if (s < 15) return 'just now';
+  if (s < 60) return `${s}s ago`;
+  const mins = Math.floor(s / 60);
   if (mins < 60) return `${mins}m ago`;
   return `${Math.floor(mins / 60)}h ago`;
 }
 
+export function isStaffSession(
+  s: ActiveUserSession,
+  staffSet: Set<string>
+): boolean {
+  const email = (s.email || '').trim().toLowerCase();
+  return (
+    s.currentView === 'organizer' ||
+    isPrimaryAdmin(email) ||
+    staffSet.has(email)
+  );
+}
+
 export const LivePresencePanel: React.FC<LivePresencePanelProps> = ({
+  teams = [],
+  staffEmails = [],
   onSnapshot,
   refreshSignal = 0,
 }) => {
   const [windowSeconds, setWindowSeconds] = useState<number>(300);
   const [loading, setLoading] = useState<boolean>(false);
+  const [filter, setFilter] = useState<PresenceFilter>('all');
+  const [search, setSearch] = useState<string>('');
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
+  const [lastSyncedAt, setLastSyncedAt] = useState<Date | null>(null);
   const [snapshot, setSnapshot] = useState<ActiveSessionsSnapshot>({
     ok: true,
     windowSeconds: 300,
@@ -72,28 +99,147 @@ export const LivePresencePanel: React.FC<LivePresencePanelProps> = ({
     sessions: [],
   });
 
+  const staffSet = useMemo(() => {
+    const set = new Set<string>();
+    staffEmails.forEach((e) => {
+      if (e) set.add(e.trim().toLowerCase());
+    });
+    return set;
+  }, [staffEmails]);
+
+  const teamById = useMemo(() => {
+    const map = new Map<string, TeamTicket>();
+    teams.forEach((t) => {
+      if (t.teamId) map.set(t.teamId.toUpperCase(), t);
+    });
+    return map;
+  }, [teams]);
+
+  const teamByEmail = useMemo(() => {
+    const map = new Map<string, TeamTicket>();
+    teams.forEach((t) => {
+      const em = (t.leaderEmail || '').trim().toLowerCase();
+      if (em && !map.has(em)) map.set(em, t);
+    });
+    return map;
+  }, [teams]);
+
   const loadSessions = async (win = windowSeconds) => {
     setLoading(true);
     const res = await fetchActiveSessions(win);
     setSnapshot(res);
     setLoading(false);
+    setNowMs(Date.now());
+    if (res.ok) setLastSyncedAt(new Date());
     onSnapshot?.(res);
   };
 
   useEffect(() => {
     void loadSessions(windowSeconds);
-    const timer = setInterval(() => {
+    const pollTimer = setInterval(() => {
       if (!document.hidden) void loadSessions(windowSeconds);
     }, 20000);
-    return () => clearInterval(timer);
+    return () => clearInterval(pollTimer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [windowSeconds, refreshSignal]);
 
-  const paymentUsers = snapshot.sessions.filter(
-    (s) => !s.isRegistered && s.currentView === 'register' && (s.registrationStep || 0) >= 4
-  );
+  // Smooth local elapsed ticker every 5s (zero network cost)
+  useEffect(() => {
+    const tick = setInterval(() => {
+      setNowMs(Date.now());
+    }, 5000);
+    return () => clearInterval(tick);
+  }, []);
 
-  const renderStatusBadge = (s: ActiveUserSession) => {
+  const enriched = useMemo(() => {
+    return snapshot.sessions.map((s) => {
+      const staff = isStaffSession(s, staffSet);
+      const matchedTeam =
+        (s.teamId ? teamById.get(s.teamId.toUpperCase()) : undefined) ||
+        teamByEmail.get((s.email || '').trim().toLowerCase());
+      const liveSecondsAgo = s.lastSeenAt
+        ? Math.max(0, Math.floor((nowMs - new Date(s.lastSeenAt).getTime()) / 1000))
+        : s.secondsAgo;
+      const inPaymentRisk =
+        !staff &&
+        !s.isRegistered &&
+        s.currentView === 'register' &&
+        (s.registrationStep || 0) >= 4;
+      const inRegEarly =
+        !staff &&
+        !s.isRegistered &&
+        s.currentView === 'register' &&
+        (s.registrationStep || 0) < 4;
+      return {
+        ...s,
+        isStaff: staff,
+        matchedTeam,
+        liveSecondsAgo,
+        inPaymentRisk,
+        inRegEarly,
+      };
+    });
+  }, [snapshot.sessions, staffSet, teamById, teamByEmail, nowMs]);
+
+  const counts = useMemo(() => {
+    const total = enriched.length;
+    const paymentRisk = enriched.filter((x) => x.inPaymentRisk).length;
+    const fillingForm = enriched.filter((x) => x.inRegEarly).length;
+    const unregisteredParticipants = enriched.filter((x) => !x.isStaff && !x.isRegistered).length;
+    const registeredParticipants = enriched.filter((x) => !x.isStaff && x.isRegistered).length;
+    const staffCount = enriched.filter((x) => x.isStaff).length;
+    return {
+      total,
+      paymentRisk,
+      fillingForm,
+      unregisteredParticipants,
+      registeredParticipants,
+      staffCount,
+    };
+  }, [enriched]);
+
+  const filteredRows = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return enriched.filter((s) => {
+      if (filter === 'payment' && !s.inPaymentRisk) return false;
+      if (filter === 'unregistered' && (s.isStaff || s.isRegistered)) return false;
+      if (filter === 'registered' && (s.isStaff || !s.isRegistered)) return false;
+      if (filter === 'staff' && !s.isStaff) return false;
+      if (!q) return true;
+      return (
+        (s.fullName || '').toLowerCase().includes(q) ||
+        (s.email || '').toLowerCase().includes(q) ||
+        (s.teamId || '').toLowerCase().includes(q) ||
+        (s.teamName || s.matchedTeam?.teamName || '').toLowerCase().includes(q) ||
+        (s.matchedTeam?.leaderPhone || '').toLowerCase().includes(q)
+      );
+    });
+  }, [enriched, filter, search]);
+
+  const renderStatusBadge = (s: (typeof enriched)[number]) => {
+    if (s.isStaff) {
+      return (
+        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-cyan-500/15 text-cyan-200 border border-cyan-500/35">
+          <Shield className="w-3 h-3" />
+          Admin / Staff
+        </span>
+      );
+    }
+    if (s.inPaymentRisk) {
+      return (
+        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-500/20 text-rose-200 border border-rose-500/45 animate-pulse">
+          <CreditCard className="w-3 h-3" />
+          In Payment / Submit
+        </span>
+      );
+    }
+    if (s.inRegEarly) {
+      return (
+        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-amber-500/15 text-amber-200 border border-amber-500/35">
+          Filling Registration
+        </span>
+      );
+    }
     if (s.isRegistered) {
       return (
         <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
@@ -102,17 +248,9 @@ export const LivePresencePanel: React.FC<LivePresencePanelProps> = ({
         </span>
       );
     }
-    if (s.currentView === 'register' && (s.registrationStep || 0) >= 4) {
-      return (
-        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-500/20 text-rose-200 border border-rose-500/40 animate-pulse">
-          <CreditCard className="w-3 h-3" />
-          In Payment / Submit
-        </span>
-      );
-    }
     return (
-      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-amber-500/15 text-amber-200 border border-amber-500/30">
-        Not Registered Yet
+      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-slate-800 text-slate-300 border border-slate-700">
+        Browsing (Not Registered)
       </span>
     );
   };
@@ -133,7 +271,12 @@ export const LivePresencePanel: React.FC<LivePresencePanelProps> = ({
               </span>
             </h4>
             <p className="text-xs text-slate-400 mt-0.5">
-              Check who is signed in with Google and which registration step they are on before closing registration (avoids cutting off users mid-payment).
+              See every Google-signed-in user active on the site, separated into participants vs staff, so you never close registration while someone is paying.
+              {lastSyncedAt ? (
+                <span className="text-slate-500 ml-1.5 font-mono">
+                  (Synced {lastSyncedAt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })})
+                </span>
+              ) : null}
             </p>
           </div>
         </div>
@@ -154,7 +297,7 @@ export const LivePresencePanel: React.FC<LivePresencePanelProps> = ({
             type="button"
             disabled={loading}
             onClick={() => void loadSessions(windowSeconds)}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-semibold disabled:opacity-50"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-semibold disabled:opacity-50 cursor-pointer"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
             Refresh
@@ -185,40 +328,90 @@ export const LivePresencePanel: React.FC<LivePresencePanelProps> = ({
         )
       ) : (
         <>
-          {paymentUsers.length > 0 && (
+          {counts.paymentRisk > 0 && (
             <div className="p-3 rounded-lg bg-rose-950/40 border border-rose-500/40 text-xs text-rose-100 flex items-start gap-2">
               <AlertTriangle className="w-4 h-4 shrink-0 text-rose-300 mt-0.5" />
               <span>
-                <strong>Wait before closing!</strong> {paymentUsers.length}{' '}
-                {paymentUsers.length === 1 ? 'user is' : 'users are'} currently on the{' '}
+                <strong>Wait before closing!</strong> {counts.paymentRisk}{' '}
+                {counts.paymentRisk === 1 ? 'participant is' : 'participants are'} currently on the{' '}
                 <strong>Payment / Final Submit</strong> step and haven&apos;t finished registering yet.
               </span>
             </div>
           )}
 
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs">
+          {/* Accurate Summary Cards (Participants separated from Staff) */}
+          <div className="grid grid-cols-2 lg:grid-cols-5 gap-2.5 text-xs">
             <div className="rounded-lg bg-slate-950/70 border border-slate-800 p-3">
               <div className="text-[10px] text-slate-400 uppercase font-semibold">Online Now</div>
-              <div className="text-xl font-bold text-white mt-0.5">{snapshot.summary.totalActive}</div>
+              <div className="text-xl font-bold text-white mt-0.5">{counts.total}</div>
+            </div>
+            <div className="rounded-lg bg-slate-950/70 border border-rose-500/35 p-3">
+              <div className="text-[10px] text-rose-300 uppercase font-semibold">Payment / Submit</div>
+              <div className="text-xl font-bold text-rose-200 mt-0.5">{counts.paymentRisk}</div>
             </div>
             <div className="rounded-lg bg-slate-950/70 border border-amber-500/25 p-3">
-              <div className="text-[10px] text-amber-300 uppercase font-semibold">In Registration</div>
-              <div className="text-xl font-bold text-amber-200 mt-0.5">{snapshot.summary.inRegistration}</div>
-            </div>
-            <div className="rounded-lg bg-slate-950/70 border border-rose-500/30 p-3">
-              <div className="text-[10px] text-rose-300 uppercase font-semibold">On Payment / Submit</div>
-              <div className="text-xl font-bold text-rose-200 mt-0.5">{snapshot.summary.onPaymentStep}</div>
+              <div className="text-[10px] text-amber-300 uppercase font-semibold">Filling Form (1–3)</div>
+              <div className="text-xl font-bold text-amber-200 mt-0.5">{counts.fillingForm}</div>
             </div>
             <div className="rounded-lg bg-slate-950/70 border border-emerald-500/25 p-3">
-              <div className="text-[10px] text-emerald-300 uppercase font-semibold">Already Registered</div>
-              <div className="text-xl font-bold text-emerald-200 mt-0.5">{snapshot.summary.alreadyRegistered}</div>
+              <div className="text-[10px] text-emerald-300 uppercase font-semibold">Registered Online</div>
+              <div className="text-xl font-bold text-emerald-200 mt-0.5">{counts.registeredParticipants}</div>
+            </div>
+            <div className="rounded-lg bg-slate-950/70 border border-cyan-500/25 p-3">
+              <div className="text-[10px] text-cyan-300 uppercase font-semibold">Admin / Staff</div>
+              <div className="text-xl font-bold text-cyan-200 mt-0.5">{counts.staffCount}</div>
             </div>
           </div>
 
-          {snapshot.sessions.length === 0 ? (
+          {/* Filter Chips & Search */}
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+            <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+              {(
+                [
+                  { id: 'all', label: `All (${counts.total})` },
+                  { id: 'payment', label: `Payment Risk (${counts.paymentRisk})` },
+                  { id: 'unregistered', label: `Unregistered (${counts.unregisteredParticipants})` },
+                  { id: 'registered', label: `Registered (${counts.registeredParticipants})` },
+                  { id: 'staff', label: `Staff (${counts.staffCount})` },
+                ] as Array<{ id: PresenceFilter; label: string }>
+              ).map((chip) => (
+                <button
+                  key={chip.id}
+                  type="button"
+                  onClick={() => setFilter(chip.id)}
+                  className={`px-2.5 py-1 rounded-full font-semibold border transition cursor-pointer ${
+                    filter === chip.id
+                      ? chip.id === 'payment'
+                        ? 'bg-rose-500/25 text-rose-200 border-rose-400/50'
+                        : 'bg-emerald-500/20 text-emerald-200 border-emerald-400/50'
+                      : 'bg-slate-950/60 text-slate-400 border-slate-800 hover:text-white'
+                  }`}
+                >
+                  {chip.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="relative w-full sm:w-56">
+              <Search className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Search name, email, team..."
+                className="w-full pl-8 pr-3 py-1.5 rounded-lg bg-slate-950 border border-slate-800 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-emerald-400"
+              />
+            </div>
+          </div>
+
+          {filteredRows.length === 0 ? (
             <div className="rounded-lg bg-slate-950/50 border border-slate-800 p-5 text-center text-xs text-slate-400 flex flex-col items-center gap-1.5">
               <Users className="w-5 h-5 text-slate-500" />
-              <span>No signed-in Google users active in the selected time window.</span>
+              <span>
+                {enriched.length === 0
+                  ? 'No signed-in Google users active in the selected time window.'
+                  : 'No active users match this filter.'}
+              </span>
             </div>
           ) : (
             <div className="overflow-x-auto rounded-lg border border-slate-800 bg-slate-950/50">
@@ -227,64 +420,92 @@ export const LivePresencePanel: React.FC<LivePresencePanelProps> = ({
                   <tr>
                     <th className="py-2 px-3">User / Google Email</th>
                     <th className="py-2 px-3">Current Screen</th>
-                    <th className="py-2 px-3">Status</th>
+                    <th className="py-2 px-3">Status &amp; Details</th>
                     <th className="py-2 px-3 text-right">Last Active</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-800/80">
-                  {snapshot.sessions.map((s) => (
-                    <tr
-                      key={s.userId}
-                      className={
-                        !s.isRegistered && s.currentView === 'register' && (s.registrationStep || 0) >= 4
-                          ? 'bg-rose-950/20'
-                          : ''
-                      }
-                    >
-                      <td className="py-2.5 px-3">
-                        <div className="font-semibold text-white">{s.fullName || 'Google User'}</div>
-                        <div className="text-[11px] font-mono text-slate-400">{s.email}</div>
-                      </td>
-                      <td className="py-2.5 px-3">
-                        <div className="text-slate-200 font-medium">
-                          {VIEW_LABELS[s.currentView] || s.currentView}
-                        </div>
-                        {s.currentView === 'register' && s.registrationStep ? (
-                          <div
-                            className={`text-[11px] mt-0.5 ${
-                              !s.isRegistered && s.registrationStep >= 4
-                                ? 'text-rose-300 font-semibold'
-                                : 'text-cyan-300'
-                            }`}
-                          >
-                            {formatRegistrationStepLabel(s.registrationStep)}
+                  {filteredRows.map((s) => {
+                    const teamName = s.teamName || s.matchedTeam?.teamName;
+                    const collegeType = s.collegeType || s.matchedTeam?.collegeType;
+                    const fee = s.totalFee ?? s.matchedTeam?.totalFee;
+                    const phone = s.matchedTeam?.leaderPhone;
+                    const txn = s.txnId || s.matchedTeam?.txnId;
+                    const checkedIn = s.matchedTeam?.checkedIn;
+
+                    return (
+                      <tr
+                        key={s.userId}
+                        className={s.inPaymentRisk ? 'bg-rose-950/25' : s.isStaff ? 'bg-cyan-950/10' : ''}
+                      >
+                        <td className="py-2.5 px-3">
+                          <div className="font-semibold text-white">{s.fullName || 'Google User'}</div>
+                          <div className="text-[11px] font-mono text-slate-400">{s.email}</div>
+                          {!s.isStaff && phone ? (
+                            <div className="inline-flex items-center gap-1 text-[10px] font-mono text-slate-300 mt-0.5">
+                              <Phone className="w-2.5 h-2.5 text-emerald-400" />
+                              {phone}
+                            </div>
+                          ) : null}
+                        </td>
+                        <td className="py-2.5 px-3">
+                          <div className="text-slate-200 font-medium">
+                            {!s.isStaff && s.isRegistered && s.currentView === 'home'
+                              ? 'Site / Viewing Team'
+                              : VIEW_LABELS[s.currentView] || s.currentView}
                           </div>
-                        ) : null}
-                      </td>
-                      <td className="py-2.5 px-3">
-                        <div>{renderStatusBadge(s)}</div>
-                        {s.isRegistered && (s.teamName || s.collegeType || s.totalFee != null) && (
-                          <div className="text-[11px] text-slate-400 mt-0.5">
-                            {s.teamName ? <span className="text-slate-300">{s.teamName}</span> : null}
-                            {s.collegeType ? ` · ${s.collegeType === 'internal' ? 'SIMATS' : 'External'}` : ''}
-                            {s.totalFee != null ? ` · ₹${s.totalFee}` : ''}
+                          {s.currentView === 'register' && s.registrationStep ? (
+                            <div
+                              className={`text-[11px] mt-0.5 ${
+                                s.inPaymentRisk ? 'text-rose-300 font-semibold' : 'text-cyan-300'
+                              }`}
+                            >
+                              {formatRegistrationStepLabel(s.registrationStep)}
+                            </div>
+                          ) : null}
+                        </td>
+                        <td className="py-2.5 px-3">
+                          <div>{renderStatusBadge(s)}</div>
+                          {!s.isStaff && s.isRegistered && (teamName || collegeType || fee != null) && (
+                            <div className="text-[11px] text-slate-400 mt-1 space-y-0.5">
+                              <div>
+                                {teamName ? <span className="text-slate-200 font-medium">{teamName}</span> : null}
+                                {collegeType ? ` · ${collegeType === 'internal' ? 'SIMATS' : 'External'}` : ''}
+                                {fee != null ? ` · ₹${fee}` : ''}
+                                {checkedIn !== undefined
+                                  ? checkedIn
+                                    ? ' · Checked In ✓'
+                                    : ' · Pending Check-In'
+                                  : ''}
+                              </div>
+                              {txn ? (
+                                <div className="font-mono text-[10px] text-slate-500">
+                                  Txn: {txn}
+                                </div>
+                              ) : null}
+                            </div>
+                          )}
+                          {s.inPaymentRisk && (
+                            <div className="text-[10px] text-rose-300 mt-0.5">
+                              May be transferring UPI fee right now — wait before closing.
+                            </div>
+                          )}
+                        </td>
+                        <td className="py-2.5 px-3 text-right font-mono text-[11px] text-slate-400 whitespace-nowrap">
+                          <div className="text-slate-200">{formatSecondsAgo(s.liveSecondsAgo)}</div>
+                          <div className="text-[10px] text-slate-500">
+                            {s.lastSeenAt
+                              ? new Date(s.lastSeenAt).toLocaleTimeString([], {
+                                  hour: '2-digit',
+                                  minute: '2-digit',
+                                  second: '2-digit',
+                                })
+                              : ''}
                           </div>
-                        )}
-                      </td>
-                      <td className="py-2.5 px-3 text-right font-mono text-[11px] text-slate-400 whitespace-nowrap">
-                        <div className="text-slate-200">{formatSecondsAgo(s.secondsAgo)}</div>
-                        <div className="text-[10px] text-slate-500">
-                          {s.lastSeenAt
-                            ? new Date(s.lastSeenAt).toLocaleTimeString([], {
-                                hour: '2-digit',
-                                minute: '2-digit',
-                                second: '2-digit',
-                              })
-                            : ''}
-                        </div>
-                      </td>
-                    </tr>
-                  ))}
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
