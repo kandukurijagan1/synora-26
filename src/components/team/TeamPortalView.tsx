@@ -15,6 +15,7 @@ import {
   RefreshCw,
 } from 'lucide-react';
 import { ProblemStatementItem, TeamTicket } from '../../types';
+import { emitLiveStage } from '../../utils/liveStage';
 import {
   fetchMyLeaderTeamFromSupabase,
   fetchMyLeaderTeamStatusFromSupabase,
@@ -152,6 +153,18 @@ export const TeamPortalView: React.FC<TeamPortalViewProps> = ({ onBackHome }) =>
       authSub?.unsubscribe();
     };
   }, []);
+
+  useEffect(() => {
+    if (!ticket) {
+      emitLiveStage('team-login');
+    } else if (!ticket.problemStatementLocked) {
+      emitLiveStage('team-ps');
+    } else if (projectSubmissionEnabled && !ticket.submittedAt) {
+      emitLiveStage('team-submit');
+    } else {
+      emitLiveStage('team-cert');
+    }
+  }, [ticket, projectSubmissionEnabled]);
 
   const hydrateTeamFields = (t: TeamTicket) => {
     setSelectedPS(t.problemStatement || '');

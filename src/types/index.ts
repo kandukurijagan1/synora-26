@@ -202,12 +202,33 @@ export interface EmailConfig {
   remainingDailyQuota: number | string;
 }
 
+export interface LiveStageMeta {
+  collegeType?: 'internal' | 'external';
+  category?: 'student' | 'faculty';
+  memberCount?: number;
+  hasTeamName?: boolean;
+  hasCollege?: boolean;
+  hasLeaderPhone?: boolean;
+  hasMember1?: boolean;
+  hasIdCard?: boolean;
+  hasTxnId?: boolean;
+  hasScreenshot?: boolean;
+  utrDuplicate?: boolean;
+  termsAccepted?: boolean;
+  lastError?: string;
+  device?: 'Mobile' | 'Desktop';
+}
+
 export interface ActiveUserSession {
   userId: string;
   email: string;
   fullName?: string;
   currentView: 'home' | 'register' | 'team' | 'pass' | 'organizer' | 'stage' | string;
   registrationStep?: number | null;
+  activeSection?: string | null;
+  stageMeta?: LiveStageMeta | null;
+  stageEnteredAt?: string | null;
+  stageSeconds?: number | null;
   lastSeenAt: string;
   secondsAgo: number;
   isRegistered: boolean;

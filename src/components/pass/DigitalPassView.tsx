@@ -29,6 +29,7 @@ import { Html5QrcodeScanner } from 'html5-qrcode';
 import { SynoraApi, maskEmail, maskPhone, generateSelfContainedQrPayload, reconstructTicketFromQr, extractTeamIdFromQr } from '../../services/api';
 import { TeamTicket } from '../../types';
 import { soundFX } from '../../utils/audio';
+import { emitLiveStage } from '../../utils/liveStage';
 import { getGoogleCalendarUrl, downloadIcsWithReminders } from '../../utils/calendarHelper';
 
 interface DigitalPassViewProps {
@@ -80,6 +81,16 @@ export const DigitalPassView: React.FC<DigitalPassViewProps> = ({
       return () => clearInterval(interval);
     }
   }, [lockoutTimer]);
+
+  useEffect(() => {
+    if (!ticket) {
+      emitLiveStage('pass-search');
+    } else if (ticket.collegeType !== 'internal' && ticket.paymentStatus === 'rejected') {
+      emitLiveStage('pass-hold', { collegeType: ticket.collegeType });
+    } else {
+      emitLiveStage(isFlipped ? 'pass-back' : 'pass-view', { collegeType: ticket.collegeType });
+    }
+  }, [ticket, isFlipped]);
 
   useEffect(() => {
     if (ticket) {

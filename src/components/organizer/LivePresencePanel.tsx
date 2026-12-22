@@ -6,12 +6,14 @@ import {
   BellRing,
   CheckCircle2,
   CreditCard,
+  Eye,
   Phone,
   RefreshCw,
   Search,
   Send,
   Shield,
   ShieldCheck,
+  Smartphone,
   Users,
   X,
 } from 'lucide-react';
@@ -22,6 +24,8 @@ import {
   signInWithSupabaseGoogleOAuth,
 } from '../../services/platformService';
 import { isPrimaryAdmin } from '../../services/supabaseApi';
+import { formatDwellTime, formatStageLabel } from '../../utils/liveStage';
+import { LiveStageInspectorModal } from './LiveStageInspectorModal';
 
 interface LivePresencePanelProps {
   teams?: TeamTicket[];
@@ -31,15 +35,6 @@ interface LivePresencePanelProps {
 }
 
 type PresenceFilter = 'all' | 'payment' | 'unregistered' | 'registered' | 'staff';
-
-const VIEW_LABELS: Record<string, string> = {
-  home: 'Home Page',
-  register: 'Registration Form',
-  team: 'Team Portal',
-  pass: 'Digital Pass',
-  organizer: 'Organizer Desk',
-  stage: 'Stage Board',
-};
 
 export function formatRegistrationStepLabel(step?: number | null): string {
   switch (step) {
@@ -105,6 +100,7 @@ export const LivePresencePanel: React.FC<LivePresencePanelProps> = ({
   const [pingTtl, setPingTtl] = useState(15);
   const [pingSending, setPingSending] = useState(false);
   const [pingFeedback, setPingFeedback] = useState<string | null>(null);
+  const [inspectedUserId, setInspectedUserId] = useState<string | null>(null);
   const [snapshot, setSnapshot] = useState<ActiveSessionsSnapshot>({
     ok: true,
     windowSeconds: 300,
@@ -563,20 +559,37 @@ export const LivePresencePanel: React.FC<LivePresencePanelProps> = ({
                           ) : null}
                         </td>
                         <td className="py-2.5 px-3">
-                          <div className="text-slate-200 font-medium">
-                            {!s.isStaff && s.isRegistered && s.currentView === 'home'
-                              ? 'Site / Viewing Team'
-                              : VIEW_LABELS[s.currentView] || s.currentView}
+                          <div className="text-slate-200 font-medium flex flex-wrap items-center gap-1.5">
+                            <span>
+                              {!s.isStaff && s.isRegistered && s.currentView === 'home' && !s.activeSection
+                                ? 'Site / Viewing Team'
+                                : formatStageLabel(s)}
+                            </span>
+                            {s.stageMeta?.device === 'Mobile' && (
+                              <Smartphone className="w-3 h-3 text-amber-300 shrink-0" aria-label="Mobile device" />
+                            )}
                           </div>
-                          {s.currentView === 'register' && s.registrationStep ? (
+                          {!s.isStaff && (s.stageEnteredAt || s.stageSeconds != null) && (
                             <div
-                              className={`text-[11px] mt-0.5 ${
-                                s.inPaymentRisk ? 'text-rose-300 font-semibold' : 'text-cyan-300'
+                              className={`text-[10px] mt-0.5 font-mono ${
+                                s.inPaymentRisk && (s.stageSeconds || 0) >= 120
+                                  ? 'text-rose-300 font-semibold'
+                                  : 'text-slate-400'
                               }`}
                             >
-                              {formatRegistrationStepLabel(s.registrationStep)}
+                              On stage:{' '}
+                              {formatDwellTime(
+                                s.stageEnteredAt
+                                  ? Math.max(0, Math.floor((nowMs - new Date(s.stageEnteredAt).getTime()) / 1000))
+                                  : s.stageSeconds
+                              )}
                             </div>
-                          ) : null}
+                          )}
+                          {s.stageMeta?.utrDuplicate && (
+                            <div className="text-[10px] mt-0.5 text-rose-300 font-semibold">
+                              ⚠ Duplicate UTR blocked
+                            </div>
+                          )}
                         </td>
                         <td className="py-2.5 px-3">
                           <div>{renderStatusBadge(s)}</div>
@@ -608,22 +621,33 @@ export const LivePresencePanel: React.FC<LivePresencePanelProps> = ({
                         <td className="py-2.5 px-3 text-right font-mono text-[11px] text-slate-400 whitespace-nowrap">
                           <div className="flex items-center justify-end gap-2">
                             {!s.isStaff && (
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  openPingModal({
-                                    email: s.email,
-                                    audience: 'email',
-                                    label: s.fullName || s.email,
-                                    isPayment: s.inPaymentRisk,
-                                  })
-                                }
-                                className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-amber-500/15 hover:bg-amber-500/25 text-amber-200 border border-amber-500/35 text-[10px] font-sans font-semibold cursor-pointer"
-                                title="Send private popup message to this user"
-                              >
-                                <Send className="w-2.5 h-2.5" />
-                                Message
-                              </button>
+                              <div className="flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => setInspectedUserId(s.userId)}
+                                  className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-200 border border-cyan-500/35 text-[10px] font-sans font-semibold cursor-pointer"
+                                  title="Inspect exact page, step, checklist & guidance"
+                                >
+                                  <Eye className="w-2.5 h-2.5" />
+                                  Stage
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    openPingModal({
+                                      email: s.email,
+                                      audience: 'email',
+                                      label: s.fullName || s.email,
+                                      isPayment: s.inPaymentRisk,
+                                    })
+                                  }
+                                  className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-amber-500/15 hover:bg-amber-500/25 text-amber-200 border border-amber-500/35 text-[10px] font-sans font-semibold cursor-pointer"
+                                  title="Send private popup message to this user"
+                                >
+                                  <Send className="w-2.5 h-2.5" />
+                                  Message
+                                </button>
+                              </div>
                             )}
                             <div>
                               <div className="text-slate-200">{formatSecondsAgo(s.liveSecondsAgo)}</div>
@@ -921,6 +945,28 @@ export const LivePresencePanel: React.FC<LivePresencePanelProps> = ({
           </div>,
           document.body
         )}
+
+      {/* Live Stage & Page Inspector Modal */}
+      {inspectedUserId && (() => {
+        const target = enriched.find((x) => x.userId === inspectedUserId);
+        if (!target) return null;
+        return (
+          <LiveStageInspectorModal
+            session={target}
+            matchedTeam={target.matchedTeam}
+            nowMs={nowMs}
+            onClose={() => setInspectedUserId(null)}
+            onSendGuidance={(email, label, title, message, level) => {
+              setPingTarget({ email, audience: 'email', label, isPayment: target.inPaymentRisk });
+              setPingTitle(title);
+              setPingMsg(message);
+              setPingLevel(level);
+              setPingTtl(15);
+              setPingFeedback(null);
+            }}
+          />
+        );
+      })()}
     </div>
   );
 };

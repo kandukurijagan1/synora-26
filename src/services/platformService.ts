@@ -4,6 +4,7 @@ import {
   ActiveSessionsSnapshot,
   EventConfig,
   JudgingRubricItem,
+  LiveStageMeta,
   ProblemStatementItem,
   UserPing,
 } from '../types';
@@ -1011,7 +1012,9 @@ export async function signOutSupabaseAuth(): Promise<void> {
 // ============================================================================
 export async function heartbeatActiveSession(
   currentView: string,
-  registrationStep?: number | null
+  registrationStep?: number | null,
+  activeSection?: string | null,
+  stageMeta?: LiveStageMeta | null
 ): Promise<UserPing[]> {
   if (!isSupabaseConfigured || !supabase) return [];
   try {
@@ -1023,6 +1026,8 @@ export async function heartbeatActiveSession(
         typeof registrationStep === 'number' && registrationStep >= 1 && registrationStep <= 5
           ? registrationStep
           : null,
+      p_active_section: activeSection || null,
+      p_stage_meta: stageMeta && typeof stageMeta === 'object' ? stageMeta : null,
     });
     if (error || !data || typeof data !== 'object') return [];
     const pings = (data as any).pings;

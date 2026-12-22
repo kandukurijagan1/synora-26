@@ -451,3 +451,12 @@ test('Migration 014 enforces audience-targeted messaging for individual and unre
   assert.match(sql, /'email'/);
   assert.match(sql, /not v_is_registered and not v_is_staff/);
 });
+
+test('Migration 015 implements privacy-safe live stage inspector with dwell tracking and size cap', () => {
+  const sql = readText('supabase/migrations/015_live_stage_inspector.sql');
+  assert.match(sql, /active_section/);
+  assert.match(sql, /stage_meta/);
+  assert.match(sql, /stage_entered_at/);
+  assert.match(sql, /octet_length\(p_stage_meta::text\) <= 1024/);
+  assert.match(sql, /latest_teams/);
+});

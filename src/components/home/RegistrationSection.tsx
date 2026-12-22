@@ -49,6 +49,7 @@ import {
 import { TeamTicket, TeamTicketMember } from '../../types';
 import { supabase, isSupabaseConfigured } from '../../services/supabaseClient';
 import { soundFX } from '../../utils/audio';
+import { emitLiveStage } from '../../utils/liveStage';
 
 interface RegistrationSectionProps {
   onPassGenerated: (teamId: string, leaderEmail?: string) => void;
@@ -1054,24 +1055,81 @@ export const RegistrationSection: React.FC<RegistrationSectionProps> = ({
 
   const upiPayUrl = `upi://pay?pa=9014978716@indus&pn=CRISPR%20Workshop%20SIMATS&am=${totalFee}&cu=INR&tn=CRISPR26%20Registration`;
 
-  // Report current registration step to centralized presence heartbeat in App.tsx
+  // Report current registration step + privacy-safe stage checklist to App.tsx heartbeat
   useEffect(() => {
-    if (!onRegistrationStepChange) return;
     const activeInForm =
       Boolean(verifiedGoogleEmail) &&
       registrationOpen &&
       !submittedTeamId &&
       !existingTeam &&
       !teammateNotice;
-    onRegistrationStepChange(activeInForm ? currentStep : null);
+    onRegistrationStepChange?.(activeInForm ? currentStep : null);
+
+    const memberCount = 1 + (hasMember1 ? 1 : 0) + (hasMember2 ? 1 : 0) + (hasMember3 ? 1 : 0);
+    let section = 'register-auth';
+    if (submittedTeamId) section = 'register-success';
+    else if (existingTeam) section = 'register-locked';
+    else if (teammateNotice) section = 'register-teammate';
+    else if (registrationStatusLoaded && !registrationOpen) section = 'register-closed';
+    else if (activeInForm) {
+      section =
+        currentStep === 4
+          ? collegeType === 'internal'
+            ? 'reg-step-4-internal'
+            : 'reg-step-4-external'
+          : `reg-step-${currentStep}`;
+    }
+
+    emitLiveStage(section, {
+      collegeType,
+      category: participantCategory,
+      memberCount,
+      hasTeamName: Boolean(teamName.trim()),
+      hasCollege: Boolean(collegeName.trim()),
+      hasLeaderPhone: leaderPhone.replace(/\D/g, '').length >= 10,
+      hasMember1: Boolean(member1Name.trim()),
+      hasIdCard: Boolean(collegeIdCardBase64),
+      hasTxnId: Boolean(txnId.trim()),
+      hasScreenshot: Boolean(paymentScreenshotBase64),
+      utrDuplicate: utrCheck.status === 'duplicate',
+      termsAccepted,
+      lastError:
+        utrCheck.status === 'duplicate'
+          ? 'DUPLICATE_UTR'
+          : submitError
+            ? 'SUBMIT_ERROR'
+            : stepError
+              ? 'STEP_ERROR'
+              : authError
+                ? 'AUTH_ERROR'
+                : undefined,
+    });
   }, [
     onRegistrationStepChange,
     verifiedGoogleEmail,
     registrationOpen,
+    registrationStatusLoaded,
     submittedTeamId,
     existingTeam,
     teammateNotice,
     currentStep,
+    collegeType,
+    participantCategory,
+    hasMember1,
+    hasMember2,
+    hasMember3,
+    teamName,
+    collegeName,
+    leaderPhone,
+    member1Name,
+    collegeIdCardBase64,
+    txnId,
+    paymentScreenshotBase64,
+    utrCheck.status,
+    termsAccepted,
+    submitError,
+    stepError,
+    authError,
   ]);
 
   useEffect(() => {

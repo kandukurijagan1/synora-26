@@ -20,7 +20,8 @@ import { ErrorBoundary } from './components/common/ErrorBoundary';
 import { Ticket, Loader2 } from 'lucide-react';
 import { soundFX } from './utils/audio';
 import { fetchEventConfig, heartbeatActiveSession } from './services/platformService';
-import { UserPing } from './types';
+import { LiveStageMeta, UserPing } from './types';
+import { LIVE_STAGE_EVENT, LiveStageUpdate, detectDeviceType } from './utils/liveStage';
 
 // Route-level code splitting keeps the landing page fast for 500+ concurrent visitors
 const DigitalPassView = lazy(() =>
@@ -57,8 +58,11 @@ export const App: React.FC = () => {
   const [teamPortalEnabled, setTeamPortalEnabled] = useState<boolean>(false);
   const [registrationStep, setRegistrationStep] = useState<number | null>(null);
   const [activePings, setActivePings] = useState<UserPing[]>([]);
+  const stageSectionRef = React.useRef<string | null>(null);
+  const stageMetaRef = React.useRef<LiveStageMeta>({ device: detectDeviceType() });
+  const stageBeatTimerRef = React.useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
-  // Zero-WebSocket presence heartbeat + piggybacked live pings (55-65s jittered; safe for 500+ users)
+  // Zero-WebSocket presence heartbeat + live stage telemetry + piggybacked pings (55-65s jittered)
   useEffect(() => {
     const viewForPresence = registrationStep !== null && activeView === 'home' ? 'register' : activeView;
     const stepForPresence = viewForPresence === 'register' ? registrationStep : null;
@@ -68,10 +72,60 @@ export const App: React.FC = () => {
 
     const sendBeat = () => {
       if (document.hidden) return;
-      void heartbeatActiveSession(viewForPresence, stepForPresence).then((pings) => {
+      void heartbeatActiveSession(
+        viewForPresence,
+        stepForPresence,
+        stageSectionRef.current,
+        stageMetaRef.current
+      ).then((pings) => {
         if (active) setActivePings(pings);
       });
     };
+
+    const onStageUpdate = (e: Event) => {
+      const detail = (e as CustomEvent<LiveStageUpdate>).detail;
+      if (!detail) return;
+      const nextSection = detail.section !== undefined ? detail.section : stageSectionRef.current;
+      const nextMeta = detail.meta ? { ...stageMetaRef.current, ...detail.meta } : stageMetaRef.current;
+      const changedSection = nextSection !== stageSectionRef.current;
+      const changedMeta = JSON.stringify(nextMeta) !== JSON.stringify(stageMetaRef.current);
+      stageSectionRef.current = nextSection ?? null;
+      stageMetaRef.current = nextMeta;
+      if (changedSection || changedMeta) {
+        if (stageBeatTimerRef.current) clearTimeout(stageBeatTimerRef.current);
+        stageBeatTimerRef.current = setTimeout(sendBeat, 1400);
+      }
+    };
+
+    window.addEventListener(LIVE_STAGE_EVENT, onStageUpdate);
+
+    // Lightweight scroll-section observer on Home page (only reports non-registration sections if user isn't inside the form)
+    let observer: IntersectionObserver | undefined;
+    if (activeView === 'home' && typeof IntersectionObserver !== 'undefined') {
+      const sectionIds = ['about', 'timeline', 'prizes', 'faq', 'coordinators', 'contact'];
+      observer = new IntersectionObserver(
+        (entries) => {
+          if (registrationStep !== null) return;
+          const visible = entries
+            .filter((en) => en.isIntersecting)
+            .sort((a, b) => b.intersectionRatio - a.intersectionRatio)[0];
+          if (visible?.target?.id && visible.target.id !== stageSectionRef.current) {
+            stageSectionRef.current = visible.target.id;
+            if (stageBeatTimerRef.current) clearTimeout(stageBeatTimerRef.current);
+            stageBeatTimerRef.current = setTimeout(sendBeat, 2000);
+          }
+        },
+        { threshold: [0.35, 0.6] }
+      );
+      sectionIds.forEach((id) => {
+        const el = document.getElementById(id);
+        if (el) observer?.observe(el);
+      });
+    } else if (activeView === 'stage') {
+      stageSectionRef.current = 'stage-leaderboard';
+    } else if (activeView === 'organizer') {
+      stageSectionRef.current = null;
+    }
 
     timer = setTimeout(sendBeat, 800);
     const jitterMs = 55000 + Math.floor(Math.random() * 10000);
@@ -85,7 +139,10 @@ export const App: React.FC = () => {
     return () => {
       active = false;
       if (timer) clearTimeout(timer);
+      if (stageBeatTimerRef.current) clearTimeout(stageBeatTimerRef.current);
       if (interval) clearInterval(interval);
+      observer?.disconnect();
+      window.removeEventListener(LIVE_STAGE_EVENT, onStageUpdate);
       document.removeEventListener('visibilitychange', onVis);
     };
   }, [activeView, registrationStep]);
