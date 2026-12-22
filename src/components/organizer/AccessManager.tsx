@@ -43,7 +43,7 @@ export const AccessManager: React.FC<AccessManagerProps> = ({
     ]);
     setEntries(list);
     setSbTeams(liveTeams);
-    await syncAccessListToLocalSecurity();
+    await syncAccessListToLocalSecurity(list);
   };
 
   useEffect(() => {

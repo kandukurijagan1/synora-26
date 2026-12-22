@@ -224,7 +224,9 @@ export async function fetchEventConfig(forceRefresh = false): Promise<EventConfi
       try {
         const { data, error } = await supabase
           .from('event_config')
-          .select('*')
+          .select(
+            'id, event_name, event_title, event_subtitle, institution, department, sponsor_full, venue, event_date, date_formatted, student_fee, faculty_fee, registration_open, leaderboard_frozen, certificate_template_url, whatsapp_group_url, active_round, submission_deadline, project_submission_enabled, team_portal_enabled, updated_at'
+          )
           .eq('id', 'default')
           .maybeSingle();
         if (!error && data) {

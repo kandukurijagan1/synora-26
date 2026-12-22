@@ -264,6 +264,8 @@ export async function registerTeamInSupabase(
     }
   }
 
+  invalidateTeamsCache();
+  invalidateMyRegisteredTeamCache();
   return { success: true, teamId, teamPassword: generatedPwd, message: 'Registered in Supabase.' };
 }
 
@@ -625,7 +627,6 @@ const TEAM_LIST_COLUMNS_WITH_PWD = [
   'certificate_status',
   'problem_statement',
   'problem_statement_locked',
-  'team_password',
 ].join(',');
 
 const TEAM_LIST_COLUMNS_FULL = [
@@ -652,7 +653,6 @@ const TEAM_LIST_COLUMNS_FULL = [
   'problem_statement',
   'problem_statement_code',
   'problem_statement_locked',
-  'team_password',
   'payment_screenshot_url',
   'college_id_card_url',
   'submission_repo_url',
@@ -901,26 +901,54 @@ export function isPrimaryAdmin(email?: string | null): boolean {
   return (email || '').trim().toLowerCase() === PRIMARY_ADMIN_EMAIL;
 }
 
-export async function fetchAccessList(): Promise<AccessEntry[]> {
-  if (!isSupabaseConfigured || !supabase) return [];
-  const { data, error } = await supabase
-    .from('organizer_access')
-    .select('*')
-    .order('created_at', { ascending: true });
+let accessListCacheData: AccessEntry[] | null = null;
+let accessListCacheTs = 0;
+let accessListInFlight: Promise<AccessEntry[]> | null = null;
+const ACCESS_LIST_CACHE_TTL_MS = 15_000;
 
-  if (error || !data) return [];
-  return data.map((row: any) => {
-    const grantedRaw = String(row.granted_by || PRIMARY_ADMIN_EMAIL);
-    const parts = grantedRaw.split(':');
-    const explicitSubRole = parts[1] as AccessRole | undefined;
-    const resolvedRole = explicitSubRole || (row.role as AccessRole);
-    return {
-      email: row.email,
-      role: resolvedRole,
-      grantedBy: parts[0] || PRIMARY_ADMIN_EMAIL,
-      createdAt: row.created_at,
-    };
+export function invalidateAccessListCache(): void {
+  accessListCacheData = null;
+  accessListCacheTs = 0;
+}
+
+export async function fetchAccessList(forceRefresh = false): Promise<AccessEntry[]> {
+  if (!isSupabaseConfigured || !supabase) return [];
+  const now = Date.now();
+  if (!forceRefresh && accessListCacheData && now - accessListCacheTs < ACCESS_LIST_CACHE_TTL_MS) {
+    return accessListCacheData;
+  }
+  if (!forceRefresh && accessListInFlight) {
+    return accessListInFlight;
+  }
+
+  const run = async (): Promise<AccessEntry[]> => {
+    const { data, error } = await supabase!
+      .from('organizer_access')
+      .select('email, role, granted_by, created_at')
+      .order('created_at', { ascending: true });
+
+    if (error || !data) return [];
+    const mapped = data.map((row: any) => {
+      const grantedRaw = String(row.granted_by || PRIMARY_ADMIN_EMAIL);
+      const parts = grantedRaw.split(':');
+      const explicitSubRole = parts[1] as AccessRole | undefined;
+      const resolvedRole = explicitSubRole || (row.role as AccessRole);
+      return {
+        email: row.email,
+        role: resolvedRole,
+        grantedBy: parts[0] || PRIMARY_ADMIN_EMAIL,
+        createdAt: row.created_at,
+      };
+    });
+    accessListCacheData = mapped;
+    accessListCacheTs = Date.now();
+    return mapped;
+  };
+
+  accessListInFlight = run().finally(() => {
+    accessListInFlight = null;
   });
+  return accessListInFlight;
 }
 
 export async function grantAccess(
@@ -959,6 +987,7 @@ export async function grantAccess(
       return { ok: false, message: retryError.message };
     }
   }
+  invalidateAccessListCache();
   return { ok: true, message: `Granted ${role} access to ${cleanTarget} in Supabase!` };
 }
 
@@ -983,6 +1012,7 @@ export async function revokeAccess(
     .eq('email', cleanTarget);
 
   if (error) return { ok: false, message: error.message };
+  invalidateAccessListCache();
   return { ok: true, message: `Revoked access for ${cleanTarget}.` };
 }
 
@@ -1381,7 +1411,7 @@ export async function fetchMyLeaderTeamFromSupabase(): Promise<{
   };
 }
 
-export async function fetchMyRegisteredTeamFromSupabase(): Promise<{
+type MyRegisteredTeamResult = {
   ok: boolean;
   code?: string;
   ticket?: TeamTicket;
@@ -1389,25 +1419,57 @@ export async function fetchMyRegisteredTeamFromSupabase(): Promise<{
   teamName?: string;
   maskedLeaderEmail?: string;
   message?: string;
-}> {
+};
+
+let myRegisteredTeamCache: MyRegisteredTeamResult | null = null;
+let myRegisteredTeamCacheTs = 0;
+let myRegisteredTeamInFlight: Promise<MyRegisteredTeamResult> | null = null;
+const MY_REGISTERED_TEAM_TTL_MS = 4_000;
+
+export function invalidateMyRegisteredTeamCache(): void {
+  myRegisteredTeamCache = null;
+  myRegisteredTeamCacheTs = 0;
+}
+
+export async function fetchMyRegisteredTeamFromSupabase(
+  forceRefresh = false
+): Promise<MyRegisteredTeamResult> {
   if (!isSupabaseConfigured || !supabase) {
     return { ok: false, message: 'Supabase is not configured.' };
   }
-  const { data, error } = await supabase.rpc('get_my_registered_team');
-  if (error) {
-    return { ok: false, message: error.message };
+  const now = Date.now();
+  if (!forceRefresh && myRegisteredTeamCache && now - myRegisteredTeamCacheTs < MY_REGISTERED_TEAM_TTL_MS) {
+    return myRegisteredTeamCache;
   }
-  if (!data?.ok || !data?.team) {
-    return {
-      ok: false,
-      code: data?.code,
-      teamId: data?.teamId,
-      teamName: data?.teamName,
-      maskedLeaderEmail: data?.maskedLeaderEmail,
-      message: data?.message,
-    };
+  if (!forceRefresh && myRegisteredTeamInFlight) {
+    return myRegisteredTeamInFlight;
   }
-  return { ok: true, ticket: mapRowToTeamTicket(data.team) };
+
+  const run = async (): Promise<MyRegisteredTeamResult> => {
+    const { data, error } = await supabase!.rpc('get_my_registered_team');
+    if (error) {
+      return { ok: false, message: error.message };
+    }
+    const result: MyRegisteredTeamResult =
+      !data?.ok || !data?.team
+        ? {
+            ok: false,
+            code: data?.code,
+            teamId: data?.teamId,
+            teamName: data?.teamName,
+            maskedLeaderEmail: data?.maskedLeaderEmail,
+            message: data?.message,
+          }
+        : { ok: true, ticket: mapRowToTeamTicket(data.team) };
+    myRegisteredTeamCache = result;
+    myRegisteredTeamCacheTs = Date.now();
+    return result;
+  };
+
+  myRegisteredTeamInFlight = run().finally(() => {
+    myRegisteredTeamInFlight = null;
+  });
+  return myRegisteredTeamInFlight;
 }
 
 export async function updateMyRegisteredTeamInSupabase(payload: {
@@ -1447,6 +1509,8 @@ export async function updateMyRegisteredTeamInSupabase(payload: {
   if (!data?.ok || !data?.team) {
     return { ok: false, message: data?.message || 'Unable to save registration changes.' };
   }
+  invalidateMyRegisteredTeamCache();
+  invalidateTeamsCache();
   return {
     ok: true,
     ticket: mapRowToTeamTicket(data.team),
@@ -1721,10 +1785,10 @@ export async function issueCertificateInSupabase(
 }
 
 
-export async function syncAccessListToLocalSecurity(): Promise<void> {
+export async function syncAccessListToLocalSecurity(prefetchedEntries?: AccessEntry[]): Promise<void> {
   if (!isSupabaseConfigured || !supabase) return;
   try {
-    const entries = await fetchAccessList();
+    const entries = prefetchedEntries ?? (await fetchAccessList());
     const roleMap: Record<AccessRole, 'superadmin' | 'coordinator' | 'reception' | 'verifier' | 'judge'> = {
       admin: 'superadmin',
       organizer: 'coordinator',
@@ -2558,6 +2622,7 @@ export async function deleteTeamRegistrationInSupabase(team: {
   }
 
   invalidateTeamsCache();
+  invalidateMyRegisteredTeamCache();
   return {
     ok: true,
     usedRpc: deletedViaRpc,

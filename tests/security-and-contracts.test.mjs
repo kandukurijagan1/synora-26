@@ -460,3 +460,17 @@ test('Migration 015 implements privacy-safe live stage inspector with dwell trac
   assert.match(sql, /octet_length\(p_stage_meta::text\) <= 1024/);
   assert.match(sql, /latest_teams/);
 });
+
+test('Migration 016 hardens grants, removes plaintext passwords, fixes InitPlan, and adds GIN/B-tree speed indexes', () => {
+  const sql = readText('supabase/migrations/016_db_speed_and_security_hardening.sql');
+  assert.match(sql, /set search_path = pg_catalog/i);
+  assert.match(sql, /idx_teams_leader_email_norm/);
+  assert.match(sql, /idx_teams_member_emails_gin/);
+  assert.match(sql, /idx_user_ping_dismissals_user_id/);
+  assert.match(sql, /\(select auth\.jwt\(\)\)/i);
+  assert.match(sql, /new\.team_password := null/i);
+  assert.match(sql, /revoke execute on function public\.check_utr_available\(text\) from public, anon/i);
+  assert.match(sql, /revoke execute on function public\.verify_team_login\(text, text, text\) from public, anon, authenticated/i);
+  assert.match(sql, /revoke execute on function public\.enforce_registration_open\(\) from public, anon, authenticated/i);
+  assert.match(sql, /revoke truncate, trigger, references on all tables in schema public from anon, authenticated/i);
+});
