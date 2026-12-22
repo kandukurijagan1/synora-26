@@ -636,6 +636,7 @@ test('Migration 018, admin-comms Edge Function, CollegeMailer, and UI enforce Te
   const passSrc = readText('src/components/pass/DigitalPassView.tsx');
   assert.match(passSrc, /Exact Pass \/ Team ID \(Required\)/);
   assert.match(passSrc, /openContactAdminModal/);
+  assert.doesNotMatch(passSrc, /Organizer Attendance Portal & Scanner|Html5QrcodeScanner|onOpenOrganizer/);
 });
 
 test('Migration 019 and edit-mode upload enforce server-side fee recomputation, add-on UTR uniqueness, and private receipt proofs', () => {

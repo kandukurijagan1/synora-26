@@ -12,8 +12,6 @@ import {
   Calendar,
   MapPin,
   Share2,
-  Camera,
-  X,
   Award,
   Check,
   Copy,
@@ -25,7 +23,6 @@ import QRCode from 'qrcode';
 import QRCodeStyling from 'qr-code-styling';
 import { jsPDF } from 'jspdf';
 import confetti from 'canvas-confetti';
-import { Html5QrcodeScanner } from 'html5-qrcode';
 import { SynoraApi, maskEmail, maskPhone, generateSelfContainedQrPayload, reconstructTicketFromQr, extractTeamIdFromQr } from '../../services/api';
 import { TeamTicket } from '../../types';
 import { soundFX } from '../../utils/audio';
@@ -37,14 +34,12 @@ interface DigitalPassViewProps {
   onBack: () => void;
   initialQuery?: string;
   initialEmail?: string;
-  onOpenOrganizer?: () => void;
 }
 
 export const DigitalPassView: React.FC<DigitalPassViewProps> = ({
   onBack,
   initialQuery = '',
-  initialEmail = '',
-  onOpenOrganizer
+  initialEmail = ''
 }) => {
   const [teamIdInput, setTeamIdInput] = useState(initialQuery);
   const [emailInput, setEmailInput] = useState(initialEmail);
@@ -66,10 +61,6 @@ export const DigitalPassView: React.FC<DigitalPassViewProps> = ({
   // 3D Card Tilt State
   const [tilt, setTilt] = useState({ rotateX: 0, rotateY: 0, glareX: 50, glareY: 50 });
   const cardRef = useRef<HTMLDivElement | null>(null);
-
-  // Scanner Modal State
-  const [isScannerOpen, setIsScannerOpen] = useState(false);
-  const [scannerStats, setScannerStats] = useState({ verifiedCount: 38 });
 
   // Copied state
   const [copiedId, setCopiedId] = useState(false);
@@ -588,32 +579,6 @@ export const DigitalPassView: React.FC<DigitalPassViewProps> = ({
     setTimeout(() => setCopiedId(false), 2000);
   };
 
-  // Launch Organizer QR Scanner
-  const startQrScanner = () => {
-    soundFX.playClick();
-    setIsScannerOpen(true);
-    setTimeout(() => {
-      try {
-        const scanner = new Html5QrcodeScanner(
-          'qr-reader-container',
-          { fps: 10, qrbox: { width: 250, height: 250 } },
-          false
-        );
-        scanner.render(
-          (decodedText) => {
-            scanner.clear();
-            setIsScannerOpen(false);
-            setScannerStats((prev) => ({ verifiedCount: prev.verifiedCount + 1 }));
-            loadPass(decodedText, '');
-          },
-          () => {}
-        );
-      } catch (e) {
-        console.error('QR Scanner init error:', e);
-      }
-    }, 200);
-  };
-
   return (
     <section className="min-h-screen pt-28 pb-20 px-4 sm:px-6 lg:px-8 relative overflow-hidden">
       {/* Background Ambience */}
@@ -621,8 +586,8 @@ export const DigitalPassView: React.FC<DigitalPassViewProps> = ({
       <div className="absolute top-1/2 right-1/4 w-[500px] h-[500px] bg-cyan-400/20 rounded-full blur-[120px] pointer-events-none" />
 
       <div className="max-w-4xl mx-auto relative z-10">
-        {/* Navigation Back & Scanner Button */}
-        <div className="flex items-center justify-between mb-8">
+        {/* Navigation Back */}
+        <div className="flex items-center justify-start mb-8">
           <button
             type="button"
             onClick={() => {
@@ -633,21 +598,6 @@ export const DigitalPassView: React.FC<DigitalPassViewProps> = ({
           >
             <ArrowLeft className="w-4 h-4" />
             <span>Back to Home</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              if (onOpenOrganizer) {
-                onOpenOrganizer();
-              } else {
-                startQrScanner();
-              }
-            }}
-            className="inline-flex items-center gap-2 px-4 py-2 rounded-full bg-orange-500/10 hover:bg-orange-500/20 text-orange-300 border border-orange-400/40 transition cursor-pointer text-xs font-bold shadow-[0_0_15px_rgba(249,115,22,0.2)]"
-          >
-            <Camera className="w-4 h-4 text-orange-400" />
-            <span>Organizer Attendance Portal & Scanner</span>
           </button>
         </div>
 
@@ -1103,41 +1053,6 @@ export const DigitalPassView: React.FC<DigitalPassViewProps> = ({
           </div>
         )}
       </div>
-
-      {/* Organizer QR Scanner Modal */}
-      {isScannerOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-md animate-fadeIn">
-          <div className="w-full max-w-md glass-card rounded-3xl p-6 border border-orange-500/40 shadow-[0_0_50px_rgba(249,115,22,0.3)] bg-[#09041a]">
-            <div className="flex items-center justify-between mb-4">
-              <div className="flex items-center gap-2 text-white font-bold text-sm">
-                <Camera className="w-5 h-5 text-orange-400" />
-                <span>Scan Delegate Entry QR Code</span>
-              </div>
-              <button
-                type="button"
-                onClick={() => {
-                  soundFX.playClick();
-                  setIsScannerOpen(false);
-                }}
-                className="p-1 rounded-lg hover:bg-white/10 text-gray-400 hover:text-white transition cursor-pointer"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            <div id="qr-reader-container" className="rounded-2xl overflow-hidden bg-black border border-white/10" />
-
-            <div className="mt-4 p-3 rounded-xl bg-white/[0.03] border border-white/5 flex items-center justify-between text-xs">
-              <span className="text-gray-400">Delegates Verified Today:</span>
-              <span className="font-mono font-bold text-amber-400">{scannerStats.verifiedCount} Attendees</span>
-            </div>
-
-            <p className="text-[11px] text-gray-400 text-center mt-3">
-              Point camera at participant's physical or digital QR code badge for instant check-in verification.
-            </p>
-          </div>
-        </div>
-      )}
     </section>
   );
 };

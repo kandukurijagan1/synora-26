@@ -405,7 +405,6 @@ export const App: React.FC = () => {
             {activeView === 'pass' && (
               <DigitalPassView
                 onBack={() => navigateToView('home')}
-                onOpenOrganizer={() => navigateToView('organizer')}
                 initialQuery={selectedPassId}
                 initialEmail={selectedPassEmail}
               />
