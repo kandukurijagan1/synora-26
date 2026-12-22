@@ -87,9 +87,49 @@ function sha256Hex(value) {
   return hex;
 }
 
-function hashEvaluatorPin(pin, salt) {
+var EVALUATOR_PBKDF2_ITERATIONS = 10000;
+
+function utf8ToSignedBytes(str) {
+  return Utilities.newBlob(String(str || ""), "text/plain").getBytes();
+}
+
+function bytesToHex(bytes) {
+  var hex = "";
+  for (var i = 0; i < bytes.length; i++) {
+    var b = bytes[i] & 0xff;
+    hex += (b < 16 ? "0" : "") + b.toString(16);
+  }
+  return hex;
+}
+
+/**
+ * RFC 2898 PBKDF2-HMAC-SHA256 (dkLen = 32 bytes / 1 block) for low-entropy evaluator PINs.
+ * Apps Script has no native Argon2id/bcrypt primitive; PBKDF2-HMAC-SHA256 slows offline brute-force.
+ */
+function pbkdf2HmacSha256Hex(passwordStr, saltStr, iterations) {
+  var iter = Math.max(1, parseInt(iterations, 10) || EVALUATOR_PBKDF2_ITERATIONS);
+  var keyBytes = utf8ToSignedBytes(passwordStr);
+  var saltBytes = utf8ToSignedBytes(saltStr);
+  // INT_32_BE(1) appended to salt for single 32-byte block
+  var saltBlock = saltBytes.concat([0, 0, 0, 1]);
+  var u = Utilities.computeHmacSha256Signature(saltBlock, keyBytes);
+  var t = u.slice(0);
+  for (var i = 2; i <= iter; i++) {
+    u = Utilities.computeHmacSha256Signature(u, keyBytes);
+    for (var j = 0; j < t.length; j++) {
+      t[j] = ((t[j] & 0xff) ^ (u[j] & 0xff));
+      if (t[j] > 127) t[j] -= 256;
+    }
+  }
+  return bytesToHex(t);
+}
+
+function hashEvaluatorPin(pin, salt, iterations) {
+  var iter = Math.max(EVALUATOR_PBKDF2_ITERATIONS, parseInt(iterations, 10) || EVALUATOR_PBKDF2_ITERATIONS);
   var pepper = getSecret('SESSION_SECRET', '');
-  return "sha256$" + salt + "$" + sha256Hex(pepper + ":" + salt + ":" + String(pin || "").trim());
+  var secretInput = pepper + ":" + String(pin || "").trim();
+  var dkHex = pbkdf2HmacSha256Hex(secretInput, String(salt || ""), iter);
+  return "pbkdf2-sha256$" + iter + "$" + salt + "$" + dkHex;
 }
 
 function sanitizeSheetCell(value) {
@@ -125,11 +165,14 @@ function verifyEvaluatorPinHash(storedValue, enteredPin) {
   var raw = String(storedValue || "").trim();
   var candidate = String(enteredPin || "").trim();
   if (!raw || !candidate) return false;
-  // SECURITY: Strictly reject legacy plaintext PIN rows; only salted SHA-256 hashes are accepted.
-  if (raw.indexOf("sha256$") !== 0) return false;
+  // SECURITY: Strictly reject legacy plaintext and fast sha256$ PIN rows.
+  // Only PBKDF2-HMAC-SHA256 hashes with >= 10,000 iterations are accepted.
+  if (raw.indexOf("pbkdf2-sha256$") !== 0) return false;
   var parts = raw.split("$");
-  if (parts.length !== 3 || !parts[1] || !parts[2]) return false;
-  var computed = hashEvaluatorPin(candidate, parts[1]);
+  if (parts.length !== 4 || !parts[1] || !parts[2] || !parts[3]) return false;
+  var iter = parseInt(parts[1], 10);
+  if (!iter || iter < EVALUATOR_PBKDF2_ITERATIONS || iter > 200000) return false;
+  var computed = hashEvaluatorPin(candidate, parts[2], iter);
   return constantTimeEquals(computed, raw);
 }
 
@@ -462,19 +505,20 @@ function testAttendanceRoster() {
 function testSendAlertsToMe() {
   var myEmail = Session.getActiveUser().getEmail();
   if (!myEmail || myEmail.indexOf("@") === -1) {
-    myEmail = "kandukurijagan7@gmail.com";
+    myEmail = getSecret('PRIMARY_ADMIN_EMAIL', '');
   }
-  console.log("🧪 Testing Email Confirmation Pass Dispatch to " + myEmail + "...");
+  if (!myEmail) throw new Error("Configure PRIMARY_ADMIN_EMAIL Script Property first.");
+  console.log("🧪 Testing Email Confirmation Pass Dispatch to configured admin email...");
   var emailSuccess = sendRegistrationConfirmationEmail({
-    teamId: "SYN-2601",
-    teamName: "ApexCyberTeam201",
+    teamId: "SYN-TEST",
+    teamName: "SyntheticTestTeam",
     college: "SIMATS Engineering",
-    leaderName: "Kandukuri Jagan",
+    leaderName: "Test Leader",
     leaderEmail: myEmail,
-    leaderPhone: "9876543210",
-    membersStr: "Rohit Sharma (rohit@example.com), Virat Kohli (virat@example.com)"
+    leaderPhone: "0000000000",
+    membersStr: "Member One (m1@example.com), Member Two (m2@example.com)"
   });
-  console.log("✅ Diagnostic complete! Check your Gmail inbox (" + myEmail + ")!");
+  console.log("✅ Diagnostic complete! Check your Gmail inbox.");
   return emailSuccess;
 }
 
@@ -484,17 +528,18 @@ function testSendAlertsToMe() {
 function sendTestEmailToMyAddress() {
   var myEmail = Session.getActiveUser().getEmail();
   if (!myEmail || myEmail.indexOf("@") === -1) {
-    myEmail = "kandukurijagan7@gmail.com";
+    myEmail = getSecret('PRIMARY_ADMIN_EMAIL', '');
   }
-  console.log("🧪 Dispatching live test pass to: " + myEmail);
+  if (!myEmail) throw new Error("Configure PRIMARY_ADMIN_EMAIL Script Property first.");
+  console.log("🧪 Dispatching live test pass to configured admin email...");
   var success = sendRegistrationConfirmationEmail({
-    teamId: "SYN-2601",
-    teamName: "ApexCyberTeam201",
+    teamId: "SYN-TEST",
+    teamName: "SyntheticTestTeam",
     college: "SIMATS Engineering",
-    leaderName: "Kandukuri Jagan",
+    leaderName: "Test Leader",
     leaderEmail: myEmail,
-    leaderPhone: "9876543210",
-    membersStr: "Member 1 (m1@test.com), Member 2 (m2@test.com)"
+    leaderPhone: "0000000000",
+    membersStr: "Member 1 (m1@example.com), Member 2 (m2@example.com)"
   });
   console.log(success ? "✅ Test email dispatched successfully to " + myEmail : "❌ Test email failed.");
   return success;
@@ -1975,7 +2020,7 @@ function sendRegistrationConfirmationEmail(details) {
                     "Live Pass Link: " + passUrl + "\n\n" +
                     "Department of Medical Biotechnology,\nSIMATS Engineering.";
     
-    var senderEmail = Session.getActiveUser().getEmail() || "synora2026@gmail.com";
+    var senderEmail = Session.getActiveUser().getEmail() || getSecret('PRIMARY_ADMIN_EMAIL', '');
     var emailOptions = {
       name: "CRISPR '26 Organizing Committee",
       replyTo: senderEmail,
@@ -3370,10 +3415,10 @@ function handleVerifyEvaluatorLogin(ss, params, callback) {
       }, callback);
     }
 
-    if (match.pinStored.indexOf("sha256$") !== 0) {
+    if (match.pinStored.indexOf("pbkdf2-sha256$") !== 0) {
       return createJsonResponse({
         status: "error",
-        message: "Password reset required: contact the organizer to migrate this evaluator account."
+        message: "Password reset required: contact the organizer to upgrade this evaluator account to PBKDF2."
       }, callback);
     }
 
@@ -3434,21 +3479,22 @@ function migrateLegacyEvaluatorPins() {
   for (var i = 1; i < values.length; i++) {
     var stored = String(values[i][5] || "").trim();
     var evalId = String(values[i][0] || "").trim();
-    if (!evalId || stored.indexOf("sha256$") === 0) continue;
-    if (stored.length >= 6) {
-      var salt = Utilities.getUuid().replace(/-/g, "").slice(0, 16);
-      sheet.getRange(i + 1, 6).setValue(hashEvaluatorPin(stored, salt));
-      bumpEvaluatorSessionVersion(evalId);
-      migrated++;
-    } else {
+    if (!evalId || stored.indexOf("pbkdf2-sha256$") === 0) continue;
+    // Fast legacy sha256$ hashes cannot be reversed safely -> force admin reset
+    if (stored.indexOf("sha256$") === 0 || stored.length < 6) {
       sheet.getRange(i + 1, 6).setValue("RESET_REQUIRED");
       sheet.getRange(i + 1, 7).setValue("REVOKED");
       bumpEvaluatorSessionVersion(evalId);
       flagged++;
+    } else {
+      var salt = Utilities.getUuid().replace(/-/g, "").slice(0, 16);
+      sheet.getRange(i + 1, 6).setValue(hashEvaluatorPin(stored, salt, EVALUATOR_PBKDF2_ITERATIONS));
+      bumpEvaluatorSessionVersion(evalId);
+      migrated++;
     }
   }
   try { CacheService.getScriptCache().remove("cache_evaluators_v2"); } catch (e) {}
-  Logger.log("Evaluator PIN migration complete: migrated=" + migrated + ", resetRequired=" + flagged);
+  Logger.log("Evaluator PIN PBKDF2 migration complete: migrated=" + migrated + ", resetRequired=" + flagged);
   return { migrated: migrated, flagged: flagged };
 }
 
@@ -3677,17 +3723,77 @@ function getOrCreatePrivateReceiptsFolder() {
  * link access from the receipts folder AND every existing file inside it.
  */
 function lockDownExistingReceiptsFolder() {
-  var folder = getOrCreatePrivateReceiptsFolder();
-  folder.setSharing(DriveApp.Access.PRIVATE, DriveApp.Permission.NONE);
-  var files = folder.getFiles();
-  var updated = 0;
-  while (files.hasNext()) {
-    var f = files.next();
-    f.setSharing(DriveApp.Access.PRIVATE, DriveApp.Permission.NONE);
-    updated++;
+  var rootFolder = getOrCreatePrivateReceiptsFolder();
+  var seenFolders = {};
+  var ownerEmail = "";
+  try {
+    ownerEmail = String(Session.getActiveUser().getEmail() || "").trim().toLowerCase();
+  } catch (e) {}
+
+  var stats = {
+    foldersLocked: 0,
+    filesChecked: 0,
+    publicLinksFound: 0,
+    explicitSharesRevoked: 0,
+    errors: 0
+  };
+
+  function revokeItemShares(item, isFolder) {
+    try {
+      var access = item.getSharingAccess();
+      if (access !== DriveApp.Access.PRIVATE) {
+        stats.publicLinksFound++;
+      }
+      item.setSharing(DriveApp.Access.PRIVATE, DriveApp.Permission.NONE);
+
+      var viewers = item.getViewers ? item.getViewers() : [];
+      for (var v = 0; v < viewers.length; v++) {
+        var ve = String(viewers[v].getEmail() || "").trim().toLowerCase();
+        if (ve && ve !== ownerEmail) {
+          item.removeViewer(viewers[v]);
+          stats.explicitSharesRevoked++;
+        }
+      }
+      var editors = item.getEditors ? item.getEditors() : [];
+      for (var ed = 0; ed < editors.length; ed++) {
+        var ee = String(editors[ed].getEmail() || "").trim().toLowerCase();
+        if (ee && ee !== ownerEmail) {
+          item.removeEditor(editors[ed]);
+          stats.explicitSharesRevoked++;
+        }
+      }
+      if (isFolder) stats.foldersLocked++;
+      else stats.filesChecked++;
+    } catch (itemErr) {
+      stats.errors++;
+    }
   }
-  Logger.log("Locked down receipts folder and " + updated + " existing file(s) to PRIVATE.");
-  return { folderLocked: true, filesLocked: updated };
+
+  function walkFolder(folder) {
+    var fid = folder.getId();
+    if (seenFolders[fid]) return;
+    seenFolders[fid] = true;
+    revokeItemShares(folder, true);
+
+    var files = folder.getFiles();
+    while (files.hasNext()) {
+      revokeItemShares(files.next(), false);
+    }
+    var subfolders = folder.getFolders();
+    while (subfolders.hasNext()) {
+      walkFolder(subfolders.next());
+    }
+  }
+
+  walkFolder(rootFolder);
+  Logger.log(
+    "Drive lockdown complete: folders=" + stats.foldersLocked +
+    ", files=" + stats.filesChecked +
+    ", previouslyNonPrivate=" + stats.publicLinksFound +
+    ", explicitSharesRevoked=" + stats.explicitSharesRevoked +
+    ", errors=" + stats.errors
+  );
+  return stats;
 }
 
 function saveReceiptToDrive(base64Data, fileName, teamId) {
@@ -3753,15 +3859,16 @@ function handleRegistration(ss, params) {
   var scheduledDate = calculateScheduledEmailDate(new Date());
   var formattedScheduledTime = formatISTDateTime(scheduledDate);
 
-  // Strict Duplicate Check: Team Name, Emails, Mobile Numbers (Exempt kandukurijagan99@gmail.com)
+  // Strict Duplicate Check: Team Name, Emails, Mobile Numbers (no hardcoded personal bypass)
   var reqTeamName = String(params.teamName || params.leaderName || "").trim();
   var rawLeaderEmail = String(params.leaderEmail || params.teamLeaderMail || "").trim().toLowerCase();
   var rawLeaderPhone = String(params.leaderPhone || params.teamLeaderMobile || "").replace(/\D/g, "").slice(-10);
 
-  var isUnlimitedWhitelisted = (
-    rawLeaderEmail === "kandukurijagan99@gmail.com" ||
-    rawLeaderEmail.indexOf("kandukurijagan99") !== -1
-  );
+  var unlimitedRaw = getSecret('UNLIMITED_TEST_EMAILS', '');
+  var unlimitedList = unlimitedRaw
+    ? unlimitedRaw.split(',').map(function(x) { return x.trim().toLowerCase(); }).filter(Boolean)
+    : [];
+  var isUnlimitedWhitelisted = unlimitedList.indexOf(rawLeaderEmail) !== -1;
 
   var reqEmails = [
     rawLeaderEmail,

@@ -20,18 +20,18 @@
   - Rate-limited (5 failed attempts / 15 min per account + 30 global / 15 min).
   - Issues short-lived session tokens (2h admin/staff, 4h judge) stored hashed in `CacheService`.
 - **Evaluator PIN Authentication (`verifyEvaluatorPinHash` / `handleVerifyEvaluatorLogin`):**
-  - **Plaintext PIN fallback removed** — only `sha256$<salt>$<hash>` is accepted.
+  - **Plaintext AND legacy fast `sha256$` PINs removed/rejected** — only RFC-2898 **PBKDF2-HMAC-SHA256** (`pbkdf2-sha256$10000$<salt>$<hex>`, peppered with `SESSION_SECRET`) is accepted. *(Apps Script has no native Argon2id/bcrypt primitive.)*
   - **`ADMIN_PASSCODE` impersonation override removed** from evaluator login.
   - Minimum evaluator PIN length raised to 6 characters; auto-IDs use `Utilities.getUuid()` instead of `Math.random()`.
   - Updating or deleting an evaluator rotates `eval_ver_<hash>` in `ScriptProperties`, immediately invalidating active sessions for that judge.
-  - Legacy plaintext rows are rejected with `"Password reset required"` until an admin runs `migrateLegacyEvaluatorPins()` from the Apps Script Editor.
+  - Legacy plaintext rows can be upgraded via `migrateLegacyEvaluatorPins()`; legacy fast `sha256$` rows (irreversible) and short rows are flagged `RESET_REQUIRED` + `REVOKED` for admin reset.
 
 ## 3. Google Drive Receipt Storage
 - `DriveApp.Access.ANYONE_WITH_LINK` has been **completely removed** from `setup()` and `saveReceiptToDrive()`.
 - `DriveApp.getRootFolder()` fallback has been **completely removed** — uploads fail closed if the private folder is unavailable.
 - Both folder and every uploaded file are explicitly set to `DriveApp.Access.PRIVATE, DriveApp.Permission.NONE`.
 - `saveReceiptToDrive()` enforces: 5 MB max decoded size, magic-byte file signature check (`PNG`, `JPEG`, `WebP`, `PDF`), declared-vs-detected MIME match, sanitized random UUID filename, and Sheet formula-injection neutralization (`sanitizeSheetCell()`).
-- **Required one-time manual action for existing Drive files:** Run `lockDownExistingReceiptsFolder()` in the Apps Script Editor to revoke public access from the folder and every previously uploaded receipt file.
+- **Required one-time manual action for existing Drive files:** Run `lockDownExistingReceiptsFolder()` in the Apps Script Editor to recursively audit subfolders, revoke `ANYONE_WITH_LINK` / non-private access, and remove explicit non-owner viewers/editors across all existing receipt files.
 
 ## 4. Supabase Database & RLS
 - **Applied live on `kkxhnsqtigeqgcbljniu` through migration `016_db_speed_and_security_hardening.sql`:**

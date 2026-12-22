@@ -483,13 +483,17 @@ test('Code.gs enforces private Drive storage, rejects plaintext evaluator PINs, 
   assert.match(gs, /DriveApp\.Access\.PRIVATE,\s*DriveApp\.Permission\.NONE/);
   assert.match(gs, /function lockDownExistingReceiptsFolder/);
   assert.match(gs, /function detectAllowedFileMime/);
-  assert.match(gs, /if \(raw\.indexOf\("sha256\$"\) !== 0\) return false;/);
+  assert.match(gsCode, /function pbkdf2HmacSha256Hex/);
+  assert.match(gsCode, /if \(raw\.indexOf\("pbkdf2-sha256\$"\) !== 0\) return false;/);
+  assert.doesNotMatch(gsCode, /rawLeaderEmail\.indexOf\("kandukurijagan99"\)/);
   assert.doesNotMatch(gs, /return constantTimeEquals\(raw, candidate\);/);
   assert.doesNotMatch(gs, /\(adminPasscode && constantTimeEquals\(pin, adminPasscode\)\)/);
   assert.match(gs, /function migrateLegacyEvaluatorPins/);
   assert.match(gs, /function bumpEvaluatorSessionVersion/);
   assert.match(gs, /function sanitizeSheetCell/);
   assert.match(gs, /adm_fail_global/);
+  assert.match(gsCode, /removeViewer/);
+  assert.match(gsCode, /walkFolder/);
   const otpFn = gsCode.slice(gsCode.indexOf('function generateSecureNumericOtp'), gsCode.indexOf('function issueServerSession'));
   assert.doesNotMatch(otpFn, /Math\.random\(/);
   const sendOtpFn = gsCode.slice(gsCode.indexOf('function handleSendAdminOtp'), gsCode.indexOf('function handleVerifyAdminOtp'));
