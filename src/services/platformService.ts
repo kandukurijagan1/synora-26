@@ -25,7 +25,7 @@ export const DEFAULT_EVENT_CONFIG: EventConfig = {
   facultyFee: EVENT_DETAILS.facultyFee,
   registrationOpen: true,
   leaderboardFrozen: false,
-  certificateTemplateUrl: '/certificate-template.png',
+  certificateTemplateUrl: './certificate-template.png',
   whatsappGroupUrl: EVENT_DETAILS.whatsappGroupUrl,
   activeRound: 'finals',
   projectSubmissionEnabled: false,
@@ -202,7 +202,10 @@ function mapConfigRow(row: any): EventConfig {
     facultyFee: Number(row.faculty_fee ?? DEFAULT_EVENT_CONFIG.facultyFee),
     registrationOpen: row.registration_open !== false,
     leaderboardFrozen: Boolean(row.leaderboard_frozen),
-    certificateTemplateUrl: row.certificate_template_url || '/certificate-template.png',
+    certificateTemplateUrl:
+      !row.certificate_template_url || row.certificate_template_url === '/certificate-template.png'
+        ? './certificate-template.png'
+        : row.certificate_template_url,
     whatsappGroupUrl: row.whatsapp_group_url || DEFAULT_EVENT_CONFIG.whatsappGroupUrl,
     activeRound: row.active_round || 'finals',
     submissionDeadline: row.submission_deadline || '',

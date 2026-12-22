@@ -35,14 +35,17 @@ export const CERTIFICATE_LAYOUT = {
 } as const;
 
 const SERIF_FONT = 'Georgia, "Times New Roman", Times, serif';
-const DEFAULT_TEMPLATE_PATH = '/certificate-template.png';
-const DEFAULT_TEMPLATE_CACHE_BUST = '/certificate-template.png?v=300dpi';
+const DEFAULT_TEMPLATE_PATH = './certificate-template.png';
+const DEFAULT_TEMPLATE_CACHE_BUST = './certificate-template.png?v=300dpi';
 
 // In-memory cache so the 2.8 MB 300 DPI template is decoded ONCE per session instead of once per attendee
 const templateImageCache = new Map<string, Promise<HTMLImageElement>>();
 
 function resolveTemplateSrc(src?: string): string {
-  return !src || src === DEFAULT_TEMPLATE_PATH ? DEFAULT_TEMPLATE_CACHE_BUST : src;
+  if (!src || src === DEFAULT_TEMPLATE_PATH || src === '/certificate-template.png') {
+    return DEFAULT_TEMPLATE_CACHE_BUST;
+  }
+  return src;
 }
 
 function cleanText(value?: string): string {
@@ -96,7 +99,7 @@ function loadTemplateImage(src: string): Promise<HTMLImageElement> {
       if (resolved !== DEFAULT_TEMPLATE_CACHE_BUST) {
         loadTemplateImage(DEFAULT_TEMPLATE_CACHE_BUST).then(resolve, reject);
       } else {
-        reject(new Error('Failed to load /certificate-template.png'));
+        reject(new Error('Failed to load ./certificate-template.png'));
       }
     };
   });

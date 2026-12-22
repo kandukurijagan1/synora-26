@@ -39,7 +39,22 @@ jobs:
       - name: Install dependencies
         run: npm ci || npm install
 
+      - name: Verify frontend Supabase config
+        env:
+          VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL || vars.VITE_SUPABASE_URL }}
+          VITE_SUPABASE_PUBLISHABLE_KEY: ${{ secrets.VITE_SUPABASE_PUBLISHABLE_KEY || vars.VITE_SUPABASE_PUBLISHABLE_KEY }}
+        run: |
+          if [ -z "$VITE_SUPABASE_URL" ] || [ -z "$VITE_SUPABASE_PUBLISHABLE_KEY" ]; then
+            echo "::error::Missing VITE_SUPABASE_URL or VITE_SUPABASE_PUBLISHABLE_KEY. Add them in GitHub repo Settings -> Secrets and variables -> Actions (either Secrets or Variables)."
+            exit 1
+          fi
+
       - name: Build production bundle
+        env:
+          VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL || vars.VITE_SUPABASE_URL }}
+          VITE_SUPABASE_PUBLISHABLE_KEY: ${{ secrets.VITE_SUPABASE_PUBLISHABLE_KEY || vars.VITE_SUPABASE_PUBLISHABLE_KEY }}
+          VITE_PRIMARY_ADMIN_EMAIL: ${{ secrets.VITE_PRIMARY_ADMIN_EMAIL || vars.VITE_PRIMARY_ADMIN_EMAIL }}
+          VITE_APPS_SCRIPT_URL: ${{ secrets.VITE_APPS_SCRIPT_URL || vars.VITE_APPS_SCRIPT_URL }}
         run: npm run build
 
       - name: Setup Pages

@@ -70,7 +70,7 @@ export const CertificateHub: React.FC<CertificateHubProps> = ({
   const [previewCanvas, setPreviewCanvas] = useState<HTMLCanvasElement | null>(null);
   const [previewFileBase, setPreviewFileBase] = useState('certificate');
   const [batchLimit, setBatchLimit] = useState(500);
-  const [templateUrl, setTemplateUrl] = useState('/certificate-template.png');
+  const [templateUrl, setTemplateUrl] = useState('./certificate-template.png');
   const [eventName, setEventName] = useState("CRISPR '26");
   const [emailedMap, setEmailedMap] = useState<Record<string, string>>(() => getLocalEmailedMap());
   const [failedMsgMap, setFailedMsgMap] = useState<Record<string, string>>({});
@@ -88,7 +88,7 @@ export const CertificateHub: React.FC<CertificateHubProps> = ({
   );
 
   useEffect(() => {
-    preloadCertificateTemplate('/certificate-template.png');
+    preloadCertificateTemplate('./certificate-template.png');
     void fetchEventConfig().then((cfg) => {
       if (cfg.certificateTemplateUrl) {
         setTemplateUrl(cfg.certificateTemplateUrl);

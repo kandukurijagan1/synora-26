@@ -91,7 +91,7 @@ export const DigitalPassView: React.FC<DigitalPassViewProps> = ({
         height: 360,
         type: 'canvas',
         data: payload,
-        image: '/logo.jpg',
+        image: './logo.jpg',
         margin: 8,
         qrOptions: {
           typeNumber: 0,

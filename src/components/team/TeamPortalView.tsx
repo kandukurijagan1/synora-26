@@ -83,7 +83,7 @@ export const TeamPortalView: React.FC<TeamPortalViewProps> = ({ onBackHome }) =>
   const [submissionMsg, setSubmissionMsg] = useState<string | null>(null);
 
   // Event template URL, submission deadline & admin-controlled visibility toggles
-  const [templateUrl, setTemplateUrl] = useState('/certificate-template.png');
+  const [templateUrl, setTemplateUrl] = useState('./certificate-template.png');
   const [submissionDeadline, setSubmissionDeadline] = useState('');
   const [projectSubmissionEnabled, setProjectSubmissionEnabled] = useState(false);
   const [teamPortalEnabled, setTeamPortalEnabled] = useState(false);
