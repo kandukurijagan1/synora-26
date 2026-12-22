@@ -20,10 +20,9 @@ import {
   ContactAdminModal,
   ContactAdminPrefill,
   OPEN_CONTACT_ADMIN_EVENT,
-  openContactAdminModal,
 } from './components/common/ContactAdminModal';
 import { ErrorBoundary } from './components/common/ErrorBoundary';
-import { Ticket, Loader2, LifeBuoy } from 'lucide-react';
+import { Ticket, Loader2 } from 'lucide-react';
 import { soundFX } from './utils/audio';
 import {
   fetchEventConfig,
@@ -436,18 +435,6 @@ export const App: React.FC = () => {
         prefill={contactPrefill}
         defaultPageContext={activeView}
       />
-
-      {!hideChrome && (
-        <button
-          type="button"
-          onClick={() => openContactAdminModal({ pageContext: activeView })}
-          className="fixed bottom-4 left-4 z-40 inline-flex items-center gap-2 px-3.5 py-2.5 rounded-full text-xs font-bold bg-slate-950/90 hover:bg-cyan-500 text-cyan-200 hover:text-slate-950 border border-cyan-500/40 shadow-[0_6px_24px_rgba(6,182,212,0.28)] backdrop-blur-md transition cursor-pointer"
-          aria-label="Contact Admin or Report an Issue"
-        >
-          <LifeBuoy className="w-4 h-4" />
-          <span>Help / Admin</span>
-        </button>
-      )}
 
       {!hideChrome && (
         <Footer
