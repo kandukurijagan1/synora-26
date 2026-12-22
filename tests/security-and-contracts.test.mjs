@@ -612,7 +612,7 @@ test('Migration 018, admin-comms Edge Function, CollegeMailer, and UI enforce Te
   assert.match(adminComms, /stripHeaderBreaks\(/);
   assert.match(adminComms, /resolveAdminRecipients/);
   assert.match(adminComms, /if \(accessErr \|\| !accessRow \|\| !STAFF_ROLES\.has/);
-  assert.match(adminComms, /allowNoAttachments:\s*true/);
+  assert.doesNotMatch(adminCommsCode, /COLLEGE_MAILER_URL|COLLEGE_MAILER_SECRET/);
   assert.match(adminComms, /Deno\.env\.get\('TELEGRAM_BOT_TOKEN'\)/);
   assert.match(adminComms, /Deno\.env\.get\('TELEGRAM_CHAT_ID'\)/);
   assert.doesNotMatch(adminCommsCode, /notified via Telegram|sent to Telegram|Telegram not configured|^\s*telegramSent\s*,/im);
@@ -743,13 +743,16 @@ test('Digital Pass and Contact Admin clearly separate Support Ref SUP- from Pass
   assert.match(appSrc, /if \(oauthReturn === 'pass'\)/);
 });
 
-test('Organizer Desk supports authenticated resend of exact registration confirmation email', () => {
+test('Organizer Desk supports authenticated resend of exact registration confirmation email via Code.gs only', () => {
   const adminComms = readText('supabase/functions/admin-comms/index.ts');
+  const adminCommsCode = adminComms.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/.*$/gm, '$1');
   assert.match(adminComms, /action === 'resend_registration_email'/);
   assert.match(adminComms, /resend_mail_actor/);
   assert.match(adminComms, /resend_mail_team/);
-  assert.match(adminComms, /Official Entry Pass & Receipt - Team/);
-  assert.match(adminComms, /escapeHtml\(teamId\)/);
+  assert.match(adminComms, /APPS_SCRIPT_URL/);
+  assert.match(adminComms, /APPS_SCRIPT_ADMIN_KEY/);
+  assert.match(adminComms, /action:\s*'resendconfirmation'/);
+  assert.doesNotMatch(adminCommsCode, /COLLEGE_MAILER_URL|COLLEGE_MAILER_SECRET/);
 
   const gs = readText('google-apps-script/Code.gs');
   assert.match(gs, /action === "resendconfirmation"/);
