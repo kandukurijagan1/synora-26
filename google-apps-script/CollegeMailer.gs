@@ -126,7 +126,8 @@ function doPost(e) {
     );
 
     var rawAtts = Array.isArray(payload.attachments) ? payload.attachments : [];
-    if (rawAtts.length === 0 || rawAtts.length > MAX_ATTACHMENTS) {
+    var allowNoAttachments = payload.allowNoAttachments === true;
+    if (rawAtts.length > MAX_ATTACHMENTS || (rawAtts.length === 0 && !allowNoAttachments)) {
       return jsonOut({ status: "error", message: "Provide between 1 and " + MAX_ATTACHMENTS + " attachments." });
     }
 
@@ -172,8 +173,14 @@ function doPost(e) {
       to: toEmail,
       subject: subject,
       body: textBody,
-      attachments: blobs,
     };
+    if (blobs.length > 0) {
+      mailOptions.attachments = blobs;
+    }
+    var replyToRaw = String(payload.replyTo || "").replace(/[\r\n]+/g, "").trim().toLowerCase();
+    if (replyToRaw && replyToRaw.indexOf("@") !== -1 && replyToRaw.indexOf(",") === -1 && replyToRaw.indexOf(";") === -1) {
+      mailOptions.replyTo = replyToRaw;
+    }
     var senderName = String(payload.senderName || "").replace(/[\r\n]+/g, " ").trim().slice(0, 120);
     if (senderName) {
       mailOptions.name = senderName;

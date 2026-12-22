@@ -37,9 +37,11 @@ import { EVENT_DETAILS } from '../../data/hackathonData';
 import { SynoraApi } from '../../services/api';
 import {
   fetchEventConfig,
+  notifyAdminEvent,
   signInForRegistrationWithGoogleOAuth,
   signOutSupabaseAuth,
 } from '../../services/platformService';
+import { openContactAdminModal } from '../common/ContactAdminModal';
 import { RegistrationClosed } from './RegistrationClosed';
 import {
   checkUtrAvailable,
@@ -1025,6 +1027,12 @@ export const RegistrationSection: React.FC<RegistrationSectionProps> = ({
     if (result.success && result.teamId) {
       clearSavedDraft();
       setSubmittedTeamId(result.teamId);
+      void notifyAdminEvent({
+        eventType: 'new_registration',
+        title: `New Team Registered: ${result.teamId}`,
+        summary: `Team "${teamName.trim()}" (${collegeType === 'internal' ? 'SIMATS Internal · Rs 0' : `External · Rs ${finalFee}`})\nCollege: ${collegeName.trim()}\nLeader: ${leaderName.trim()} (${verifiedGoogleEmail.trim().toLowerCase()})\nRef/UTR: ${finalTxnId}`,
+        replyTo: verifiedGoogleEmail.trim().toLowerCase(),
+      });
       void loadExistingTeamForSignedInUser(false);
       // Scroll back to the top of #register so the Pass ID, Google Calendar, WhatsApp & guide are immediately visible
       setTimeout(() => {
@@ -1576,12 +1584,31 @@ export const RegistrationSection: React.FC<RegistrationSectionProps> = ({
               </div>
 
               {existingTeam.collegeType !== 'internal' && existingTeam.paymentStatus === 'rejected' && (
-                <div className="p-3.5 rounded-2xl bg-rose-950/50 border border-rose-500/45 text-xs text-rose-100">
-                  <strong className="text-rose-200 block mb-0.5">Payment Rejected — Digital Pass On Hold</strong>
-                  <span>
-                    {existingTeam.paymentNote ? `Reason: ${existingTeam.paymentNote}. ` : ''}
-                    Contact the organizers with your payment receipt and UTR to resolve verification.
-                  </span>
+                <div className="p-3.5 rounded-2xl bg-rose-950/50 border border-rose-500/45 text-xs text-rose-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div>
+                    <strong className="text-rose-200 block mb-0.5">Payment Rejected — Digital Pass On Hold</strong>
+                    <span>
+                      {existingTeam.paymentNote ? `Reason: ${existingTeam.paymentNote}. ` : ''}
+                      Contact the organizers with your payment receipt and UTR to resolve verification.
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      openContactAdminModal({
+                        category: 'payment',
+                        urgency: 'high',
+                        teamId: existingTeam.teamId,
+                        subject: `Payment review help for ${existingTeam.teamId}`,
+                        message: `My payment status shows rejected (${existingTeam.paymentNote || 'no reason listed'}). UTR: ${existingTeam.txnId || 'N/A'}. Please review.`,
+                        pageContext: 'register-existing',
+                      })
+                    }
+                    className="shrink-0 inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-rose-500 hover:bg-rose-400 text-white font-bold text-xs cursor-pointer"
+                  >
+                    <Mail className="w-3.5 h-3.5" />
+                    Message Admin
+                  </button>
                 </div>
               )}
 

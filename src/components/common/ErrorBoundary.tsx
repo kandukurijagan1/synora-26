@@ -1,5 +1,6 @@
 import React from 'react';
-import { AlertTriangle, RefreshCw } from 'lucide-react';
+import { AlertTriangle, RefreshCw, Mail } from 'lucide-react';
+import { openContactAdminModal } from './ContactAdminModal';
 
 interface ErrorBoundaryState {
   hasError: boolean;
@@ -43,14 +44,32 @@ export class ErrorBoundary extends React.Component<
           <p className="text-sm text-slate-300 mb-5 break-words">
             {this.state.message}
           </p>
-          <button
-            type="button"
-            onClick={this.handleReload}
-            className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-cyan-500 text-slate-950 font-semibold text-sm hover:bg-cyan-400 transition-colors"
-          >
-            <RefreshCw className="w-4 h-4" />
-            Reload View
-          </button>
+          <div className="flex flex-wrap items-center justify-center gap-2.5">
+            <button
+              type="button"
+              onClick={this.handleReload}
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-cyan-500 text-slate-950 font-semibold text-sm hover:bg-cyan-400 transition-colors cursor-pointer"
+            >
+              <RefreshCw className="w-4 h-4" />
+              Reload View
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                openContactAdminModal({
+                  category: 'technical',
+                  urgency: 'high',
+                  subject: `UI Error: ${this.props.fallbackTitle || 'Portal Module'}`,
+                  message: `Error encountered: ${this.state.message}`,
+                  pageContext: 'error-boundary',
+                })
+              }
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-100 font-semibold text-sm transition-colors cursor-pointer"
+            >
+              <Mail className="w-4 h-4 text-cyan-300" />
+              Report Issue to Admin
+            </button>
+          </div>
         </div>
       </div>
     );

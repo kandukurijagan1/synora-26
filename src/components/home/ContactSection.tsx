@@ -1,6 +1,7 @@
 import React from 'react';
-import { Phone, Users, Sparkles } from 'lucide-react';
+import { Phone, Users, Sparkles, Mail } from 'lucide-react';
 import { MAIN_TECH_LEAD, STUDENT_COORDINATORS } from '../../data/hackathonData';
+import { openContactAdminModal } from '../common/ContactAdminModal';
 
 export const ContactSection: React.FC = () => {
   return (
@@ -97,6 +98,31 @@ export const ContactSection: React.FC = () => {
               </div>
             ))}
           </div>
+        </div>
+
+        {/* Direct Message to Admin / Email Confirmation Ticket */}
+        <div className="mt-10 p-6 sm:p-7 rounded-3xl glass-card border border-cyan-500/35 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 shadow-[0_10px_35px_rgba(6,182,212,0.12)]">
+          <div className="flex items-start gap-3.5">
+            <div className="p-3 rounded-2xl bg-cyan-500/15 border border-cyan-400/35 text-cyan-300 shrink-0">
+              <Mail className="w-5 h-5" />
+            </div>
+            <div>
+              <h3 className="font-display font-bold text-lg text-white">
+                Message Admin / Report an Issue
+              </h3>
+              <p className="text-xs text-gray-300 mt-1 max-w-xl">
+                Payment issue, registration change request, missing Pass ID, or website error? Send a message directly — the Admin receives an instant confirmation email and can reply straight to your inbox.
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => openContactAdminModal({ pageContext: 'contact' })}
+            className="shrink-0 inline-flex items-center gap-2 px-5 py-2.5 rounded-full text-xs font-bold bg-gradient-to-r from-cyan-500 to-sky-500 hover:from-cyan-400 hover:to-sky-400 text-slate-950 shadow-[0_0_20px_rgba(6,182,212,0.3)] transition cursor-pointer"
+          >
+            <Mail className="w-4 h-4" />
+            <span>Contact Admin</span>
+          </button>
         </div>
       </div>
     </section>

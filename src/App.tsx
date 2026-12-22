@@ -16,8 +16,14 @@ import { TermsModal } from './components/home/TermsModal';
 import { Footer } from './components/layout/Footer';
 import { LiveAnnouncementBanner } from './components/home/LiveAnnouncementBanner';
 import { LivePingOverlay } from './components/common/LivePingOverlay';
+import {
+  ContactAdminModal,
+  ContactAdminPrefill,
+  OPEN_CONTACT_ADMIN_EVENT,
+  openContactAdminModal,
+} from './components/common/ContactAdminModal';
 import { ErrorBoundary } from './components/common/ErrorBoundary';
-import { Ticket, Loader2 } from 'lucide-react';
+import { Ticket, Loader2, LifeBuoy } from 'lucide-react';
 import { soundFX } from './utils/audio';
 import { fetchEventConfig, heartbeatActiveSession } from './services/platformService';
 import { LiveStageMeta, UserPing } from './types';
@@ -58,6 +64,8 @@ export const App: React.FC = () => {
   const [teamPortalEnabled, setTeamPortalEnabled] = useState<boolean>(false);
   const [registrationStep, setRegistrationStep] = useState<number | null>(null);
   const [activePings, setActivePings] = useState<UserPing[]>([]);
+  const [contactOpen, setContactOpen] = useState(false);
+  const [contactPrefill, setContactPrefill] = useState<ContactAdminPrefill | undefined>(undefined);
   const stageSectionRef = React.useRef<string | null>(null);
   const stageMetaRef = React.useRef<LiveStageMeta>({ device: detectDeviceType() });
   const stageBeatTimerRef = React.useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -175,6 +183,16 @@ export const App: React.FC = () => {
       window.removeEventListener('synora-event-config-updated', onConfigUpdated);
       document.removeEventListener('visibilitychange', onVisibility);
     };
+  }, []);
+
+  useEffect(() => {
+    const onOpenContact = (e: Event) => {
+      const detail = (e as CustomEvent<ContactAdminPrefill>).detail || {};
+      setContactPrefill(detail);
+      setContactOpen(true);
+    };
+    window.addEventListener(OPEN_CONTACT_ADMIN_EVENT, onOpenContact);
+    return () => window.removeEventListener(OPEN_CONTACT_ADMIN_EVENT, onOpenContact);
   }, []);
 
   useEffect(() => {
@@ -347,6 +365,25 @@ export const App: React.FC = () => {
         pings={activePings}
         onDismiss={(id) => setActivePings((prev) => prev.filter((p) => p.id !== id))}
       />
+
+      <ContactAdminModal
+        isOpen={contactOpen}
+        onClose={() => setContactOpen(false)}
+        prefill={contactPrefill}
+        defaultPageContext={activeView}
+      />
+
+      {!hideChrome && (
+        <button
+          type="button"
+          onClick={() => openContactAdminModal({ pageContext: activeView })}
+          className="fixed bottom-4 left-4 z-40 inline-flex items-center gap-2 px-3.5 py-2.5 rounded-full text-xs font-bold bg-slate-950/90 hover:bg-cyan-500 text-cyan-200 hover:text-slate-950 border border-cyan-500/40 shadow-[0_6px_24px_rgba(6,182,212,0.28)] backdrop-blur-md transition cursor-pointer"
+          aria-label="Contact Admin or Report an Issue"
+        >
+          <LifeBuoy className="w-4 h-4" />
+          <span>Help / Admin</span>
+        </button>
+      )}
 
       {!hideChrome && (
         <Footer

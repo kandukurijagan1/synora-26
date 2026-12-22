@@ -1,6 +1,7 @@
 import React from 'react';
-import { Lock, Calendar, MapPin, IdCard, MessageCircle, Ticket } from 'lucide-react';
+import { Lock, Calendar, MapPin, IdCard, MessageCircle, Ticket, Mail } from 'lucide-react';
 import { EVENT_DETAILS } from '../../data/hackathonData';
+import { openContactAdminModal } from '../common/ContactAdminModal';
 
 interface RegistrationClosedProps {
   onOpenPass: () => void;
@@ -45,7 +46,27 @@ export const RegistrationClosed: React.FC<RegistrationClosedProps> = ({
                 (<code className="text-white font-mono bg-black/40 px-1.5 py-0.5 rounded">{pendingTxnId}</code>)
               </>
             ) : null}{' '}
-            safe, and contact the organizers immediately through the WhatsApp group below for manual verification.
+            safe, and message the Admin immediately using the button below (or the WhatsApp group) for manual verification.
+            <div className="mt-3">
+              <button
+                type="button"
+                onClick={() =>
+                  openContactAdminModal({
+                    category: 'payment',
+                    urgency: 'urgent',
+                    subject: 'Completed payment just before registration closed',
+                    message: pendingTxnId
+                      ? `I completed payment with UTR/Transaction ID ${pendingTxnId} right as registrations closed. Please verify and help complete my registration.`
+                      : 'I completed payment right as registrations closed. Please verify and help complete my registration.',
+                    pageContext: 'register-closed',
+                  })
+                }
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-full bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs cursor-pointer"
+              >
+                <Mail className="w-3.5 h-3.5" />
+                Message Admin With Payment Details
+              </button>
+            </div>
           </div>
         )}
 
@@ -144,6 +165,27 @@ export const RegistrationClosed: React.FC<RegistrationClosedProps> = ({
                   For registered Team Leaders & Members
                 </div>
               </div>
+            </div>
+
+            <div className="mt-5 pt-4 border-t border-white/10">
+              <button
+                type="button"
+                onClick={() =>
+                  openContactAdminModal({
+                    category: hasPendingPayment ? 'payment' : 'registration',
+                    urgency: hasPendingPayment ? 'urgent' : 'normal',
+                    subject: 'Inquiry after registration closed',
+                    message: pendingTxnId
+                      ? `UTR / Transaction ID: ${pendingTxnId}\n`
+                      : '',
+                    pageContext: 'register-closed',
+                  })
+                }
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-full bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-400/40 text-cyan-200 text-xs font-bold cursor-pointer"
+              >
+                <Mail className="w-3.5 h-3.5" />
+                <span>Need Help? Message Admin by Email</span>
+              </button>
             </div>
           </div>
         </div>

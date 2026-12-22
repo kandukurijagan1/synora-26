@@ -56,6 +56,7 @@ import { AccessManager } from './AccessManager';
 import { CertificateHub } from './CertificateHub';
 import { OrganizerAnalyticsHub } from './OrganizerAnalyticsHub';
 import { EventConfigManager } from './EventConfigManager';
+import { SupportInboxPanel } from './SupportInboxPanel';
 import {
   isPrimaryAdmin,
   PRIMARY_ADMIN_EMAIL,
@@ -74,6 +75,7 @@ import {
 } from '../../services/supabaseApi';
 import {
   fetchActiveSessions,
+  getSupportTicketBadge,
   signInWithSupabaseGoogleOAuth,
   signOutSupabaseAuth,
 } from '../../services/platformService';
@@ -175,8 +177,9 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
   // Live Attendance Data
   const [teams, setTeams] = useState<TeamTicket[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
-  const [activeTab, setActiveTab] = useState<'all' | 'registrations' | 'present' | 'pending' | 'student' | 'faculty' | 'submissions' | 'judging' | 'certificates' | 'analytics' | 'access' | 'live' | 'setup'>('all');
+  const [activeTab, setActiveTab] = useState<'all' | 'registrations' | 'present' | 'pending' | 'student' | 'faculty' | 'submissions' | 'judging' | 'certificates' | 'analytics' | 'inbox' | 'access' | 'live' | 'setup'>('all');
   const [liveBadge, setLiveBadge] = useState<{ total: number; paymentRisk: number }>({ total: 0, paymentRisk: 0 });
+  const [inboxBadge, setInboxBadge] = useState<{ open: number; urgent: number }>({ open: 0, urgent: 0 });
 
   useEffect(() => {
     syncAccessListToLocalSecurity().then(() => {
@@ -1030,6 +1033,7 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
   const canViewCertificates = isFullAdmin || effectiveRole === 'verifier';
   const canBulkMailCertificates = isFullAdmin;
   const canViewAnalytics = isFullAdmin || effectiveRole === 'coordinator';
+  const canViewInbox = isFullAdmin || effectiveRole === 'coordinator';
 
   useEffect(() => {
     if ((effectiveRole === 'verifier' || isJudge) && !canViewAttendance && activeTab === 'all') {
@@ -1058,6 +1062,25 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
       clearInterval(t);
     };
   }, [isChiefAdmin, isAuthenticated, activeTab]);
+
+  // Lightweight open support ticket badge for Admin & Coordinator
+  useEffect(() => {
+    if (!canViewInbox || !isAuthenticated || activeTab === 'inbox') return;
+    let active = true;
+    const poll = () => {
+      if (document.hidden) return;
+      void getSupportTicketBadge().then((res) => {
+        if (!active || !res.ok) return;
+        setInboxBadge({ open: res.openCount, urgent: res.urgentCount });
+      });
+    };
+    poll();
+    const t = setInterval(poll, 30000);
+    return () => {
+      active = false;
+      clearInterval(t);
+    };
+  }, [canViewInbox, isAuthenticated, activeTab]);
 
   // Add Authorized Organizer (Restricted to Chief Organizer only)
   const handleAddNewOrganizer = async (e: React.FormEvent) => {
@@ -2402,6 +2425,26 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
                     </button>
                   )}
 
+                  {canViewInbox && (
+                    <button
+                      type="button"
+                      onClick={() => { setActiveTab('inbox'); soundFX.playClick(); }}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer inline-flex items-center gap-1.5 ${
+                        activeTab === 'inbox'
+                          ? 'bg-cyan-500/20 text-cyan-200 border border-cyan-400/50'
+                          : inboxBadge.urgent > 0
+                            ? 'bg-rose-950/60 text-rose-200 border border-rose-500/50 animate-pulse'
+                            : inboxBadge.open > 0
+                              ? 'bg-amber-950/50 text-amber-200 border border-amber-500/45'
+                              : 'bg-stone-800/80 text-stone-400 hover:text-white border border-stone-700'
+                      }`}
+                    >
+                      <span>
+                        Inbox{inboxBadge.open > 0 ? ` (${inboxBadge.open})` : ''}
+                      </span>
+                    </button>
+                  )}
+
                   {isChiefAdmin && (
                     <>
                       <button
@@ -2699,6 +2742,16 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
                 </div>
               )}
 
+              {activeTab === 'inbox' && canViewInbox && (
+                <div className="mb-6">
+                  <SupportInboxPanel
+                    onOpenCountChange={(openCount, urgentCount) => {
+                      setInboxBadge({ open: openCount, urgent: urgentCount });
+                    }}
+                  />
+                </div>
+              )}
+
               {(activeTab === 'live' || activeTab === 'setup') && isChiefAdmin && (
                 <div className="mb-6">
                   <EventConfigManager
@@ -2756,6 +2809,7 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
                   activeTab === 'judging' ||
                   activeTab === 'certificates' ||
                   activeTab === 'analytics' ||
+                  activeTab === 'inbox' ||
                   activeTab === 'access' ||
                   activeTab === 'live' ||
                   activeTab === 'setup'

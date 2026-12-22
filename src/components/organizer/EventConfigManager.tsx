@@ -37,6 +37,7 @@ import {
   fetchJudgingRubrics,
   fetchProblemStatements,
   fetchProblemStatementUsage,
+  notifyAdminEvent,
   saveEventConfig,
   saveJudgingRubric,
   saveProblemStatement,
@@ -169,6 +170,7 @@ export const EventConfigManager: React.FC<EventConfigManagerProps> = ({
   }
 
   const handleSaveConfig = async (override?: Partial<EventConfig>) => {
+    const prevRegOpen = config.registrationOpen;
     const next = { ...config, ...override };
     setConfig(next);
     setSaving(true);
@@ -176,6 +178,18 @@ export const EventConfigManager: React.FC<EventConfigManagerProps> = ({
     setSaving(false);
     setFeedback(res.message);
     onConfigUpdated?.(next);
+    if (
+      res.ok &&
+      typeof override?.registrationOpen === 'boolean' &&
+      override.registrationOpen !== prevRegOpen
+    ) {
+      void notifyAdminEvent({
+        eventType: override.registrationOpen ? 'registration_reopened' : 'registration_closed',
+        title: override.registrationOpen ? 'Registration Reopened' : 'Registration Closed',
+        summary: `Workshop registration gate was changed to ${override.registrationOpen ? 'OPEN' : 'CLOSED'} by ${currentUserEmail} at ${new Date().toLocaleString()}.`,
+        replyTo: currentUserEmail,
+      });
+    }
   };
 
   const handleTemplateUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {

@@ -266,3 +266,41 @@ export interface UserPing {
   createdAt: string;
 }
 
+export type SupportTicketCategory =
+  | 'registration'
+  | 'payment'
+  | 'pass'
+  | 'technical'
+  | 'change_request'
+  | 'other';
+
+export type SupportTicketUrgency = 'low' | 'normal' | 'high' | 'urgent';
+
+export type SupportTicketStatus =
+  | 'open'
+  | 'in_progress'
+  | 'answered'
+  | 'resolved'
+  | 'closed';
+
+export interface SupportTicket {
+  id: string;
+  ticketCode: string;
+  reporterEmail: string;
+  reporterName: string;
+  teamId?: string | null;
+  category: SupportTicketCategory;
+  urgency: SupportTicketUrgency;
+  subject: string;
+  message: string;
+  pageContext: string;
+  status: SupportTicketStatus;
+  adminReply?: string | null;
+  repliedBy?: string | null;
+  repliedAt?: string | null;
+  adminEmailSent?: boolean;
+  adminEmailError?: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+

@@ -31,6 +31,7 @@ import { TeamTicket } from '../../types';
 import { soundFX } from '../../utils/audio';
 import { emitLiveStage } from '../../utils/liveStage';
 import { getGoogleCalendarUrl, downloadIcsWithReminders } from '../../utils/calendarHelper';
+import { openContactAdminModal } from '../common/ContactAdminModal';
 
 interface DigitalPassViewProps {
   onBack: () => void;
@@ -165,8 +166,8 @@ export const DigitalPassView: React.FC<DigitalPassViewProps> = ({
 
     const rawId = searchId.trim();
     const cleanEmail = searchEmail.trim();
-    if (!rawId && !cleanEmail) {
-      setErrorMsg('Please enter your Delegate / Team ID or registered Leader Email.');
+    if (!rawId) {
+      setErrorMsg('Please enter your exact Pass ID (e.g. SYN26-XXXX-XXXX). Email lookup is disabled publicly to protect participant privacy.');
       return;
     }
 
@@ -200,7 +201,7 @@ export const DigitalPassView: React.FC<DigitalPassViewProps> = ({
           setErrorMsg('⚠️ Security Alert: Too many failed verification attempts. Rate limiting engaged for 60 seconds.');
         } else {
           setErrorMsg(
-            `No matching registration found for "${cleanId || cleanEmail}". Try your Pass ID (SYN26-XXXX-XXXX), Team Name, Leader Email, or 10-digit Phone.`
+            `No matching pass found for "${cleanId}". Enter your exact Pass ID (e.g. SYN26-XXXX-XXXX). Lost your Pass ID? Tap "Contact Admin" below.`
           );
         }
       }
@@ -677,7 +678,7 @@ export const DigitalPassView: React.FC<DigitalPassViewProps> = ({
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
                 <label className="block text-xs font-semibold text-gray-300 uppercase tracking-wider mb-1.5">
-                  Registration / Delegate ID
+                  Exact Pass / Team ID (Required)
                 </label>
                 <div className="relative">
                   <KeyRound className="w-4 h-4 text-orange-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
@@ -694,7 +695,7 @@ export const DigitalPassView: React.FC<DigitalPassViewProps> = ({
 
               <div>
                 <label className="block text-xs font-semibold text-gray-300 uppercase tracking-wider mb-1.5">
-                  Registered Leader Email
+                  Leader Email (Optional Hint)
                 </label>
                 <div className="relative">
                   <Mail className="w-4 h-4 text-red-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
@@ -702,7 +703,7 @@ export const DigitalPassView: React.FC<DigitalPassViewProps> = ({
                     type="email"
                     value={emailInput}
                     onChange={(e) => setEmailInput(e.target.value)}
-                    placeholder="e.g. name@college.edu"
+                    placeholder="Optional — Pass ID is required"
                     disabled={lockoutTimer > 0}
                     className="w-full bg-white/5 border border-white/10 rounded-xl pl-10 pr-4 py-2.5 text-sm text-white placeholder-gray-500 focus:outline-none focus:border-orange-400"
                   />
@@ -711,9 +712,26 @@ export const DigitalPassView: React.FC<DigitalPassViewProps> = ({
             </div>
 
             <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
-              <div className="flex items-center gap-2 text-xs text-gray-400">
-                <Lock className="w-3.5 h-3.5 text-amber-400" />
-                <span>Encrypted Fast-Path query (0ms cache resolution)</span>
+              <div className="flex flex-wrap items-center gap-3 text-xs text-gray-400">
+                <span className="inline-flex items-center gap-1.5">
+                  <Lock className="w-3.5 h-3.5 text-amber-400" />
+                  <span>Privacy-protected: exact Pass ID only (contact details masked publicly)</span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    openContactAdminModal({
+                      category: 'pass',
+                      pageContext: 'pass',
+                      teamId: teamIdInput.trim() || undefined,
+                      subject: 'Need help locating my Digital Pass ID',
+                    })
+                  }
+                  className="inline-flex items-center gap-1 text-cyan-300 hover:text-cyan-200 underline underline-offset-2 font-semibold cursor-pointer"
+                >
+                  <Mail className="w-3.5 h-3.5" />
+                  <span>Forgot Pass ID? Contact Admin</span>
+                </button>
               </div>
 
               <button

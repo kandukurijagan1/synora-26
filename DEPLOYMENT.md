@@ -13,7 +13,7 @@
    - `VITE_SUPABASE_PUBLISHABLE_KEY` — publishable/anon key (safe for frontend once strict RLS is applied)
    - `VITE_PRIMARY_ADMIN_EMAIL` — primary superadmin Google email
    - `VITE_APPS_SCRIPT_URL` — deployed Apps Script Web App `/exec` URL
-2. Do **not** add `RESEND_API_KEY`, `BREVO_API_KEY`, `ADMIN_PASSCODE`, `TELEGRAM_BOT_TOKEN`, or `SUPABASE_SERVICE_ROLE_KEY` to `.env` or Netlify client variables.
+2. Do **not** add `RESEND_API_KEY`, `BREVO_API_KEY`, `ADMIN_PASSCODE`, `COLLEGE_MAILER_SECRET`, or `SUPABASE_SERVICE_ROLE_KEY` to `.env` or static-host client variables.
 
 ## 3. Supabase Configuration & Database Migrations
 1. Run `supabase/schema.sql` (fresh project only) OR `supabase/migrations/001_production_upgrade.sql` (if upgrading an older schema).

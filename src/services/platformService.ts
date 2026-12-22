@@ -6,6 +6,10 @@ import {
   JudgingRubricItem,
   LiveStageMeta,
   ProblemStatementItem,
+  SupportTicket,
+  SupportTicketCategory,
+  SupportTicketStatus,
+  SupportTicketUrgency,
   UserPing,
 } from '../types';
 import { isPrimaryAdmin, PRIMARY_ADMIN_EMAIL } from './supabaseApi';
@@ -1171,5 +1175,224 @@ export async function fetchActiveSessions(
       summary: emptySummary,
       sessions: [],
     };
+  }
+}
+
+// ============================================================================
+// 9. TWO-WAY ADMIN SUPPORT TICKETS & AUTOMATED EMAIL CONFIRMATION ALERTS
+// ============================================================================
+export type AdminEventType =
+  | 'new_registration'
+  | 'registration_closed'
+  | 'registration_reopened'
+  | 'payment_issue'
+  | 'mentor_request'
+  | 'project_submitted'
+  | 'critical_error';
+
+async function getOptionalAccessToken(): Promise<string | undefined> {
+  if (!isSupabaseConfigured || !supabase) return undefined;
+  try {
+    const { data } = await supabase.auth.getSession();
+    return data?.session?.access_token || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+async function extractEdgeErrorMessage(error: any, fallback: string): Promise<string> {
+  try {
+    if (error?.context && typeof error.context.json === 'function') {
+      const parsed = await error.context.json();
+      if (parsed?.message) return String(parsed.message);
+    }
+  } catch {}
+  return error?.message ? String(error.message) : fallback;
+}
+
+export async function submitSupportTicket(payload: {
+  name: string;
+  email: string;
+  teamId?: string;
+  category: SupportTicketCategory;
+  urgency: SupportTicketUrgency;
+  subject: string;
+  message: string;
+  pageContext?: string;
+}): Promise<{ ok: boolean; ticketCode?: string; adminEmailSent?: boolean; message: string }> {
+  if (!isSupabaseConfigured || !supabase) {
+    return { ok: false, message: 'Messaging service is not configured right now.' };
+  }
+  try {
+    const token = await getOptionalAccessToken();
+    const { data, error } = await supabase.functions.invoke('admin-comms', {
+      body: {
+        action: 'submit_ticket',
+        ...payload,
+      },
+      headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+    });
+    if (error) {
+      return {
+        ok: false,
+        message: await extractEdgeErrorMessage(error, 'Could not send message. Please try again.'),
+      };
+    }
+    return {
+      ok: Boolean(data?.ok),
+      ticketCode: data?.ticketCode ? String(data.ticketCode) : undefined,
+      adminEmailSent: Boolean(data?.adminEmailSent),
+      message: String(data?.message || (data?.ok ? 'Message sent to Admin.' : 'Could not send message.')),
+    };
+  } catch (err: any) {
+    return { ok: false, message: err?.message || 'Network error while contacting Admin.' };
+  }
+}
+
+export async function fetchMySupportTickets(): Promise<{
+  ok: boolean;
+  tickets: SupportTicket[];
+  message?: string;
+}> {
+  if (!isSupabaseConfigured || !supabase) {
+    return { ok: false, tickets: [], message: 'Supabase is not configured.' };
+  }
+  try {
+    const { data, error } = await supabase.rpc('get_my_support_tickets');
+    if (error) {
+      return { ok: false, tickets: [], message: error.message || 'Could not load your messages.' };
+    }
+    return {
+      ok: Boolean((data as any)?.ok),
+      tickets: Array.isArray((data as any)?.tickets) ? ((data as any).tickets as SupportTicket[]) : [],
+    };
+  } catch (err: any) {
+    return { ok: false, tickets: [], message: err?.message || 'Could not load your messages.' };
+  }
+}
+
+export async function listSupportTickets(
+  status: 'all' | SupportTicketStatus = 'all',
+  limit = 200
+): Promise<{
+  ok: boolean;
+  openCount: number;
+  tickets: SupportTicket[];
+  message?: string;
+}> {
+  if (!isSupabaseConfigured || !supabase) {
+    return { ok: false, openCount: 0, tickets: [], message: 'Supabase is not configured.' };
+  }
+  try {
+    const { data, error } = await supabase.rpc('list_support_tickets', {
+      p_status: status,
+      p_limit: limit,
+    });
+    if (error) {
+      const lower = String(error.message || '').toLowerCase();
+      const missingMigration =
+        error.code === 'PGRST202' ||
+        error.code === '42883' ||
+        lower.includes('could not find the function');
+      return {
+        ok: false,
+        openCount: 0,
+        tickets: [],
+        message: missingMigration
+          ? 'Run supabase/migrations/018_admin_support_and_alerts.sql in Supabase SQL Editor and deploy the admin-comms Edge Function to activate the Support Inbox.'
+          : error.message || 'Could not load support inbox.',
+      };
+    }
+    return {
+      ok: Boolean((data as any)?.ok),
+      openCount: Number((data as any)?.openCount || 0),
+      tickets: Array.isArray((data as any)?.tickets) ? ((data as any).tickets as SupportTicket[]) : [],
+    };
+  } catch (err: any) {
+    return { ok: false, openCount: 0, tickets: [], message: err?.message || 'Could not load support inbox.' };
+  }
+}
+
+export async function getSupportTicketBadge(): Promise<{
+  ok: boolean;
+  openCount: number;
+  urgentCount: number;
+}> {
+  if (!isSupabaseConfigured || !supabase) {
+    return { ok: false, openCount: 0, urgentCount: 0 };
+  }
+  try {
+    const { data, error } = await supabase.rpc('get_support_ticket_badge');
+    if (error || !data) return { ok: false, openCount: 0, urgentCount: 0 };
+    return {
+      ok: Boolean((data as any).ok),
+      openCount: Number((data as any).openCount || 0),
+      urgentCount: Number((data as any).urgentCount || 0),
+    };
+  } catch {
+    return { ok: false, openCount: 0, urgentCount: 0 };
+  }
+}
+
+export async function replyToSupportTicket(params: {
+  ticketId: string;
+  reply: string;
+  status: 'in_progress' | 'answered' | 'resolved' | 'closed';
+}): Promise<{ ok: boolean; emailSent?: boolean; message: string }> {
+  if (!isSupabaseConfigured || !supabase) {
+    return { ok: false, message: 'Supabase is not configured.' };
+  }
+  try {
+    const token = await getOptionalAccessToken();
+    if (!token) {
+      return { ok: false, message: 'Sign in with Google as Admin/Coordinator to reply.' };
+    }
+    const { data, error } = await supabase.functions.invoke('admin-comms', {
+      body: {
+        action: 'reply_ticket',
+        ticketId: params.ticketId,
+        reply: params.reply,
+        status: params.status,
+      },
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    if (error) {
+      return {
+        ok: false,
+        message: await extractEdgeErrorMessage(error, 'Failed to send reply.'),
+      };
+    }
+    return {
+      ok: Boolean(data?.ok),
+      emailSent: Boolean(data?.emailSent),
+      message: String(data?.message || (data?.ok ? 'Reply sent.' : 'Failed to send reply.')),
+    };
+  } catch (err: any) {
+    return { ok: false, message: err?.message || 'Network error sending reply.' };
+  }
+}
+
+export async function notifyAdminEvent(params: {
+  eventType: AdminEventType;
+  title: string;
+  summary: string;
+  replyTo?: string;
+}): Promise<boolean> {
+  if (!isSupabaseConfigured || !supabase) return false;
+  try {
+    const token = await getOptionalAccessToken();
+    const { data, error } = await supabase.functions.invoke('admin-comms', {
+      body: {
+        action: 'notify_admin_event',
+        eventType: params.eventType,
+        title: params.title,
+        summary: params.summary,
+        replyTo: params.replyTo,
+      },
+      headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+    });
+    return !error && Boolean(data?.ok);
+  } catch {
+    return false;
   }
 }

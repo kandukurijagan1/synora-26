@@ -6,7 +6,7 @@
 - **Frontend bundle (`VITE_*`):** Only public config values live in `.env` (`VITE_SUPABASE_URL`, `VITE_SUPABASE_PUBLISHABLE_KEY`, `VITE_PRIMARY_ADMIN_EMAIL`, `VITE_APPS_SCRIPT_URL`). Never prefix private secrets, service-role keys, SMTP keys, or admin passcodes with `VITE_`.
 - **Google Apps Script Properties:** Read strictly from `PropertiesService.getScriptProperties()` (`PRIMARY_ADMIN_EMAIL`, `AUTHORIZED_ADMIN_EMAILS`, `SESSION_SECRET`, optional `ADMIN_PASSCODE`, optional `ADMIN_USERNAME` / `ADMIN_PASSWORD`, `RECEIPT_FOLDER_ID`). Hardcoded personal email fallbacks have been removed from `google-apps-script/Code.gs`.
 - **College Mailer Script Properties:** `MAILER_SECRET` (minimum 16 chars; 32+ random chars recommended).
-- **Supabase Edge Functions:** `COLLEGE_MAILER_URL`, `COLLEGE_MAILER_SECRET`, `RESEND_API_KEY` (or `BREVO_API_KEY`), `FROM_EMAIL`, `ALLOWED_ORIGIN` (comma-separated origin allowlist). Never deploy `send-certificate-email` with `--no-verify-jwt`.
+- **Supabase Edge Functions:** `COLLEGE_MAILER_URL`, `COLLEGE_MAILER_SECRET`, `RESEND_API_KEY` (or `BREVO_API_KEY`), `FROM_EMAIL`, `ALLOWED_ORIGIN` (comma-separated origin allowlist), and optional `ADMIN_ALERT_EMAIL` (comma-separated admin notification recipients; defaults to all `public.organizer_access` rows with `role = 'admin'`). Never deploy `send-certificate-email` with `--no-verify-jwt`.
 - **Git hygiene:** `.gitignore` excludes `.env` and `.env.*` (except `.env.example`). `.github/dependabot.yml` schedules weekly npm and GitHub Actions security updates.
 
 ## 2. Authentication, OTP & Session Security
@@ -42,13 +42,18 @@
   - `check_utr_available()` restricted to signed-in `authenticated` users only (`auth.uid() is not null`).
   - `normalize_utr()` and `extract_lower_emails()` pinned to `SET search_path = pg_catalog`.
   - All 5 `auth_rls_initplan` warnings, 1 `multiple_permissive_policies` warning, and 1 `unindexed_foreign_keys` notice fixed.
-- **Staged (NOT yet applied to prod):** `supabase/migrations/017_security_remediation_hardening.sql` adds:
+- **Applied live on `kkxhnsqtigeqgcbljniu` through migration `017_security_remediation_hardening.sql`:**
   - Append-only `public.audit_logs` protection: `BEFORE UPDATE/DELETE` row-level trigger **plus** `BEFORE TRUNCATE` statement-level trigger. *(Limitation: table owners, superusers, or roles able to disable triggers or change `session_replication_role` can bypass triggers — ship logs to external WORM storage if stronger compliance guarantees are needed.)*
-  - Score bounds `CHECK` constraints (`0..100`, matched to the live 4×25=100 `judging_rubrics` sum), added `NOT VALID`, pre-checked against existing rows, then conditionally validated.
+  - Score bounds `CHECK` constraints (`0..100`, matched to the live 4×25=100 `judging_rubrics` sum), added `NOT VALID`, pre-checked against existing rows, and validated (`convalidated = true`).
   - Persistent `public.security_rate_limits` table + `public.consume_rate_limit()` (`service_role` & internal RPCs only; SHA-256 hashed bucket keys; atomic PK row-lock upsert; bounded 500-row expired cleanup; zero direct Data API access).
   - Hardened `public.get_public_pass(p_query)` (`VOLATILE`, exact Pass ID only, `members: []`, `leader_email`/`leader_phone`/`leader_designation` omitted, `leader_name: 'Registered Team Leader'`, `member_count` only, persistent per-IP / per-Pass-ID / global rate limiting via `consume_rate_limit()`).
   - All `017` `SECURITY DEFINER` functions pin `SET search_path = pg_catalog, public, pg_temp` and schema-qualify tables & `pg_catalog` helpers.
   - Does **not** alter `storage.buckets` or `storage.objects` (verified separately: `event-media` public 5 MB png/jpeg/webp; `receipts` private 5 MB png/jpeg/webp/pdf with no direct client INSERT policy; `submissions` private 10 MB pdf/png/jpeg). Note: `Authenticated upload submissions` and `Leader read own submissions` currently use `auth.jwt()` directly rather than `(select auth.jwt())` — optional future InitPlan cleanup.
+- **Staged (NOT yet applied to prod):** `supabase/migrations/018_admin_support_and_alerts.sql` + `supabase/functions/admin-comms/index.ts` replace Telegram completely with a two-way Support Inbox & Admin Email Alert workflow:
+  - `public.support_tickets` has RLS enabled and blocks direct client `INSERT`/`UPDATE`/`DELETE`; all writes run through the rate-limited `admin-comms` Edge Function (`consume_rate_limit()`, fail-closed `503`, HTML escaping, CRLF header stripping).
+  - `submit_ticket` stores the ticket, emails Admin recipients resolved server-side (`ADMIN_ALERT_EMAIL` or `organizer_access` `role='admin'`) with `Reply-To` set to the reporter, and sends a receipt email to the reporter.
+  - `reply_ticket` requires an Admin/Coordinator JWT, emails the participant (`Reply-To` set to actor), and pushes a live in-app `user_pings` notification if they are online.
+  - `notify_admin_event` sends structured confirmation emails to Admin on key lifecycle events (`new_registration`, `project_submitted`, and staff-JWT-gated `registration_closed` / `registration_reopened`).
 
 ## 5. Edge Functions & Mailer
 - `supabase/functions/send-certificate-email/index.ts`:
@@ -60,7 +65,7 @@
 - `supabase/functions/upload-registration-doc/index.ts`:
   - Enforces actual `req.text()` size limit, magic-byte check, bcrypt `verify_team_upload_secret`, atomic conditional DB update + orphan cleanup, CORS allowlist, and **persistent DB-backed rate limiting** via `consume_rate_limit()` (SHA-256 hashed keys, 10/min per IP and per team, fails closed with `503` if RPC is unavailable). **Deploy order:** apply migration `017` before redeploying `upload-registration-doc`.
 - `google-apps-script/CollegeMailer.gs`:
-  - Enforces raw body (22 MB) and combined attachment (15 MB) caps, magic-byte verification for all 4 MIME types, and strips `\r`/`\n` from `to`, `subject`, and `senderName`.
+  - Enforces raw body (22 MB) and combined attachment (15 MB) caps, magic-byte verification for all 4 MIME types, strips `\r`/`\n` from `to`, `subject`, `replyTo`, and `senderName`, and supports optional `allowNoAttachments: true` for text/HTML admin alert emails.
 
 ## 6. Frontend & HTTP Security Headers
 - `src/services/api.ts`: `setScriptUrl()` accepts only `https://script.google.com/macros/s/<id>/exec`; `generateSecureTeamId()` throws if Web Crypto is unavailable (no `Math.random()` fallback).
@@ -69,10 +74,10 @@
 - Headers configured in `public/_headers`, `netlify.toml`, and `index.html` (`Content-Security-Policy`, `Strict-Transport-Security`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: strict-origin-when-cross-origin`, `Permissions-Policy`).
 
 ## 7. Required Manual Incident Response & Rollout Checklist
-1. **Rotate historically exposed credentials** found in Git history (values redacted): Telegram Bot Token (`7bdf344`, `0e49567`, `fff6c67`, `1ff82c9`, `fe70b97`), legacy Apps Script passcodes/session secret, and any legacy evaluator PINs.
-2. **Redeploy `google-apps-script/Code.gs` and `CollegeMailer.gs`** as new Web App versions; set `PRIMARY_ADMIN_EMAIL`, `AUTHORIZED_ADMIN_EMAILS`, `SESSION_SECRET`, `RECEIPT_FOLDER_ID`.
-3. **Run `lockDownExistingReceiptsFolder()`** and **`migrateLegacyEvaluatorPins()`** once inside the Apps Script Editor.
-4. **Provision staging Supabase**, apply `017_security_remediation_hardening.sql`, run `supabase/tests/verify_security_and_rls.sql`, then approve prod rollout.
-5. **Redeploy both Edge Functions** with `ALLOWED_ORIGIN` set (`send-certificate-email` with JWT verification ON; `upload-registration-doc --no-verify-jwt`).
+1. **Rotate historically exposed credentials** found in Git history (values redacted): revoke the old Telegram Bot Token in `@BotFather` (`7bdf344`, `0e49567`, `fff6c67`, `1ff82c9`, `fe70b97` — Telegram is completely removed from the app), rotate legacy Apps Script passcodes/session secret, and reset the 1 legacy evaluator flagged `RESET_REQUIRED`.
+2. **Apply `018_admin_support_and_alerts.sql`** in Supabase SQL Editor and **deploy `admin-comms`** (`Verify JWT = OFF`; optional `ADMIN_ALERT_EMAIL` secret — otherwise emails all `organizer_access` `role='admin'` rows).
+3. **Optionally redeploy `google-apps-script/CollegeMailer.gs`** as a new Web App version to enable `allowNoAttachments` + `replyTo` via college mail (Brevo already sends admin alerts immediately).
+4. **Verify remaining Drive item:** Check the `errors=1` entry reported by `lockDownExistingReceiptsFolder()` inside `CRISPR26_Payment_Receipts` manually and confirm Incognito cannot open a receipt URL. Confirm `COLLEGE_MAILER_SECRET` matches `MAILER_SECRET` with 1 test certificate ZIP send.
+5. **Merge/push `security/complete-remediation` into `origin/main`** only when approved (triggers GitHub Pages build with updated `DigitalPassView` Pass ID UX + Contact Admin modal + Support Inbox).
 6. **Optional:** Enable Leaked Password Protection in Supabase Auth dashboard; enable GitHub Secret Scanning / Push Protection in repository Settings.
 7. **Git history rewrite:** Only consider scrubbing history with `git filter-repo` AFTER all exposed credentials have been revoked/rotated and collaborators are notified.

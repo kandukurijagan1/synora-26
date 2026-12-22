@@ -587,3 +587,49 @@ test('Security headers, Netlify config, CSP meta tag, Dependabot, and staging mi
   assert.match(verifySql, /values \('SYN26-STG1-0001', 0, 0, 0, 0, -1\)/);
   assert.match(verifySql, /search_path=pg_catalog, public, pg_temp/);
 });
+
+test('Migration 018, admin-comms Edge Function, CollegeMailer, and UI enforce Telegram removal and two-way admin communication', () => {
+  assert.doesNotMatch(readText('DEPLOYMENT.md'), /TELEGRAM_BOT_TOKEN/i);
+
+  const m18 = readText('supabase/migrations/018_admin_support_and_alerts.sql');
+  assert.match(m18, /create table if not exists public\.support_tickets/i);
+  assert.match(m18, /alter table public\.support_tickets enable row level security/i);
+  assert.match(m18, /revoke all on public\.support_tickets from public, anon, authenticated/i);
+  assert.match(m18, /revoke execute on function public\.get_my_support_tickets\(\) from public, anon/i);
+  assert.match(m18, /revoke execute on function public\.list_support_tickets\(text, integer\) from public, anon/i);
+  assert.match(m18, /revoke execute on function public\.get_support_ticket_badge\(\) from public, anon/i);
+  assert.match(m18, /set search_path = pg_catalog, public, pg_temp/i);
+  assert.doesNotMatch(
+    m18,
+    /pg_catalog\.(coalesce|nullif|greatest|least|cast|extract|substring|position|trim|overlay)\s*\(/i
+  );
+
+  const adminComms = readText('supabase/functions/admin-comms/index.ts');
+  const adminCommsCode = adminComms.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/.*$/gm, '$1');
+  assert.match(adminComms, /consume_rate_limit/);
+  assert.match(adminComms, /status:\s*503/);
+  assert.match(adminComms, /escapeHtml\(/);
+  assert.match(adminComms, /stripHeaderBreaks\(/);
+  assert.match(adminComms, /resolveAdminRecipients/);
+  assert.match(adminComms, /if \(accessErr \|\| !accessRow \|\| !STAFF_ROLES\.has/);
+  assert.match(adminComms, /allowNoAttachments:\s*true/);
+  assert.doesNotMatch(adminCommsCode, /from\('user_pings'\)\.insert\([\s\S]*?\)\.catch\(/);
+  assert.doesNotMatch(adminCommsCode, /kandukurijagan99|telegram/i);
+
+  const cm = readText('google-apps-script/CollegeMailer.gs');
+  assert.doesNotThrow(() => new Function(cm));
+  assert.match(cm, /allowNoAttachments/);
+  assert.match(cm, /replyTo/);
+
+  const appSrc = readText('src/App.tsx');
+  assert.match(appSrc, /ContactAdminModal/);
+  assert.match(appSrc, /OPEN_CONTACT_ADMIN_EVENT/);
+
+  const orgSrc = readText('src/components/organizer/OrganizerPortal.tsx');
+  assert.match(orgSrc, /SupportInboxPanel/);
+  assert.match(orgSrc, /getSupportTicketBadge/);
+
+  const passSrc = readText('src/components/pass/DigitalPassView.tsx');
+  assert.match(passSrc, /Exact Pass \/ Team ID \(Required\)/);
+  assert.match(passSrc, /openContactAdminModal/);
+});

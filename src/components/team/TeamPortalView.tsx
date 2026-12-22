@@ -29,6 +29,7 @@ import {
   fetchProblemStatementUsage,
   formatProblemStatementLabel,
   isSubmissionWindowClosed,
+  notifyAdminEvent,
   saveTeamSubmission,
   signInTeamLeaderWithGoogleOAuth,
   signOutSupabaseAuth,
@@ -37,6 +38,7 @@ import { supabase, isSupabaseConfigured } from '../../services/supabaseClient';
 import { uploadFileToStorage } from '../../services/storageService';
 import { buildTeamCertificatesZip } from '../../utils/certificateGenerator';
 import { LiveAnnouncementBanner } from '../home/LiveAnnouncementBanner';
+import { openContactAdminModal } from '../common/ContactAdminModal';
 
 interface TeamPortalViewProps {
   onBackHome: () => void;
@@ -248,6 +250,12 @@ export const TeamPortalView: React.FC<TeamPortalViewProps> = ({ onBackHome }) =>
     setSubmittingProject(false);
     setSubmissionMsg(res.message);
     if (res.ok) {
+      void notifyAdminEvent({
+        eventType: 'project_submitted',
+        title: `Project Submitted: ${ticket.teamId}`,
+        summary: `Team "${ticket.teamName}" submitted/updated their project.\nRepo: ${repoUrl.trim() || 'N/A'}\nDemo: ${demoUrl.trim() || 'N/A'}\nDeck: ${deckUrl.trim() || 'N/A'}`,
+        replyTo: ticket.leaderEmail,
+      });
       setTicket((prev) =>
         prev
           ? {
@@ -661,13 +669,29 @@ export const TeamPortalView: React.FC<TeamPortalViewProps> = ({ onBackHome }) =>
                   Submit your prototype repository, live demo, and pitch deck so judges can inspect them directly during evaluation.
                 </p>
                 {submissionBlocked && (
-                  <div className="text-xs text-amber-200 bg-amber-500/10 border border-amber-500/30 rounded-lg px-3 py-2 flex items-center gap-2">
-                    <Lock className="w-3.5 h-3.5 shrink-0 text-amber-400" />
-                    <span>
-                      {alreadySubmitted
-                        ? 'Project submitted & locked! Contact the Admin if you need permission to edit your submission.'
-                        : 'The scheduled submission deadline has passed. Contact the Organizer / Admin if you need Edit Access.'}
+                  <div className="text-xs text-amber-200 bg-amber-500/10 border border-amber-500/30 rounded-lg px-3 py-2 flex flex-wrap items-center justify-between gap-2">
+                    <span className="flex items-center gap-2">
+                      <Lock className="w-3.5 h-3.5 shrink-0 text-amber-400" />
+                      <span>
+                        {alreadySubmitted
+                          ? 'Project submitted & locked! Contact the Admin if you need permission to edit your submission.'
+                          : 'The scheduled submission deadline has passed. Contact the Organizer / Admin if you need Edit Access.'}
+                      </span>
                     </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        openContactAdminModal({
+                          category: 'change_request',
+                          teamId: ticket.teamId,
+                          subject: `Request submission edit unlock for ${ticket.teamId}`,
+                          pageContext: 'team-portal',
+                        })
+                      }
+                      className="px-3 py-1 rounded-full bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/40 text-amber-200 font-semibold text-[11px] cursor-pointer"
+                    >
+                      Contact Admin
+                    </button>
                   </div>
                 )}
 
