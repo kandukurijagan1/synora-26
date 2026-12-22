@@ -1234,6 +1234,42 @@ async function extractEdgeErrorMessage(error: any, fallback: string): Promise<st
   return error?.message ? String(error.message) : fallback;
 }
 
+export async function resendRegistrationConfirmationEmail(
+  teamId: string
+): Promise<{ ok: boolean; sentTo?: string; message: string }> {
+  const cleanId = teamId.trim().toUpperCase();
+  if (!cleanId) return { ok: false, message: 'Pass ID is required.' };
+  if (!isSupabaseConfigured || !supabase) {
+    return { ok: false, message: 'Supabase is not configured.' };
+  }
+  try {
+    const token = await getOptionalAccessToken();
+    if (!token) {
+      return { ok: false, message: 'Please sign in as an authorized Admin/Coordinator first.' };
+    }
+    const { data, error } = await supabase.functions.invoke('admin-comms', {
+      body: {
+        action: 'resend_registration_email',
+        teamId: cleanId,
+      },
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    if (error) {
+      return {
+        ok: false,
+        message: await extractEdgeErrorMessage(error, 'Could not resend confirmation email.'),
+      };
+    }
+    return {
+      ok: Boolean(data?.ok),
+      sentTo: data?.sentTo ? String(data.sentTo) : undefined,
+      message: String(data?.message || (data?.ok ? `Confirmation email resent for ${cleanId}.` : 'Failed to resend email.')),
+    };
+  } catch (err: any) {
+    return { ok: false, message: err?.message || 'Network error resending confirmation email.' };
+  }
+}
+
 export async function submitSupportTicket(payload: {
   name: string;
   email: string;

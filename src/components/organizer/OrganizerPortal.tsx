@@ -78,6 +78,7 @@ import {
   fetchActiveSessions,
   getSupportTicketBadge,
   notifyAdminEvent,
+  resendRegistrationConfirmationEmail,
   signInWithSupabaseGoogleOAuth,
   signOutSupabaseAuth,
 } from '../../services/platformService';
@@ -929,6 +930,35 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
         prev && prev.teamId === teamId ? { ...prev, problemStatementLocked: false } : prev
       );
     }
+  };
+
+  const handleResendRegistrationEmail = async (
+    team: TeamTicket
+  ): Promise<{ ok: boolean; message: string }> => {
+    setDetailFeedback(null);
+    const edgeRes = await resendRegistrationConfirmationEmail(team.teamId);
+    if (edgeRes.ok) {
+      soundFX.playSuccess();
+      setSyncFeedback(`✉️ ${edgeRes.message}`);
+      setDetailFeedback(edgeRes.message);
+      setTimeout(() => setSyncFeedback(null), 5000);
+      return { ok: true, message: edgeRes.message };
+    }
+    // If logged in via legacy Apps Script OTP token, fall back directly to Code.gs MailApp/GmailApp
+    if (session?.token && session.authProvider !== 'supabase') {
+      const gasRes = await SynoraApi.resendConfirmationEmail(team.teamId, session.token);
+      if (gasRes.success) {
+        soundFX.playSuccess();
+        setSyncFeedback(`✉️ ${gasRes.message}`);
+        setDetailFeedback(gasRes.message);
+        setTimeout(() => setSyncFeedback(null), 5000);
+        return { ok: true, message: gasRes.message };
+      }
+      setDetailFeedback(gasRes.message || edgeRes.message);
+      return { ok: false, message: gasRes.message || edgeRes.message };
+    }
+    setDetailFeedback(edgeRes.message);
+    return { ok: false, message: edgeRes.message };
   };
 
   const handleToggleRegistrationEditAccess = async (team: TeamTicket) => {
@@ -2771,6 +2801,7 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
                   }}
                   onOpenPass={onOpenPass}
                   onToggleRegEditAccess={handleToggleRegistrationEditAccess}
+                  onResendEmail={handleResendRegistrationEmail}
                   onDeleteTeam={(team) => setTeamToDelete(team)}
                   onUpdatePaymentStatus={async (team, status, note) => {
                     const res = await setTeamPaymentStatus(team.teamId, status, note);
@@ -4303,6 +4334,24 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
                   >
                     <Printer className="w-3.5 h-3.5 text-orange-400" />
                     <span>Print Badge</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={busyDetailAction}
+                    onClick={async () => {
+                      setBusyDetailAction(true);
+                      try {
+                        await handleResendRegistrationEmail(selectedTeam);
+                      } finally {
+                        setBusyDetailAction(false);
+                      }
+                    }}
+                    className="px-3 py-2 rounded-xl text-xs font-semibold bg-sky-500/20 hover:bg-sky-500/30 text-sky-200 border border-sky-500/40 transition cursor-pointer flex items-center gap-1.5 disabled:opacity-50"
+                    title={`Resend official confirmation email to ${selectedTeam.leaderEmail}`}
+                  >
+                    <Mail className="w-3.5 h-3.5 text-sky-300" />
+                    <span>Resend Mail</span>
                   </button>
 
                   {isStrictOwner && (

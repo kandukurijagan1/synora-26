@@ -20,6 +20,8 @@ import {
   Trash2,
   ShieldCheck,
   Ban,
+  Send,
+  Loader2,
 } from 'lucide-react';
 import { TeamTicket } from '../../types';
 
@@ -30,6 +32,7 @@ interface RegistrationsHubProps {
   onOpenPass?: (teamId: string) => void;
   onToggleRegEditAccess: (team: TeamTicket) => Promise<void>;
   onDeleteTeam?: (team: TeamTicket) => void;
+  onResendEmail?: (team: TeamTicket) => Promise<{ ok: boolean; message: string }>;
   onUpdatePaymentStatus?: (
     team: TeamTicket,
     status: 'pending' | 'verified' | 'rejected',
@@ -73,6 +76,7 @@ export const RegistrationsHub: React.FC<RegistrationsHubProps> = ({
   onOpenPass,
   onToggleRegEditAccess,
   onDeleteTeam,
+  onResendEmail,
   onUpdatePaymentStatus,
 }) => {
   const [search, setSearch] = useState('');
@@ -81,6 +85,24 @@ export const RegistrationsHub: React.FC<RegistrationsHubProps> = ({
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [busyTeamId, setBusyTeamId] = useState<string | null>(null);
+  const [resendingId, setResendingId] = useState<string | null>(null);
+  const [resentOkId, setResentOkId] = useState<string | null>(null);
+
+  const handleResendClick = async (team: TeamTicket) => {
+    if (!onResendEmail) return;
+    setResendingId(team.teamId);
+    try {
+      const res = await onResendEmail(team);
+      if (res.ok) {
+        setResentOkId(team.teamId);
+        setTimeout(() => setResentOkId((cur) => (cur === team.teamId ? null : cur)), 3000);
+      } else {
+        alert(`Resend failed: ${res.message}`);
+      }
+    } finally {
+      setResendingId(null);
+    }
+  };
 
   const stats = useMemo(() => {
     let totalDelegates = 0;
@@ -543,6 +565,34 @@ export const RegistrationsHub: React.FC<RegistrationsHubProps> = ({
                     {isExpanded ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
                     <span>{isExpanded ? 'Hide' : 'Team'}</span>
                   </button>
+                  {onResendEmail && (
+                    <button
+                      type="button"
+                      disabled={resendingId === team.teamId}
+                      onClick={() => void handleResendClick(team)}
+                      className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold cursor-pointer disabled:opacity-50 ${
+                        resentOkId === team.teamId
+                          ? 'bg-emerald-500/20 text-emerald-200 border-emerald-500/40'
+                          : 'bg-sky-500/15 hover:bg-sky-500/25 text-sky-200 border-sky-500/35'
+                      }`}
+                      title={`Resend official confirmation email to ${team.leaderEmail}`}
+                    >
+                      {resendingId === team.teamId ? (
+                        <Loader2 className="w-3 h-3 animate-spin" />
+                      ) : resentOkId === team.teamId ? (
+                        <Check className="w-3 h-3" />
+                      ) : (
+                        <Send className="w-3 h-3" />
+                      )}
+                      <span>
+                        {resendingId === team.teamId
+                          ? 'Sending...'
+                          : resentOkId === team.teamId
+                            ? 'Sent!'
+                            : 'Resend Mail'}
+                      </span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => onOpenTeamDetails(team)}

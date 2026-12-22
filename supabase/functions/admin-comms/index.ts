@@ -880,6 +880,240 @@ Deno.serve(async (req: Request) => {
       );
     }
 
+    // ------------------------------------------------------------------------
+    // ACTION 4: resend_registration_email (Admin/Coordinator JWT -> Exact Pass Email)
+    // ------------------------------------------------------------------------
+    if (action === 'resend_registration_email') {
+      if (!authUser) {
+        return respond({ ok: false, message: 'Sign in with Google as Admin/Coordinator first.' }, 401);
+      }
+      const { data: accessRow, error: accessErr } = await adminClient
+        .from('organizer_access')
+        .select('role')
+        .eq('email', authUser.email)
+        .maybeSingle();
+      if (accessErr || !accessRow || !STAFF_ROLES.has(String(accessRow.role || '').toLowerCase())) {
+        return respond({ ok: false, message: 'Only authorized organizers can resend registration emails.' }, 403);
+      }
+
+      const actorLim = await checkLimit(adminClient, 'resend_mail_actor', authUser.email, 30, 600);
+      if (!actorLim.ok) return respond({ ok: false, message: actorLim.message }, actorLim.status || 429);
+
+      const teamId = stripHeaderBreaks(String(body.teamId || '')).toUpperCase().slice(0, 40);
+      if (!teamId || !/^[A-Z0-9-]{4,32}$/.test(teamId)) {
+        return respond({ ok: false, message: 'Valid Pass / Team ID is required.' }, 400);
+      }
+
+      const teamLim = await checkLimit(adminClient, 'resend_mail_team', teamId, 3, 600);
+      if (!teamLim.ok) {
+        return respond(
+          { ok: false, message: 'Confirmation email was already resent recently for this team. Please wait a few minutes.' },
+          teamLim.status || 429
+        );
+      }
+
+      const { data: teamRow, error: teamErr } = await adminClient
+        .from('teams')
+        .select('team_id, team_name, college, college_type, leader_name, leader_email, leader_phone, members, member_details')
+        .eq('team_id', teamId)
+        .maybeSingle();
+      if (teamErr || !teamRow) {
+        return respond({ ok: false, message: `Team "${teamId}" was not found.` }, 404);
+      }
+
+      const leaderEmail = String(teamRow.leader_email || '').trim().toLowerCase();
+      if (!EMAIL_REGEX.test(leaderEmail)) {
+        return respond({ ok: false, message: 'This team does not have a valid Team Leader email address.' }, 400);
+      }
+
+      const teamName = stripHeaderBreaks(String(teamRow.team_name || 'CRISPR Team'));
+      const leaderName = stripHeaderBreaks(String(teamRow.leader_name || 'Team Leader'));
+      const collegeType = String(teamRow.college_type || '').toLowerCase();
+      const college = collegeType === 'internal'
+        ? 'SIMATS Engineering'
+        : stripHeaderBreaks(String(teamRow.college || 'External College'));
+
+      const memberNames: string[] = [];
+      if (Array.isArray(teamRow.member_details) && teamRow.member_details.length > 0) {
+        for (const m of teamRow.member_details) {
+          const n = stripHeaderBreaks(String((m as { name?: string })?.name || ''));
+          if (n) memberNames.push(n);
+        }
+      } else if (Array.isArray(teamRow.members)) {
+        for (const m of teamRow.members) {
+          const n = stripHeaderBreaks(String(m || ''));
+          if (n) memberNames.push(n);
+        }
+      }
+
+      const rawBasePassUrl = (Deno.env.get('APPS_SCRIPT_URL') || '').trim();
+      const passUrl = /^https:\/\/script\.google\.com\/macros\/s\//i.test(rawBasePassUrl)
+        ? `${rawBasePassUrl}?action=pass&id=${encodeURIComponent(teamId)}`
+        : `https://synorahackathon.netlify.app/?pass=${encodeURIComponent(teamId)}#pass`;
+      const qrImgSrc = `https://quickchart.io/qr?size=350&margin=1&text=${encodeURIComponent(passUrl)}`;
+
+      const membersListHtml = memberNames
+        .map((n, idx) => `<li style="margin-bottom:6px; color:#334155;"><strong>Member ${idx + 1}:</strong> ${escapeHtml(n)}</li>`)
+        .join('');
+
+      const subject = `CRISPR '26 Official Entry Pass & Receipt - Team ${teamName} [${teamId}]`;
+      const htmlBody = `<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"></head>
+<body style="margin:0; padding:0; background-color:#f1f5f9; font-family:'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; color:#1e293b;">
+  <table width="100%" cellpadding="0" cellspacing="0" style="background-color:#f1f5f9; padding:24px 0;">
+    <tr>
+      <td align="center">
+        <table width="100%" cellpadding="0" cellspacing="0" style="max-width:600px; background-color:#ffffff; border-radius:16px; overflow:hidden; box-shadow:0 10px 25px rgba(0,0,0,0.08); border:1px solid #e2e8f0;">
+          <tr>
+            <td style="background: linear-gradient(135deg, #090514 0%, #1e1035 50%, #064e3b 100%); background-color:#090514; padding: 36px 28px; text-align: center;">
+              <div style="font-size: 13px; font-weight: 700; color: #06b6d4; letter-spacing: 2px; text-transform: uppercase; margin-bottom: 8px;">
+                SIMATS Engineering &middot; Department of Medical Biotechnology
+              </div>
+              <h1 style="margin: 0; font-size: 32px; font-weight: 800; color: #ffffff; letter-spacing: -0.5px;">
+                CRISPR '26
+              </h1>
+              <p style="margin: 8px 0 0 0; font-size: 14px; color: #cbd5e1;">
+                National Level Hands-on Workshop &middot; Sponsored by IET
+              </p>
+            </td>
+          </tr>
+          <tr>
+            <td style="padding: 28px 28px 12px 28px;">
+              <div style="display:inline-block; background-color:#ecfdf5; border:1px solid #a7f3d0; color:#065f46; font-size:12px; font-weight:700; padding:4px 12px; border-radius:9999px; text-transform:uppercase; letter-spacing:0.5px; margin-bottom:16px;">
+                &#9989; Registration Verified &middot; ID: ${escapeHtml(teamId)}
+              </div>
+              <h2 style="margin:0 0 12px 0; font-size:20px; color:#0f172a;">
+                Hello ${escapeHtml(leaderName)},
+              </h2>
+              <p style="margin:0; font-size:15px; line-height:1.6; color:#475569;">
+                Congratulations! Your team <strong>${escapeHtml(teamName)}</strong> has been officially confirmed for <strong>CRISPR '26</strong>.
+              </p>
+            </td>
+          </tr>
+          <tr>
+            <td align="center" style="padding: 12px 28px;">
+              <table width="100%" cellpadding="0" cellspacing="0" style="background: linear-gradient(180deg, #f8fafc 0%, #ffffff 100%); border: 2px solid #06b6d4; border-radius: 16px; padding: 20px; text-align: center;">
+                <tr>
+                  <td align="center">
+                    <div style="font-size: 12px; font-weight: 800; color: #0284c7; text-transform: uppercase; letter-spacing: 1.5px; margin-bottom: 4px;">
+                      OFFICIAL VENUE ENTRY PASS
+                    </div>
+                    <div style="font-size: 19px; font-weight: 800; color: #0f172a; margin-bottom: 12px;">
+                      ${escapeHtml(teamName)} <span style="color:#0284c7; font-size:15px;">(${escapeHtml(teamId)})</span>
+                    </div>
+                    <div style="background: #ffffff; padding: 10px; border-radius: 12px; border: 1px solid #cbd5e1; display: inline-block; margin-bottom: 10px;">
+                      <img src="${escapeHtml(qrImgSrc)}" alt="CRISPR 26 Desk QR Pass" width="220" height="220" style="display: block; border-radius: 4px;" />
+                    </div>
+                    <div style="font-size: 13px; font-weight: 700; color: #059669; letter-spacing: 0.5px;">
+                      &#10003; SCAN AT REGISTRATION DESK FOR CHECK-IN
+                    </div>
+                    <div style="margin-top: 8px;">
+                      <a href="${escapeHtml(passUrl)}" target="_blank" style="display:inline-block; background-color:#0284c7; color:#ffffff; font-size:12px; font-weight:700; text-decoration:none; padding:8px 18px; border-radius:6px;">
+                        View Live Web Pass &amp; Attendance Status
+                      </a>
+                    </div>
+                  </td>
+                </tr>
+              </table>
+            </td>
+          </tr>
+          <tr>
+            <td style="padding: 12px 28px;">
+              <table width="100%" cellpadding="0" cellspacing="0" style="background-color: #f8fafc; border-radius: 12px; border: 1px solid #e2e8f0; overflow: hidden;">
+                <tr>
+                  <td colspan="2" style="padding: 12px 16px; background-color: #f1f5f9; border-bottom: 1px solid #e2e8f0; font-size: 13px; font-weight: 700; color: #334155; text-transform: uppercase;">
+                    Registration Summary
+                  </td>
+                </tr>
+                <tr>
+                  <td style="padding: 10px 16px; font-size: 13px; color: #64748b; width: 35%; border-bottom: 1px solid #e2e8f0;">Pass ID</td>
+                  <td style="padding: 10px 16px; font-size: 13px; font-weight: 700; color: #0284c7; border-bottom: 1px solid #e2e8f0;">${escapeHtml(teamId)}</td>
+                </tr>
+                <tr>
+                  <td style="padding: 10px 16px; font-size: 13px; color: #64748b; border-bottom: 1px solid #e2e8f0;">Team Name</td>
+                  <td style="padding: 10px 16px; font-size: 13px; font-weight: 600; color: #0f172a; border-bottom: 1px solid #e2e8f0;">${escapeHtml(teamName)}</td>
+                </tr>
+                <tr>
+                  <td style="padding: 10px 16px; font-size: 13px; color: #64748b; border-bottom: 1px solid #e2e8f0;">College / Inst.</td>
+                  <td style="padding: 10px 16px; font-size: 13px; font-weight: 600; color: #0f172a; border-bottom: 1px solid #e2e8f0;">${escapeHtml(college)}</td>
+                </tr>
+                <tr>
+                  <td style="padding: 10px 16px; font-size: 13px; color: #64748b; border-bottom: 1px solid #e2e8f0;">Workshop Date</td>
+                  <td style="padding: 10px 16px; font-size: 13px; font-weight: 700; color: #0284c7; border-bottom: 1px solid #e2e8f0;">November 20, 2026 &middot; 08:30 AM IST</td>
+                </tr>
+                <tr>
+                  <td style="padding: 10px 16px; font-size: 13px; color: #64748b;">Venue</td>
+                  <td style="padding: 10px 16px; font-size: 13px; font-weight: 600; color: #0f172a;">RB Seminar Hall, SIMATS Engineering, Chennai</td>
+                </tr>
+              </table>
+            </td>
+          </tr>
+          ${membersListHtml ? `<tr><td style="padding: 8px 28px 16px 28px;"><div style="font-size: 13px; font-weight: 700; color: #334155; text-transform: uppercase; margin-bottom: 8px;">Registered Co-Delegates</div><ul style="margin: 0; padding-left: 20px; font-size: 13px; line-height: 1.6;">${membersListHtml}</ul></td></tr>` : ''}
+          <tr>
+            <td style="padding: 0 28px 16px 28px;">
+              <div style="background-color: #f0fdf4; border: 1px solid #86efac; border-radius: 8px; padding: 14px; text-align: left;">
+                <strong style="color: #166534; font-size: 13px; display: block; margin-bottom: 4px;">Mandatory Check-In Requirement</strong>
+                <span style="color: #14532d; font-size: 12.5px; line-height: 1.5;"><strong>All students must bring their official college ID cards</strong> and downloaded digital pass for reception check-in &amp; IET certificate verification.</span>
+              </div>
+            </td>
+          </tr>
+          <tr>
+            <td style="background-color: #0f172a; padding: 24px; text-align: center; color: #94a3b8; font-size: 12px; line-height: 1.5;">
+              <div style="color: #ffffff; font-weight: 700; margin-bottom: 4px;">Department of Medical Biotechnology &middot; SIMATS Engineering</div>
+              <div>Saveetha Nagar, Thandalam, Chennai, Tamil Nadu - 602105</div>
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>`;
+
+      const plainBody =
+        `Dear ${leaderName},\n\n` +
+        `Your team ${teamName} [Pass ID: ${teamId}] is confirmed for CRISPR '26!\n\n` +
+        `Workshop Date: November 20, 2026\n` +
+        `Reporting Time: 08:30 AM IST\n` +
+        `Venue: RB Seminar Hall, SIMATS Engineering, Chennai.\n\n` +
+        `MANDATORY: All students must bring their official physical college ID cards and laptops.\n\n` +
+        `Live Pass Link: ${passUrl}\n\n` +
+        `Department of Medical Biotechnology,\nSIMATS Engineering.`;
+
+      const adminEmails = await resolveAdminRecipients(adminClient);
+      const sendRes = await sendEmail({
+        to: leaderEmail,
+        subject,
+        text: plainBody,
+        html: htmlBody,
+        replyTo: adminEmails[0] || authUser.email,
+        senderName: "CRISPR '26 Organizing Committee",
+      });
+
+      if (!sendRes.ok) {
+        return respond(
+          {
+            ok: false,
+            emailSent: false,
+            message: sendRes.error || 'Email provider rejected dispatch. Check Brevo/Resend/CollegeMailer settings in Supabase.',
+          },
+          502
+        );
+      }
+
+      return respond(
+        {
+          ok: true,
+          emailSent: true,
+          sentTo: leaderEmail,
+          teamId,
+          message: `Official confirmation email resent to ${leaderEmail} (${teamId}).`,
+        },
+        200
+      );
+    }
+
     return respond({ ok: false, message: 'Unknown action.' }, 400);
   } catch (err) {
     console.error('admin-comms error:', err);

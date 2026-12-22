@@ -742,3 +742,24 @@ test('Digital Pass and Contact Admin clearly separate Support Ref SUP- from Pass
   const appSrc = readText('src/App.tsx');
   assert.match(appSrc, /if \(oauthReturn === 'pass'\)/);
 });
+
+test('Organizer Desk supports authenticated resend of exact registration confirmation email', () => {
+  const adminComms = readText('supabase/functions/admin-comms/index.ts');
+  assert.match(adminComms, /action === 'resend_registration_email'/);
+  assert.match(adminComms, /resend_mail_actor/);
+  assert.match(adminComms, /resend_mail_team/);
+  assert.match(adminComms, /Official Entry Pass & Receipt - Team/);
+  assert.match(adminComms, /escapeHtml\(teamId\)/);
+
+  const gs = readText('google-apps-script/Code.gs');
+  assert.match(gs, /action === "resendconfirmation"/);
+  assert.match(gs, /function handleResendConfirmation\(/);
+  assert.match(gs, /sendRegistrationConfirmationEmail\(details\)/);
+
+  const hub = readText('src/components/organizer/RegistrationsHub.tsx');
+  assert.match(hub, /Resend Mail/);
+  assert.match(hub, /onResendEmail/);
+
+  const org = readText('src/components/organizer/OrganizerPortal.tsx');
+  assert.match(org, /handleResendRegistrationEmail/);
+});

@@ -4589,6 +4589,12 @@ function doPost(e) {
       return handleDeleteTeam(ss, mergedParams);
     }
 
+    if (action === "resendconfirmation" || action === "resendemail") {
+      var resendAuth = requireAuthorizedRequest(ADMIN_ROLES, mergedParams, e, postJson);
+      if (!resendAuth.ok) return createJsonResponse({ status: "unauthorized", message: resendAuth.error });
+      return handleResendConfirmation(ss, mergedParams);
+    }
+
     // 3. ACTION: SEND PARTICIPATION CERTIFICATES (Protected: Admin / Verifier)
     if (action === "sendemail") {
       var mailAuth = requireAuthorizedRequest(["superadmin", "admin", "verifier"], mergedParams, e, postJson);
@@ -4741,6 +4747,103 @@ function doPost(e) {
       status: "error",
       message: "Internal server error."
     });
+  }
+}
+
+// ─── ADMIN: RESEND EXACT REGISTRATION CONFIRMATION EMAIL ───────────────
+function handleResendConfirmation(ss, params) {
+  try {
+    params = params || {};
+    var targetId = String(params.teamId || params.id || "").trim().toUpperCase();
+    if (!targetId) {
+      return createJsonResponse({ status: "error", message: "Team ID is required." });
+    }
+
+    var cache = CacheService.getScriptCache();
+    var coolKey = "resend_cd_" + targetId;
+    if (cache.get(coolKey)) {
+      return createJsonResponse({
+        status: "error",
+        message: "Confirmation email was just resent for " + targetId + ". Wait 30 seconds before resending again."
+      });
+    }
+
+    ss = getSpreadsheet(ss);
+    var meta = ss ? findRegistrationSheetAndColumnMap(ss) : null;
+    var sheet = (meta && meta.sheet) ? meta.sheet : (ss ? ss.getSheetByName(CONFIG.REGISTRATIONS_SHEET) : null);
+    var details = null;
+    var matchedRowIdx = -1;
+    var colSentTime = 24;
+    var colEmailStatus = 21;
+
+    if (sheet && sheet.getLastRow() > 1) {
+      var data = sheet.getDataRange().getValues();
+      var headerMap = getHeaderMap(data[0]);
+      colSentTime = headerMap.emailSentTime !== -1 ? headerMap.emailSentTime : 24;
+      colEmailStatus = headerMap.confirmationEmailStatus !== -1 ? headerMap.confirmationEmailStatus : 21;
+      var colId = headerMap.teamId !== -1 ? headerMap.teamId : 0;
+
+      for (var i = 1; i < data.length; i++) {
+        var row = data[i];
+        var rowId = String(row[colId] || "").trim().toUpperCase();
+        if (rowId === targetId) {
+          var membersList = [];
+          if (headerMap.m1Name !== -1 && row[headerMap.m1Name]) membersList.push(String(row[headerMap.m1Name]).trim());
+          if (headerMap.m2Name !== -1 && row[headerMap.m2Name]) membersList.push(String(row[headerMap.m2Name]).trim());
+          if (headerMap.m3Name !== -1 && row[headerMap.m3Name]) membersList.push(String(row[headerMap.m3Name]).trim());
+          var membersStr = membersList.length > 0
+            ? membersList.join(", ")
+            : (headerMap.members !== -1 && row[headerMap.members] ? String(row[headerMap.members]).trim() : "");
+          var regType = (headerMap.regType !== -1 && row[headerMap.regType]) ? String(row[headerMap.regType]).trim() : "INTERNAL";
+          var college = regType.toUpperCase() === "INTERNAL"
+            ? "SIMATS Engineering"
+            : (headerMap.college !== -1 && row[headerMap.college] ? String(row[headerMap.college]).trim() : "External College");
+          var rowRefCode = (headerMap.accessCode !== -1 && row[headerMap.accessCode])
+            ? String(row[headerMap.accessCode]).trim().toUpperCase()
+            : "";
+
+          details = {
+            teamId: targetId,
+            teamName: (headerMap.teamName !== -1 && row[headerMap.teamName]) ? String(row[headerMap.teamName]).trim() : "CRISPR Team",
+            college: college,
+            leaderName: (headerMap.leaderName !== -1 && row[headerMap.leaderName]) ? String(row[headerMap.leaderName]).trim() : "Team Leader",
+            leaderEmail: (headerMap.leaderEmail !== -1 && row[headerMap.leaderEmail]) ? String(row[headerMap.leaderEmail]).trim().toLowerCase() : "",
+            leaderPhone: (headerMap.leaderPhone !== -1 && row[headerMap.leaderPhone]) ? String(row[headerMap.leaderPhone]).trim() : "",
+            membersStr: membersStr,
+            refCode: rowRefCode
+          };
+          matchedRowIdx = i;
+          break;
+        }
+      }
+    }
+
+    if (!details || !details.leaderEmail || details.leaderEmail.indexOf("@") === -1) {
+      return createJsonResponse({ status: "error", message: "Team " + targetId + " was not found in the Google Sheet with a valid email." });
+    }
+
+    var sent = sendRegistrationConfirmationEmail(details);
+    if (!sent) {
+      return createJsonResponse({ status: "error", message: "MailApp/GmailApp could not send the confirmation email. Check Apps Script quota & logs." });
+    }
+
+    cache.put(coolKey, "1", 30);
+    if (sheet && matchedRowIdx >= 1) {
+      try {
+        sheet.getRange(matchedRowIdx + 1, colEmailStatus + 1).setValue("Sent");
+        sheet.getRange(matchedRowIdx + 1, colSentTime + 1).setValue(formatISTDateTime(new Date()));
+      } catch (stampErr) {}
+    }
+
+    return createJsonResponse({
+      status: "success",
+      teamId: targetId,
+      sentTo: details.leaderEmail,
+      message: "Exact official confirmation email resent to " + details.leaderEmail + " (" + targetId + ")."
+    });
+  } catch (err) {
+    Logger.log("❌ handleResendConfirmation error: " + err.toString());
+    return createJsonResponse({ status: "error", message: "Could not resend confirmation email." });
   }
 }
 

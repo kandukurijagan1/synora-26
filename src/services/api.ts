@@ -1744,6 +1744,35 @@ export class SynoraApi {
   }
 
   /**
+   * Organizer Admin: Resend exact official registration confirmation email from Google Sheet (Apps Script OTP sessions)
+   */
+  public static async resendConfirmationEmail(
+    teamId: string,
+    adminKey: string
+  ): Promise<{ success: boolean; message: string }> {
+    try {
+      const params = new URLSearchParams({
+        action: 'resendconfirmation',
+        teamId: teamId.trim().toUpperCase(),
+        sessionToken: adminKey,
+        adminKey,
+      });
+      const res = await fetch(this.getScriptUrl(), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: params.toString(),
+      });
+      const data = await res.json();
+      return {
+        success: Boolean(data && data.status === 'success'),
+        message: data?.message || 'Could not resend confirmation email.',
+      };
+    } catch {
+      return { success: false, message: 'Could not reach Google Sheet mail endpoint.' };
+    }
+  }
+
+  /**
    * Organizer Admin: Send entry pass confirmation email to team
    */
   public static async sendTeamEmail(adminKey: string, target: string): Promise<{ success: boolean; message: string }> {
