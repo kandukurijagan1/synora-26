@@ -18,6 +18,8 @@ import {
   CheckCircle2,
   Clock,
   Trash2,
+  ShieldCheck,
+  Ban,
 } from 'lucide-react';
 import { TeamTicket } from '../../types';
 
@@ -28,9 +30,25 @@ interface RegistrationsHubProps {
   onOpenPass?: (teamId: string) => void;
   onToggleRegEditAccess: (team: TeamTicket) => Promise<void>;
   onDeleteTeam?: (team: TeamTicket) => void;
+  onUpdatePaymentStatus?: (
+    team: TeamTicket,
+    status: 'pending' | 'verified' | 'rejected',
+    note?: string
+  ) => Promise<void>;
 }
 
-type RegFilter = 'all' | 'internal' | 'external' | 'student' | 'faculty' | 'checked_in' | 'pending' | 'edit_open';
+type RegFilter =
+  | 'all'
+  | 'internal'
+  | 'external'
+  | 'student'
+  | 'faculty'
+  | 'checked_in'
+  | 'pending'
+  | 'edit_open'
+  | 'pay_pending'
+  | 'pay_verified'
+  | 'pay_rejected';
 type RegSort = 'newest' | 'oldest' | 'teamName' | 'college' | 'teamSize';
 
 function csvSafeCell(value: unknown): string {
@@ -55,6 +73,7 @@ export const RegistrationsHub: React.FC<RegistrationsHubProps> = ({
   onOpenPass,
   onToggleRegEditAccess,
   onDeleteTeam,
+  onUpdatePaymentStatus,
 }) => {
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState<RegFilter>('all');
@@ -70,6 +89,9 @@ export const RegistrationsHub: React.FC<RegistrationsHubProps> = ({
     let checkedIn = 0;
     let editOpen = 0;
     let totalFees = 0;
+    let payPending = 0;
+    let payVerified = 0;
+    let payRejected = 0;
 
     for (const t of teams) {
       totalDelegates += getMemberCount(t);
@@ -80,6 +102,10 @@ export const RegistrationsHub: React.FC<RegistrationsHubProps> = ({
       if (t.collegeType !== 'internal') {
         totalFees += Number(t.totalFee ?? 0) || 0;
       }
+      const pStatus = t.collegeType === 'internal' ? 'verified' : t.paymentStatus || 'pending';
+      if (pStatus === 'verified') payVerified += 1;
+      else if (pStatus === 'rejected') payRejected += 1;
+      else payPending += 1;
     }
 
     return {
@@ -91,6 +117,9 @@ export const RegistrationsHub: React.FC<RegistrationsHubProps> = ({
       pending: Math.max(0, teams.length - checkedIn),
       editOpen,
       totalFees,
+      payPending,
+      payVerified,
+      payRejected,
     };
   }, [teams]);
 
@@ -104,6 +133,10 @@ export const RegistrationsHub: React.FC<RegistrationsHubProps> = ({
       if (filter === 'checked_in' && !t.checkedIn) return false;
       if (filter === 'pending' && t.checkedIn) return false;
       if (filter === 'edit_open' && !t.registrationEditUnlocked) return false;
+      const pStatus = t.collegeType === 'internal' ? 'verified' : t.paymentStatus || 'pending';
+      if (filter === 'pay_pending' && pStatus !== 'pending') return false;
+      if (filter === 'pay_verified' && pStatus !== 'verified') return false;
+      if (filter === 'pay_rejected' && pStatus !== 'rejected') return false;
 
       if (!q) return true;
       const memberBlob = [
@@ -155,6 +188,8 @@ export const RegistrationsHub: React.FC<RegistrationsHubProps> = ({
       'Leader Designation',
       'Co-Delegates',
       'Fee (INR)',
+      'Payment Status',
+      'Payment Note',
       'Txn / Reg No',
       'Attendance',
       'Problem Statement',
@@ -183,6 +218,8 @@ export const RegistrationsHub: React.FC<RegistrationsHubProps> = ({
         t.leaderDesignation || '',
         membersStr,
         t.collegeType === 'internal' ? 0 : t.totalFee ?? 0,
+        t.collegeType === 'internal' ? 'verified' : t.paymentStatus || 'pending',
+        t.paymentNote || '',
         t.collegeType === 'internal' ? t.internalRegNo || '' : t.txnId || '',
         t.checkedIn ? 'Checked In' : 'Pending',
         t.problemStatement || '',
@@ -212,8 +249,33 @@ export const RegistrationsHub: React.FC<RegistrationsHubProps> = ({
     }
   };
 
+  const handlePaymentAction = async (
+    team: TeamTicket,
+    status: 'pending' | 'verified' | 'rejected'
+  ) => {
+    if (!onUpdatePaymentStatus) return;
+    let note: string | undefined;
+    if (status === 'rejected') {
+      const entered = window.prompt(
+        `Reason for rejecting payment of "${team.teamName}" (${team.teamId}):`,
+        team.paymentNote || 'UTR could not be matched in bank statement'
+      );
+      if (entered === null) return;
+      note = entered.trim() || undefined;
+    }
+    setBusyTeamId(team.teamId);
+    try {
+      await onUpdatePaymentStatus(team, status, note);
+    } finally {
+      setBusyTeamId(null);
+    }
+  };
+
   const filterChips: Array<{ id: RegFilter; label: string }> = [
     { id: 'all', label: `All (${stats.totalTeams})` },
+    { id: 'pay_pending', label: `Pay Pending (${stats.payPending})` },
+    { id: 'pay_verified', label: `Pay Verified (${stats.payVerified})` },
+    { id: 'pay_rejected', label: `Pay Rejected (${stats.payRejected})` },
     { id: 'internal', label: `SIMATS (${stats.internal})` },
     { id: 'external', label: `External (${stats.external})` },
     { id: 'student', label: 'Students' },
@@ -380,6 +442,24 @@ export const RegistrationsHub: React.FC<RegistrationsHubProps> = ({
                       {team.registrationEditUnlocked ? <Unlock className="w-2.5 h-2.5" /> : <Lock className="w-2.5 h-2.5" />}
                       {team.registrationEditUnlocked ? 'Edit Open' : 'Locked'}
                     </span>
+                    {team.collegeType !== 'internal' && (
+                      <span
+                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold border ${
+                          team.paymentStatus === 'verified'
+                            ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35'
+                            : team.paymentStatus === 'rejected'
+                              ? 'bg-rose-500/20 text-rose-200 border-rose-500/45'
+                              : 'bg-amber-500/15 text-amber-200 border-amber-500/35'
+                        }`}
+                        title={team.paymentNote || undefined}
+                      >
+                        {team.paymentStatus === 'verified'
+                          ? 'Pay Verified ✓'
+                          : team.paymentStatus === 'rejected'
+                            ? 'Pay Rejected · Hold'
+                            : 'Pay Pending'}
+                      </span>
+                    )}
                   </div>
 
                   <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-stone-300">
@@ -405,6 +485,34 @@ export const RegistrationsHub: React.FC<RegistrationsHubProps> = ({
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  {onUpdatePaymentStatus && team.collegeType !== 'internal' && (
+                    <>
+                      {team.paymentStatus !== 'verified' && (
+                        <button
+                          type="button"
+                          disabled={busyTeamId === team.teamId}
+                          onClick={() => void handlePaymentAction(team, 'verified')}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold cursor-pointer disabled:opacity-50 bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border-emerald-500/35"
+                          title="Mark payment verified"
+                        >
+                          <ShieldCheck className="w-3 h-3" />
+                          Verify
+                        </button>
+                      )}
+                      {team.paymentStatus !== 'rejected' && (
+                        <button
+                          type="button"
+                          disabled={busyTeamId === team.teamId}
+                          onClick={() => void handlePaymentAction(team, 'rejected')}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold cursor-pointer disabled:opacity-50 bg-rose-500/15 hover:bg-rose-500/25 text-rose-200 border-rose-500/35"
+                          title="Reject payment & place Digital Pass on hold"
+                        >
+                          <Ban className="w-3 h-3" />
+                          Reject
+                        </button>
+                      )}
+                    </>
+                  )}
                   {isMainAdmin && (
                     <button
                       type="button"

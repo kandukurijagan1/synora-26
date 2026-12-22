@@ -67,6 +67,7 @@ import {
   AccessRole,
   unlockProblemStatement,
   setTeamRegistrationEditAccess,
+  setTeamPaymentStatus,
   deleteTeamRegistrationInSupabase,
   fetchTeamProofsFromSupabase,
   searchTeamsInSupabase,
@@ -2594,6 +2595,27 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
                   onOpenPass={onOpenPass}
                   onToggleRegEditAccess={handleToggleRegistrationEditAccess}
                   onDeleteTeam={(team) => setTeamToDelete(team)}
+                  onUpdatePaymentStatus={async (team, status, note) => {
+                    const res = await setTeamPaymentStatus(team.teamId, status, note);
+                    if (!res.ok) {
+                      alert(`Payment update failed: ${res.message}`);
+                      return;
+                    }
+                    soundFX.playSuccess();
+                    setTeams((prev) =>
+                      prev.map((t) =>
+                        t.teamId === team.teamId
+                          ? {
+                              ...t,
+                              paymentStatus: res.paymentStatus || status,
+                              paymentNote: res.paymentNote,
+                              paymentVerifiedBy: res.paymentVerifiedBy,
+                              paymentVerifiedAt: res.paymentVerifiedAt,
+                            }
+                          : t
+                      )
+                    );
+                  }}
                 />
               )}
 

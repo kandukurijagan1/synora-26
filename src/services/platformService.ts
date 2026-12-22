@@ -5,6 +5,7 @@ import {
   EventConfig,
   JudgingRubricItem,
   ProblemStatementItem,
+  UserPing,
 } from '../types';
 import { isPrimaryAdmin, PRIMARY_ADMIN_EMAIL } from './supabaseApi';
 
@@ -1011,21 +1012,64 @@ export async function signOutSupabaseAuth(): Promise<void> {
 export async function heartbeatActiveSession(
   currentView: string,
   registrationStep?: number | null
-): Promise<void> {
-  if (!isSupabaseConfigured || !supabase) return;
+): Promise<UserPing[]> {
+  if (!isSupabaseConfigured || !supabase) return [];
   try {
     const { data: sessData } = await supabase.auth.getSession();
-    if (!sessData?.session?.user) return;
-    await supabase.rpc('heartbeat_active_session', {
+    if (!sessData?.session?.user) return [];
+    const { data, error } = await supabase.rpc('heartbeat_active_session', {
       p_current_view: currentView,
       p_registration_step:
         typeof registrationStep === 'number' && registrationStep >= 1 && registrationStep <= 5
           ? registrationStep
           : null,
     });
+    if (error || !data || typeof data !== 'object') return [];
+    const pings = (data as any).pings;
+    return Array.isArray(pings) ? (pings as UserPing[]) : [];
   } catch {
-    // Non-blocking telemetry (gracefully no-ops before migration 012 is run)
+    return [];
   }
+}
+
+export async function sendUserPing(params: {
+  targetEmail?: string | null;
+  title: string;
+  message: string;
+  level?: 'info' | 'warning' | 'urgent';
+  ttlMinutes?: number;
+}): Promise<{ ok: boolean; message: string }> {
+  if (!isSupabaseConfigured || !supabase) {
+    return { ok: false, message: 'Supabase is not configured.' };
+  }
+  try {
+    const { data, error } = await supabase.rpc('send_user_ping', {
+      p_target_email: params.targetEmail?.trim().toLowerCase() || null,
+      p_title: params.title.trim() || 'Notice from Organizers',
+      p_message: params.message.trim(),
+      p_level: params.level || 'warning',
+      p_ttl_minutes: params.ttlMinutes ?? 15,
+    });
+    if (error) return { ok: false, message: error.message || 'Could not send live ping.' };
+    if (!data || !(data as any).ok) {
+      return { ok: false, message: (data as any)?.message || 'Ping rejected.' };
+    }
+    return {
+      ok: true,
+      message: params.targetEmail
+        ? `Live alert sent to ${params.targetEmail}.`
+        : 'Broadcast alert sent to all logged-in users.',
+    };
+  } catch (err: any) {
+    return { ok: false, message: err?.message || 'Network error sending ping.' };
+  }
+}
+
+export async function dismissUserPing(pingId: string): Promise<void> {
+  if (!isSupabaseConfigured || !supabase || !pingId) return;
+  try {
+    await supabase.rpc('dismiss_user_ping', { p_ping_id: pingId });
+  } catch {}
 }
 
 export async function clearMyActiveSession(): Promise<void> {

@@ -88,6 +88,10 @@ export interface TeamTicket {
   submittedAt?: string;
   submissionEditUnlocked?: boolean;
   registrationEditUnlocked?: boolean;
+  paymentStatus?: 'pending' | 'verified' | 'rejected';
+  paymentNote?: string;
+  paymentVerifiedBy?: string;
+  paymentVerifiedAt?: string;
 }
 
 export interface EventConfig {
@@ -228,5 +232,15 @@ export interface ActiveSessionsSnapshot {
     alreadyRegistered: number;
   };
   sessions: ActiveUserSession[];
+}
+
+export interface UserPing {
+  id: string;
+  targetEmail?: string | null;
+  title: string;
+  message: string;
+  level: 'info' | 'warning' | 'urgent';
+  expiresAt: string;
+  createdAt: string;
 }
 

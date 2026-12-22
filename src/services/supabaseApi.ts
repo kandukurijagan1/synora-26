@@ -123,6 +123,15 @@ export function mapRowToTeamTicket(row: any): TeamTicket {
     submittedAt: row.submitted_at ?? undefined,
     submissionEditUnlocked: Boolean(row.submission_edit_unlocked),
     registrationEditUnlocked: Boolean(row.registration_edit_unlocked),
+    paymentStatus:
+      row.payment_status === 'verified' || row.payment_status === 'rejected'
+        ? row.payment_status
+        : row.college_type === 'internal'
+          ? 'verified'
+          : 'pending',
+    paymentNote: row.payment_note ?? undefined,
+    paymentVerifiedBy: row.payment_verified_by ?? undefined,
+    paymentVerifiedAt: row.payment_verified_at ?? undefined,
   };
 }
 
@@ -215,6 +224,13 @@ export async function registerTeamInSupabase(
 
   if (error) {
     const rawMsg = error.message || '';
+    if (rawMsg.includes('DUPLICATE_UTR')) {
+      return {
+        success: false,
+        message:
+          'DUPLICATE_UTR: This UPI Transaction / UTR ID has already been submitted by another team. Please enter your own unique transaction ID.',
+      };
+    }
     if (
       rawMsg.includes('REGISTRATIONS_CLOSED') ||
       rawMsg.toLowerCase().includes('row-level security policy')
@@ -647,35 +663,68 @@ const TEAM_LIST_COLUMNS_FULL = [
   'submitted_at',
   'submission_edit_unlocked',
   'registration_edit_unlocked',
+  'payment_status',
+  'payment_note',
+  'payment_verified_by',
+  'payment_verified_at',
 ].join(',');
 
-export async function listTeamsFromSupabase(limit = 1000): Promise<TeamTicket[]> {
+// High-speed 12s SWR micro-cache + in-flight request deduplication for roster reads
+let teamsCacheData: TeamTicket[] | null = null;
+let teamsCacheTs = 0;
+let teamsInFlight: Promise<TeamTicket[]> | null = null;
+const TEAMS_CACHE_TTL_MS = 12_000;
+
+export function invalidateTeamsCache(): void {
+  teamsCacheData = null;
+  teamsCacheTs = 0;
+}
+
+export async function listTeamsFromSupabase(limit = 1000, forceRefresh = false): Promise<TeamTicket[]> {
   if (!isSupabaseConfigured || !supabase) return [];
-
-  let res = await supabase
-    .from('teams')
-    .select(TEAM_LIST_COLUMNS_FULL)
-    .order('registered_at', { ascending: false })
-    .limit(limit);
-
-  if (res.error) {
-    res = await supabase
-      .from('teams')
-      .select(TEAM_LIST_COLUMNS_WITH_PWD)
-      .order('registered_at', { ascending: false })
-      .limit(limit);
+  const now = Date.now();
+  if (!forceRefresh && teamsCacheData && now - teamsCacheTs < TEAMS_CACHE_TTL_MS) {
+    return teamsCacheData;
+  }
+  if (!forceRefresh && teamsInFlight) {
+    return teamsInFlight;
   }
 
-  if (res.error && res.error.message.toLowerCase().includes('team_password')) {
-    res = await supabase
+  const run = async (): Promise<TeamTicket[]> => {
+    let res = await supabase!
       .from('teams')
-      .select(TEAM_LIST_COLUMNS)
+      .select(TEAM_LIST_COLUMNS_FULL)
       .order('registered_at', { ascending: false })
       .limit(limit);
-  }
 
-  if (res.error || !res.data) return [];
-  return res.data.map(mapRowToTeamTicket);
+    // Only retry legacy column subsets if Postgres explicitly reports a missing column (42703)
+    if (res.error && (res.error.code === '42703' || res.error.message.toLowerCase().includes('does not exist'))) {
+      res = await supabase!
+        .from('teams')
+        .select(TEAM_LIST_COLUMNS_WITH_PWD)
+        .order('registered_at', { ascending: false })
+        .limit(limit);
+    }
+
+    if (res.error && res.error.message.toLowerCase().includes('team_password')) {
+      res = await supabase!
+        .from('teams')
+        .select(TEAM_LIST_COLUMNS)
+        .order('registered_at', { ascending: false })
+        .limit(limit);
+    }
+
+    if (res.error || !res.data) return [];
+    const mapped = res.data.map(mapRowToTeamTicket);
+    teamsCacheData = mapped;
+    teamsCacheTs = Date.now();
+    return mapped;
+  };
+
+  teamsInFlight = run().finally(() => {
+    teamsInFlight = null;
+  });
+  return teamsInFlight;
 }
 
 /**
@@ -745,6 +794,7 @@ export async function setCheckinInSupabase(
     return { ok: false, queued: true, message: error.message };
   }
 
+  invalidateTeamsCache();
   return { ok: true };
 }
 
@@ -2507,9 +2557,82 @@ export async function deleteTeamRegistrationInSupabase(team: {
     } catch {}
   }
 
+  invalidateTeamsCache();
   return {
     ok: true,
     usedRpc: deletedViaRpc,
     message: `Permanently deleted "${team.teamName || cleanId}" (${cleanId}) from Supabase.`,
   };
+}
+
+// ============================================================================
+// PAYMENT VERIFICATION & DUPLICATE-UTR PRE-CHECK (MIGRATION 013)
+// ============================================================================
+export async function checkUtrAvailable(
+  txnId: string
+): Promise<{ available: boolean; reason?: string }> {
+  const clean = txnId.trim();
+  if (!clean) return { available: false, reason: 'Please enter a UTR / Transaction ID.' };
+  if (!isSupabaseConfigured || !supabase) return { available: true };
+  try {
+    const { data, error } = await supabase.rpc('check_utr_available', {
+      p_txn_id: clean,
+    });
+    if (error || !data || typeof data !== 'object') {
+      // Gracefully fall back to DB trigger enforcement on submit
+      return { available: true };
+    }
+    return {
+      available: Boolean((data as any).available),
+      reason: (data as any).reason ? String((data as any).reason) : undefined,
+    };
+  } catch {
+    return { available: true };
+  }
+}
+
+export async function setTeamPaymentStatus(
+  teamId: string,
+  status: 'pending' | 'verified' | 'rejected',
+  note?: string
+): Promise<{
+  ok: boolean;
+  message: string;
+  paymentStatus?: 'pending' | 'verified' | 'rejected';
+  paymentNote?: string;
+  paymentVerifiedBy?: string;
+  paymentVerifiedAt?: string;
+}> {
+  if (!isSupabaseConfigured || !supabase) {
+    return { ok: false, message: 'Supabase is not configured.' };
+  }
+  try {
+    const { data, error } = await supabase.rpc('set_team_payment_status', {
+      p_team_id: teamId,
+      p_status: status,
+      p_note: note?.trim() || null,
+    });
+    if (error) {
+      return { ok: false, message: error.message || 'Could not update payment status.' };
+    }
+    if (!data || !(data as any).ok) {
+      return { ok: false, message: (data as any)?.message || 'Payment update failed.' };
+    }
+    invalidateTeamsCache();
+    return {
+      ok: true,
+      message:
+        status === 'verified'
+          ? `Marked ${teamId} payment as Verified.`
+          : status === 'rejected'
+            ? `Marked ${teamId} payment as Rejected (Pass placed on hold).`
+            : `Reset ${teamId} payment to Pending.`,
+      paymentStatus: (data as any).paymentStatus,
+      paymentNote: (data as any).paymentNote ?? undefined,
+      paymentVerifiedBy: (data as any).paymentVerifiedBy ?? undefined,
+      paymentVerifiedAt: (data as any).paymentVerifiedAt ?? undefined,
+    };
+  } catch (err: any) {
+    return { ok: false, message: err?.message || 'Network error updating payment status.' };
+  }
 }

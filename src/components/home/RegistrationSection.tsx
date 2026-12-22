@@ -42,6 +42,7 @@ import {
 } from '../../services/platformService';
 import { RegistrationClosed } from './RegistrationClosed';
 import {
+  checkUtrAvailable,
   fetchMyRegisteredTeamFromSupabase,
   updateMyRegisteredTeamInSupabase,
 } from '../../services/supabaseApi';
@@ -146,6 +147,52 @@ export const RegistrationSection: React.FC<RegistrationSectionProps> = ({
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [submittedTeamId, setSubmittedTeamId] = useState<string | null>(null);
   const [stepError, setStepError] = useState<string | null>(null);
+
+  // Auto-save draft state & live duplicate-UTR check state
+  const [draftRestoredBanner, setDraftRestoredBanner] = useState<{ savedAt: number; step: number } | null>(null);
+  const draftHydratedRef = React.useRef<string>('');
+  const [utrCheck, setUtrCheck] = useState<{ status: 'idle' | 'checking' | 'ok' | 'duplicate'; message?: string }>({
+    status: 'idle',
+  });
+
+  const getDraftKey = (email: string) => `synora_reg_draft_v1:${email.trim().toLowerCase()}`;
+
+  const clearSavedDraft = (email?: string) => {
+    const keyEmail = (email ?? verifiedGoogleEmail).trim().toLowerCase();
+    if (!keyEmail) return;
+    try {
+      localStorage.removeItem(getDraftKey(keyEmail));
+    } catch {}
+    setDraftRestoredBanner(null);
+  };
+
+  const resetFormAfterClearDraft = () => {
+    clearSavedDraft();
+    setParticipantCategory('student');
+    setTeamName('');
+    setCollegeName('');
+    setCollegeType('external');
+    setLeaderPhone('');
+    setLeaderDesignation('3rd Year B.Tech / B.Sc / B.E.');
+    setMember1Name('');
+    setMember1Phone('');
+    setMember1Email('');
+    setMember1Year('3rd Year B.Tech / B.Sc / B.E.');
+    setHasMember2(false);
+    setMember2Name('');
+    setMember2Phone('');
+    setMember2Email('');
+    setMember2Year('3rd Year B.Tech / B.Sc / B.E.');
+    setHasMember3(false);
+    setMember3Name('');
+    setMember3Phone('');
+    setMember3Email('');
+    setMember3Year('3rd Year B.Tech / B.Sc / B.E.');
+    setInternalRegNo('');
+    setTxnId('');
+    setUtrCheck({ status: 'idle' });
+    setCurrentStep(1);
+  };
 
   const hydrateEditFormFromTeam = (t: TeamTicket) => {
     setEditTeamName(t.teamName || '');
@@ -292,8 +339,149 @@ export const RegistrationSection: React.FC<RegistrationSectionProps> = ({
     }
   };
 
+  // Restore saved draft for the signed-in Google account (never saves base64 screenshots)
+  useEffect(() => {
+    const email = verifiedGoogleEmail.trim().toLowerCase();
+    if (!email || existingTeam || submittedTeamId) return;
+    if (draftHydratedRef.current === email) return;
+    draftHydratedRef.current = email;
+    try {
+      const raw = localStorage.getItem(getDraftKey(email));
+      if (!raw) return;
+      const d = JSON.parse(raw);
+      if (!d || typeof d !== 'object') return;
+      if (d.participantCategory === 'student' || d.participantCategory === 'faculty') setParticipantCategory(d.participantCategory);
+      if (typeof d.teamName === 'string') setTeamName(d.teamName);
+      if (typeof d.collegeName === 'string') setCollegeName(d.collegeName);
+      if (d.collegeType === 'internal' || d.collegeType === 'external') setCollegeType(d.collegeType);
+      if (typeof d.leaderName === 'string' && d.leaderName.trim()) setLeaderName(d.leaderName);
+      if (typeof d.leaderPhone === 'string') setLeaderPhone(d.leaderPhone);
+      if (typeof d.leaderDesignation === 'string' && d.leaderDesignation) setLeaderDesignation(d.leaderDesignation);
+      if (typeof d.member1Name === 'string') setMember1Name(d.member1Name);
+      if (typeof d.member1Phone === 'string') setMember1Phone(d.member1Phone);
+      if (typeof d.member1Email === 'string') setMember1Email(d.member1Email);
+      if (typeof d.member1Year === 'string' && d.member1Year) setMember1Year(d.member1Year);
+      if (typeof d.hasMember2 === 'boolean') setHasMember2(d.hasMember2);
+      if (typeof d.member2Name === 'string') setMember2Name(d.member2Name);
+      if (typeof d.member2Phone === 'string') setMember2Phone(d.member2Phone);
+      if (typeof d.member2Email === 'string') setMember2Email(d.member2Email);
+      if (typeof d.member2Year === 'string' && d.member2Year) setMember2Year(d.member2Year);
+      if (typeof d.hasMember3 === 'boolean') setHasMember3(d.hasMember3);
+      if (typeof d.member3Name === 'string') setMember3Name(d.member3Name);
+      if (typeof d.member3Phone === 'string') setMember3Phone(d.member3Phone);
+      if (typeof d.member3Email === 'string') setMember3Email(d.member3Email);
+      if (typeof d.member3Year === 'string' && d.member3Year) setMember3Year(d.member3Year);
+      if (typeof d.internalRegNo === 'string') setInternalRegNo(d.internalRegNo);
+      if (typeof d.txnId === 'string') setTxnId(d.txnId);
+      const restoredStep = typeof d.currentStep === 'number' && d.currentStep >= 1 && d.currentStep <= 4 ? d.currentStep : 1;
+      const hasContent = Boolean(d.teamName || d.collegeName || d.leaderPhone || d.member1Name || d.txnId || d.internalRegNo);
+      if (hasContent) {
+        setCurrentStep(restoredStep);
+        setDraftRestoredBanner({ savedAt: Number(d.savedAt || Date.now()), step: restoredStep });
+      }
+    } catch {}
+  }, [verifiedGoogleEmail, existingTeam, submittedTeamId]);
+
+  // Auto-save text fields to localStorage (debounced 400ms; excludes base64 files)
+  useEffect(() => {
+    const email = verifiedGoogleEmail.trim().toLowerCase();
+    if (!email || draftHydratedRef.current !== email || existingTeam || submittedTeamId || teammateNotice) return;
+    const hasAnyInput = Boolean(
+      teamName.trim() ||
+        collegeName.trim() ||
+        leaderPhone.trim() ||
+        member1Name.trim() ||
+        internalRegNo.trim() ||
+        txnId.trim()
+    );
+    if (!hasAnyInput) return;
+    const timer = setTimeout(() => {
+      try {
+        localStorage.setItem(
+          getDraftKey(email),
+          JSON.stringify({
+            savedAt: Date.now(),
+            currentStep: Math.min(currentStep, 4),
+            participantCategory,
+            teamName,
+            collegeName,
+            collegeType,
+            leaderName,
+            leaderPhone,
+            leaderDesignation,
+            member1Name,
+            member1Phone,
+            member1Email,
+            member1Year,
+            hasMember2,
+            member2Name,
+            member2Phone,
+            member2Email,
+            member2Year,
+            hasMember3,
+            member3Name,
+            member3Phone,
+            member3Email,
+            member3Year,
+            internalRegNo,
+            txnId,
+          })
+        );
+      } catch {}
+    }, 400);
+    return () => clearTimeout(timer);
+  }, [
+    verifiedGoogleEmail,
+    existingTeam,
+    submittedTeamId,
+    teammateNotice,
+    currentStep,
+    participantCategory,
+    teamName,
+    collegeName,
+    collegeType,
+    leaderName,
+    leaderPhone,
+    leaderDesignation,
+    member1Name,
+    member1Phone,
+    member1Email,
+    member1Year,
+    hasMember2,
+    member2Name,
+    member2Phone,
+    member2Email,
+    member2Year,
+    hasMember3,
+    member3Name,
+    member3Phone,
+    member3Email,
+    member3Year,
+    internalRegNo,
+    txnId,
+  ]);
+
+  const verifyUtrLive = async (raw: string): Promise<{ ok: boolean; reason?: string }> => {
+    const clean = raw.trim();
+    if (collegeType === 'internal' || !clean) {
+      setUtrCheck({ status: 'idle' });
+      return { ok: true };
+    }
+    setUtrCheck({ status: 'checking' });
+    const res = await checkUtrAvailable(clean);
+    if (!res.available) {
+      const reason = res.reason || 'This UTR is already used by another team.';
+      setUtrCheck({ status: 'duplicate', message: reason });
+      return { ok: false, reason };
+    }
+    setUtrCheck({ status: 'ok', message: 'UTR verified unique & available ✓' });
+    return { ok: true };
+  };
+
   const handleSwitchRegistrationAccount = async () => {
     soundFX.playClick();
+    clearSavedDraft();
+    draftHydratedRef.current = '';
     await signOutSupabaseAuth();
     setVerifiedGoogleEmail('');
     setLeaderEmail('');
@@ -730,12 +918,18 @@ export const RegistrationSection: React.FC<RegistrationSectionProps> = ({
     return true;
   };
 
-  const nextStep = () => {
-    if (validateStep(currentStep)) {
-      soundFX.playClick();
-      setCurrentStep((prev) => Math.min(prev + 1, 5));
-      setStepError(null);
+  const nextStep = async () => {
+    if (!validateStep(currentStep)) return;
+    if (currentStep === 4 && collegeType === 'external') {
+      const check = await verifyUtrLive(txnId);
+      if (!check.ok) {
+        setStepError(check.reason || 'This UPI Transaction / UTR ID is already used by another team.');
+        return;
+      }
     }
+    soundFX.playClick();
+    setCurrentStep((prev) => Math.min(prev + 1, 5));
+    setStepError(null);
   };
 
   const prevStep = () => {
@@ -828,6 +1022,7 @@ export const RegistrationSection: React.FC<RegistrationSectionProps> = ({
     setIsSubmitting(false);
 
     if (result.success && result.teamId) {
+      clearSavedDraft();
       setSubmittedTeamId(result.teamId);
       void loadExistingTeamForSignedInUser(false);
       // Scroll back to the top of #register so the Pass ID, Google Calendar, WhatsApp & guide are immediately visible
@@ -1302,8 +1497,35 @@ export const RegistrationSection: React.FC<RegistrationSectionProps> = ({
                   <span className="px-3 py-1 rounded-full text-xs font-semibold border bg-white/5 text-gray-200 border-white/10 uppercase">
                     {existingTeam.collegeType === 'internal' ? 'SIMATS Internal' : 'External'} · {existingTeam.participantCategory || 'student'}
                   </span>
+                  {existingTeam.collegeType !== 'internal' && (
+                    <span
+                      className={`px-3 py-1 rounded-full text-xs font-semibold border ${
+                        existingTeam.paymentStatus === 'verified'
+                          ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35'
+                          : existingTeam.paymentStatus === 'rejected'
+                            ? 'bg-rose-500/20 text-rose-200 border-rose-500/45'
+                            : 'bg-amber-500/15 text-amber-200 border-amber-500/35'
+                      }`}
+                    >
+                      {existingTeam.paymentStatus === 'verified'
+                        ? 'Payment Verified ✓'
+                        : existingTeam.paymentStatus === 'rejected'
+                          ? 'Payment Rejected · On Hold'
+                          : 'Payment Review Pending'}
+                    </span>
+                  )}
                 </div>
               </div>
+
+              {existingTeam.collegeType !== 'internal' && existingTeam.paymentStatus === 'rejected' && (
+                <div className="p-3.5 rounded-2xl bg-rose-950/50 border border-rose-500/45 text-xs text-rose-100">
+                  <strong className="text-rose-200 block mb-0.5">Payment Rejected — Digital Pass On Hold</strong>
+                  <span>
+                    {existingTeam.paymentNote ? `Reason: ${existingTeam.paymentNote}. ` : ''}
+                    Contact the organizers with your payment receipt and UTR to resolve verification.
+                  </span>
+                </div>
+              )}
 
               {editFeedback && (
                 <div className="p-3 rounded-xl bg-cyan-500/10 border border-cyan-500/30 text-cyan-200 text-xs flex items-center gap-2">
@@ -1769,6 +1991,30 @@ export const RegistrationSection: React.FC<RegistrationSectionProps> = ({
                 <span>Switch account</span>
               </button>
             </div>
+
+            {draftRestoredBanner && (
+              <div className="px-5 py-2 bg-cyan-950/40 border-b border-cyan-500/30 flex flex-wrap items-center justify-between gap-2 text-[11px] text-cyan-100">
+                <span>
+                  Draft restored automatically (Step {draftRestoredBanner.step}) — re-attach screenshot/ID if needed before final submit.
+                </span>
+                <div className="flex items-center gap-3">
+                  <button
+                    type="button"
+                    onClick={resetFormAfterClearDraft}
+                    className="font-semibold text-rose-300 hover:text-rose-200 cursor-pointer"
+                  >
+                    Clear Draft
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDraftRestoredBanner(null)}
+                    className="font-semibold text-cyan-300 hover:text-white cursor-pointer"
+                  >
+                    Dismiss
+                  </button>
+                </div>
+              </div>
+            )}
             
             {/* Step Progress Indicators Header */}
             <div className="p-5 bg-[#0a0518] border-b border-white/10">
@@ -2633,11 +2879,30 @@ export const RegistrationSection: React.FC<RegistrationSectionProps> = ({
                     <input
                       type="text"
                       value={txnId}
-                      onChange={(e) => setTxnId(e.target.value)}
+                      onChange={(e) => {
+                        setTxnId(e.target.value);
+                        if (utrCheck.status !== 'idle') setUtrCheck({ status: 'idle' });
+                      }}
+                      onBlur={(e) => void verifyUtrLive(e.target.value)}
                       placeholder="Enter UPI Transaction / UTR / Reference ID"
-                      className="w-full px-4 py-3 rounded-xl bg-white/[0.04] border border-white/10 text-white text-sm focus:outline-none focus:border-amber-400 font-mono transition"
+                      className={`w-full px-4 py-3 rounded-xl bg-white/[0.04] border text-white text-sm focus:outline-none font-mono transition ${
+                        utrCheck.status === 'duplicate'
+                          ? 'border-rose-500 focus:border-rose-400'
+                          : utrCheck.status === 'ok'
+                            ? 'border-emerald-500 focus:border-emerald-400'
+                            : 'border-white/10 focus:border-amber-400'
+                      }`}
                       required
                     />
+                    {utrCheck.status === 'checking' && (
+                      <p className="text-[11px] text-cyan-300 mt-1">Checking UTR uniqueness...</p>
+                    )}
+                    {utrCheck.status === 'ok' && (
+                      <p className="text-[11px] text-emerald-300 mt-1">{utrCheck.message}</p>
+                    )}
+                    {utrCheck.status === 'duplicate' && (
+                      <p className="text-[11px] text-rose-300 font-semibold mt-1">{utrCheck.message}</p>
+                    )}
                   </div>
 
                   {/* Screenshot Upload with Local Canvas Compression */}

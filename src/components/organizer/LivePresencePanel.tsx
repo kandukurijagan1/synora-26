@@ -1,19 +1,24 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Activity,
   AlertTriangle,
+  BellRing,
   CheckCircle2,
   CreditCard,
   Phone,
   RefreshCw,
   Search,
+  Send,
   Shield,
   ShieldCheck,
   Users,
+  X,
 } from 'lucide-react';
 import { ActiveSessionsSnapshot, ActiveUserSession, TeamTicket } from '../../types';
 import {
   fetchActiveSessions,
+  sendUserPing,
   signInWithSupabaseGoogleOAuth,
 } from '../../services/platformService';
 import { isPrimaryAdmin } from '../../services/supabaseApi';
@@ -86,6 +91,13 @@ export const LivePresencePanel: React.FC<LivePresencePanelProps> = ({
   const [search, setSearch] = useState<string>('');
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const [lastSyncedAt, setLastSyncedAt] = useState<Date | null>(null);
+  const [pingTarget, setPingTarget] = useState<{ email: string | null; label: string; isPayment?: boolean } | null>(null);
+  const [pingTitle, setPingTitle] = useState('Notice from Organizers');
+  const [pingMsg, setPingMsg] = useState('');
+  const [pingLevel, setPingLevel] = useState<'info' | 'warning' | 'urgent'>('warning');
+  const [pingTtl, setPingTtl] = useState(15);
+  const [pingSending, setPingSending] = useState(false);
+  const [pingFeedback, setPingFeedback] = useState<string | null>(null);
   const [snapshot, setSnapshot] = useState<ActiveSessionsSnapshot>({
     ok: true,
     windowSeconds: 300,
@@ -198,6 +210,47 @@ export const LivePresencePanel: React.FC<LivePresencePanelProps> = ({
     };
   }, [enriched]);
 
+  const openPingModal = (target: { email: string | null; label: string; isPayment?: boolean }) => {
+    setPingTarget(target);
+    setPingFeedback(null);
+    if (target.email && target.isPayment) {
+      setPingTitle('Payment Support Notice');
+      setPingMsg('We see you are on the Payment step — take 3–5 minutes to complete your transfer and upload the screenshot. Registration is held open briefly.');
+      setPingLevel('warning');
+      setPingTtl(15);
+    } else if (!target.email) {
+      setPingTitle('Registration Closing Soon');
+      setPingMsg('Registrations will close in 5 minutes. If you are currently paying, please finish submitting your UTR & screenshot now.');
+      setPingLevel('urgent');
+      setPingTtl(10);
+    } else {
+      setPingTitle('Message from Organizers');
+      setPingMsg('');
+      setPingLevel('info');
+      setPingTtl(15);
+    }
+  };
+
+  const handleSendPingSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!pingTarget || !pingMsg.trim()) return;
+    setPingSending(true);
+    const res = await sendUserPing({
+      targetEmail: pingTarget.email,
+      title: pingTitle,
+      message: pingMsg,
+      level: pingLevel,
+      ttlMinutes: pingTtl,
+    });
+    setPingSending(false);
+    setPingFeedback(res.message);
+    if (res.ok) {
+      setTimeout(() => {
+        setPingTarget(null);
+      }, 900);
+    }
+  };
+
   const filteredRows = useMemo(() => {
     const q = search.trim().toLowerCase();
     return enriched.filter((s) => {
@@ -293,6 +346,14 @@ export const LivePresencePanel: React.FC<LivePresencePanelProps> = ({
             <option value={300}>Last 5 mins</option>
             <option value={900}>Last 15 mins</option>
           </select>
+          <button
+            type="button"
+            onClick={() => openPingModal({ email: null, label: 'All Logged-In Users' })}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 border border-amber-500/40 text-xs font-semibold cursor-pointer"
+          >
+            <BellRing className="w-3.5 h-3.5" />
+            Broadcast Alert
+          </button>
           <button
             type="button"
             disabled={loading}
@@ -492,15 +553,36 @@ export const LivePresencePanel: React.FC<LivePresencePanelProps> = ({
                           )}
                         </td>
                         <td className="py-2.5 px-3 text-right font-mono text-[11px] text-slate-400 whitespace-nowrap">
-                          <div className="text-slate-200">{formatSecondsAgo(s.liveSecondsAgo)}</div>
-                          <div className="text-[10px] text-slate-500">
-                            {s.lastSeenAt
-                              ? new Date(s.lastSeenAt).toLocaleTimeString([], {
-                                  hour: '2-digit',
-                                  minute: '2-digit',
-                                  second: '2-digit',
-                                })
-                              : ''}
+                          <div className="flex items-center justify-end gap-2">
+                            {!s.isStaff && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  openPingModal({
+                                    email: s.email,
+                                    label: s.fullName || s.email,
+                                    isPayment: s.inPaymentRisk,
+                                  })
+                                }
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-amber-500/15 hover:bg-amber-500/25 text-amber-200 border border-amber-500/35 text-[10px] font-sans font-semibold cursor-pointer"
+                                title="Send instant popup alert to this user"
+                              >
+                                <Send className="w-2.5 h-2.5" />
+                                Ping
+                              </button>
+                            )}
+                            <div>
+                              <div className="text-slate-200">{formatSecondsAgo(s.liveSecondsAgo)}</div>
+                              <div className="text-[10px] text-slate-500">
+                                {s.lastSeenAt
+                                  ? new Date(s.lastSeenAt).toLocaleTimeString([], {
+                                      hour: '2-digit',
+                                      minute: '2-digit',
+                                      second: '2-digit',
+                                    })
+                                  : ''}
+                              </div>
+                            </div>
                           </div>
                         </td>
                       </tr>
@@ -512,6 +594,146 @@ export const LivePresencePanel: React.FC<LivePresencePanelProps> = ({
           )}
         </>
       )}
+
+      {/* Portaled Live Ping / Broadcast Composer Modal */}
+      {pingTarget &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            className="fixed inset-0 z-[110] flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
+            onClick={() => setPingTarget(null)}
+          >
+            <div
+              className="max-w-md w-full rounded-2xl bg-slate-900 border border-amber-500/40 shadow-2xl overflow-hidden"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-center justify-between px-5 py-3.5 bg-amber-950/35 border-b border-amber-500/30">
+                <div className="flex items-center gap-2 text-amber-200 font-semibold text-sm">
+                  <BellRing className="w-4 h-4 text-amber-400" />
+                  <span>{pingTarget.email ? `Ping ${pingTarget.label}` : 'Broadcast Live Alert'}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setPingTarget(null)}
+                  className="p-1 rounded-lg hover:bg-white/10 text-slate-300 cursor-pointer"
+                  aria-label="Close ping modal"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              <form onSubmit={(e) => void handleSendPingSubmit(e)} className="p-5 space-y-3 text-xs">
+                <div className="text-[11px] text-slate-400">
+                  Target:{' '}
+                  <strong className="font-mono text-white">
+                    {pingTarget.email || 'All signed-in users'}
+                  </strong>
+                  <span className="block text-[10px] text-slate-500 mt-0.5">
+                    Appears automatically on their next heartbeat (within ~60s) with a Dismiss button.
+                  </span>
+                </div>
+
+                {!pingTarget.email && (
+                  <div className="flex flex-wrap gap-1.5">
+                    {[10, 5, 2].map((mins) => (
+                      <button
+                        key={mins}
+                        type="button"
+                        onClick={() => {
+                          setPingTitle(`Registration Closing in ${mins} Mins`);
+                          setPingMsg(
+                            `Online registrations will close in ${mins} minutes. If you are completing payment, finish uploading your UTR & screenshot now.`
+                          );
+                          setPingLevel('urgent');
+                          setPingTtl(mins + 5);
+                        }}
+                        className="px-2.5 py-1 rounded-full bg-rose-500/20 hover:bg-rose-500/30 text-rose-200 border border-rose-500/40 text-[10px] font-semibold cursor-pointer"
+                      >
+                        Closing in {mins}m
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                <div>
+                  <label className="text-slate-400 block mb-1">Title</label>
+                  <input
+                    type="text"
+                    required
+                    maxLength={80}
+                    value={pingTitle}
+                    onChange={(e) => setPingTitle(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-white"
+                  />
+                </div>
+                <div>
+                  <label className="text-slate-400 block mb-1">Message</label>
+                  <textarea
+                    required
+                    rows={3}
+                    maxLength={400}
+                    value={pingMsg}
+                    onChange={(e) => setPingMsg(e.target.value)}
+                    placeholder="Type a short clear message..."
+                    className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-white"
+                  />
+                </div>
+                <div className="grid grid-cols-2 gap-2.5">
+                  <div>
+                    <label className="text-slate-400 block mb-1">Urgency</label>
+                    <select
+                      value={pingLevel}
+                      onChange={(e) => setPingLevel(e.target.value as 'info' | 'warning' | 'urgent')}
+                      className="w-full px-2.5 py-2 rounded-lg bg-slate-950 border border-slate-700 text-white"
+                    >
+                      <option value="info">Info (Cyan)</option>
+                      <option value="warning">Notice (Amber)</option>
+                      <option value="urgent">Urgent (Red)</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="text-slate-400 block mb-1">Expires After</label>
+                    <select
+                      value={pingTtl}
+                      onChange={(e) => setPingTtl(Number(e.target.value))}
+                      className="w-full px-2.5 py-2 rounded-lg bg-slate-950 border border-slate-700 text-white"
+                    >
+                      <option value={5}>5 minutes</option>
+                      <option value={10}>10 minutes</option>
+                      <option value={15}>15 minutes</option>
+                      <option value={30}>30 minutes</option>
+                      <option value={60}>1 hour</option>
+                    </select>
+                  </div>
+                </div>
+
+                {pingFeedback && (
+                  <div className="p-2.5 rounded-lg bg-emerald-950/40 border border-emerald-500/35 text-emerald-200 text-[11px]">
+                    {pingFeedback}
+                  </div>
+                )}
+
+                <div className="flex justify-end gap-2 pt-2 border-t border-slate-800">
+                  <button
+                    type="button"
+                    onClick={() => setPingTarget(null)}
+                    className="px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={pingSending}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold disabled:opacity-50 cursor-pointer"
+                  >
+                    <Send className="w-3.5 h-3.5" />
+                    {pingSending ? 'Sending...' : 'Send Live Alert'}
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>,
+          document.body
+        )}
     </div>
   );
 };

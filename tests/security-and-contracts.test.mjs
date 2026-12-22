@@ -430,3 +430,15 @@ test('Migration 012 enforces registration_open server-side and locks down live p
   const appsScriptPostIdx = regMethodSrc.indexOf('fetch(this.getScriptUrl()');
   assert.ok(gateIdx > 0 && appsScriptPostIdx > 0 && gateIdx < appsScriptPostIdx, 'registerTeam must check registration_open before posting to Apps Script');
 });
+
+test('Migration 013 enforces duplicate-UTR lock, payment verify RBAC, and piggybacked live pings', () => {
+  const sql = readText('supabase/migrations/013_payments_pings_and_speed.sql');
+  assert.match(sql, /trg_prevent_duplicate_utr/);
+  assert.match(sql, /DUPLICATE_UTR/);
+  assert.match(sql, /set_team_payment_status/);
+  assert.match(sql, /revoke all on table public\.user_pings from public, anon, authenticated/i);
+  assert.match(sql, /send_user_ping/);
+  assert.match(sql, /'pings', v_pings/);
+  assert.match(sql, /idx_teams_norm_txn_id/);
+  assert.match(sql, /idx_teams_registered_at_desc/);
+});

@@ -826,8 +826,8 @@ export const DigitalPassView: React.FC<DigitalPassViewProps> = ({
                   {/* Pass Middle Body */}
                   <div className="grid grid-cols-1 md:grid-cols-12 gap-6 items-center">
                     <div className="md:col-span-8 space-y-4">
-                      {/* Delegate Registration ID */}
-                      <div className="flex items-center gap-3">
+                      {/* Delegate Registration ID & Payment Verification Status */}
+                      <div className="flex flex-wrap items-center gap-2.5">
                         <span className="text-xs text-gray-400 uppercase font-mono">Pass ID:</span>
                         <button
                           type="button"
@@ -837,7 +837,34 @@ export const DigitalPassView: React.FC<DigitalPassViewProps> = ({
                           <span>{ticket.teamId}</span>
                           {copiedId ? <Check className="w-3.5 h-3.5 text-amber-400" /> : <Copy className="w-3.5 h-3.5 text-gray-400" />}
                         </button>
+                        {ticket.collegeType !== 'internal' && ticket.paymentStatus === 'rejected' ? (
+                          <span className="px-2.5 py-1 rounded-full text-[10px] font-bold bg-rose-500/20 text-rose-200 border border-rose-400/50">
+                            Payment Rejected · Pass On Hold
+                          </span>
+                        ) : ticket.paymentStatus === 'verified' ? (
+                          <span className="px-2.5 py-1 rounded-full text-[10px] font-bold bg-emerald-500/15 text-emerald-300 border border-emerald-400/40">
+                            Payment Verified ✓
+                          </span>
+                        ) : ticket.collegeType !== 'internal' ? (
+                          <span className="px-2.5 py-1 rounded-full text-[10px] font-semibold bg-amber-500/15 text-amber-200 border border-amber-400/35">
+                            Payment Review Pending
+                          </span>
+                        ) : null}
                       </div>
+
+                      {ticket.collegeType !== 'internal' && ticket.paymentStatus === 'rejected' && (
+                        <div className="p-3 rounded-xl bg-rose-950/60 border border-rose-500/50 text-xs text-rose-100">
+                          <strong className="text-rose-200 block mb-0.5">
+                            Your entry pass is temporarily on hold
+                          </strong>
+                          <span>
+                            {ticket.paymentNote
+                              ? `Reason: ${ticket.paymentNote}. `
+                              : 'Your payment could not be verified. '}
+                            Please contact the organizers immediately with your payment screenshot &amp; UTR.
+                          </span>
+                        </div>
+                      )}
 
                       {/* Team / Delegate Name */}
                       <div>
@@ -896,14 +923,25 @@ export const DigitalPassView: React.FC<DigitalPassViewProps> = ({
                           <img
                             src={passQrDataUrl}
                             alt="Delegate Entry QR Code"
-                            className="w-full h-full object-contain"
+                            className={`w-full h-full object-contain ${
+                              ticket.collegeType !== 'internal' && ticket.paymentStatus === 'rejected'
+                                ? 'blur-md opacity-30'
+                                : ''
+                            }`}
                           />
                         ) : (
                           <div className="w-full h-full flex items-center justify-center text-xs text-gray-500 animate-pulse">
                             Loading QR...
                           </div>
                         )}
-                        <div className="absolute inset-x-0 h-1 bg-orange-400 shadow-[0_0_10px_rgba(249,115,22,0.9)] animate-bounce pointer-events-none" />
+                        {ticket.collegeType !== 'internal' && ticket.paymentStatus === 'rejected' ? (
+                          <div className="absolute inset-0 flex flex-col items-center justify-center bg-rose-950/85 text-rose-100 text-[10px] font-bold uppercase text-center px-2">
+                            <Lock className="w-5 h-5 text-rose-300 mb-1" />
+                            <span>Pass On Hold</span>
+                          </div>
+                        ) : (
+                          <div className="absolute inset-x-0 h-1 bg-orange-400 shadow-[0_0_10px_rgba(249,115,22,0.9)] animate-bounce pointer-events-none" />
+                        )}
                       </div>
 
                       <div className="text-[10px] font-mono text-amber-400 font-bold mt-3 flex items-center gap-1">
@@ -989,8 +1027,9 @@ export const DigitalPassView: React.FC<DigitalPassViewProps> = ({
                 <div className="flex flex-wrap items-center gap-2.5">
                   <button
                     type="button"
+                    disabled={ticket.collegeType !== 'internal' && ticket.paymentStatus === 'rejected'}
                     onClick={downloadPDF}
-                    className="px-4 py-2.5 rounded-xl font-bold text-xs bg-white/10 hover:bg-white/15 text-white border border-white/15 transition flex items-center gap-2 cursor-pointer"
+                    className="px-4 py-2.5 rounded-xl font-bold text-xs bg-white/10 hover:bg-white/15 text-white border border-white/15 transition flex items-center gap-2 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                   >
                     <Download className="w-4 h-4 text-amber-400" />
                     <span>Download A6 PDF Badge</span>
@@ -998,8 +1037,9 @@ export const DigitalPassView: React.FC<DigitalPassViewProps> = ({
 
                   <button
                     type="button"
+                    disabled={ticket.collegeType !== 'internal' && ticket.paymentStatus === 'rejected'}
                     onClick={downloadSocialCard}
-                    className="px-4 py-2.5 rounded-xl font-bold text-xs bg-red-600/30 hover:bg-red-600/50 text-red-200 border border-red-400/40 transition flex items-center gap-2 cursor-pointer"
+                    className="px-4 py-2.5 rounded-xl font-bold text-xs bg-red-600/30 hover:bg-red-600/50 text-red-200 border border-red-400/40 transition flex items-center gap-2 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                   >
                     <Share2 className="w-4 h-4 text-red-300" />
                     <span>Share Attending Card (PNG)</span>

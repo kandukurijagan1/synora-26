@@ -15,10 +15,12 @@ import { ContactSection } from './components/home/ContactSection';
 import { TermsModal } from './components/home/TermsModal';
 import { Footer } from './components/layout/Footer';
 import { LiveAnnouncementBanner } from './components/home/LiveAnnouncementBanner';
+import { LivePingOverlay } from './components/common/LivePingOverlay';
 import { ErrorBoundary } from './components/common/ErrorBoundary';
 import { Ticket, Loader2 } from 'lucide-react';
 import { soundFX } from './utils/audio';
 import { fetchEventConfig, heartbeatActiveSession } from './services/platformService';
+import { UserPing } from './types';
 
 // Route-level code splitting keeps the landing page fast for 500+ concurrent visitors
 const DigitalPassView = lazy(() =>
@@ -54,17 +56,21 @@ export const App: React.FC = () => {
   const [selectedPassEmail, setSelectedPassEmail] = useState<string>('');
   const [teamPortalEnabled, setTeamPortalEnabled] = useState<boolean>(false);
   const [registrationStep, setRegistrationStep] = useState<number | null>(null);
+  const [activePings, setActivePings] = useState<UserPing[]>([]);
 
-  // Zero-WebSocket presence heartbeat for signed-in users (55-65s jittered; safe for 500+ users)
+  // Zero-WebSocket presence heartbeat + piggybacked live pings (55-65s jittered; safe for 500+ users)
   useEffect(() => {
     const viewForPresence = registrationStep !== null && activeView === 'home' ? 'register' : activeView;
     const stepForPresence = viewForPresence === 'register' ? registrationStep : null;
+    let active = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let interval: ReturnType<typeof setInterval> | undefined;
 
     const sendBeat = () => {
       if (document.hidden) return;
-      void heartbeatActiveSession(viewForPresence, stepForPresence);
+      void heartbeatActiveSession(viewForPresence, stepForPresence).then((pings) => {
+        if (active) setActivePings(pings);
+      });
     };
 
     timer = setTimeout(sendBeat, 800);
@@ -77,6 +83,7 @@ export const App: React.FC = () => {
     document.addEventListener('visibilitychange', onVis);
 
     return () => {
+      active = false;
       if (timer) clearTimeout(timer);
       if (interval) clearInterval(interval);
       document.removeEventListener('visibilitychange', onVis);
@@ -278,6 +285,11 @@ export const App: React.FC = () => {
       </main>
 
       <TermsModal isOpen={isTermsOpen} onClose={() => setIsTermsOpen(false)} />
+
+      <LivePingOverlay
+        pings={activePings}
+        onDismiss={(id) => setActivePings((prev) => prev.filter((p) => p.id !== id))}
+      />
 
       {!hideChrome && (
         <Footer
