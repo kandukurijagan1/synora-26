@@ -1,0 +1,21 @@
+{
+  "name": "CRISPR '26 — Event, Judging & Certificate Platform",
+  "short_name": "CRISPR '26",
+  "description": "Unified event registration, offline QR check-in, team portal, mentor help queue, multi-judge evaluation, live stage leaderboard, and winner-badged certificates.",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#020617",
+  "theme_color": "#0f172a",
+  "icons": [
+    {
+      "src": "./logo.jpg",
+      "sizes": "192x192",
+      "type": "image/jpeg"
+    },
+    {
+      "src": "./logo.jpg",
+      "sizes": "512x512",
+      "type": "image/jpeg"
+    }
+  ]
+}

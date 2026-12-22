@@ -1,0 +1,999 @@
+import { supabase, isSupabaseConfigured } from './supabaseClient';
+import { EVENT_DETAILS } from '../data/hackathonData';
+import {
+  EventConfig,
+  JudgingRubricItem,
+  ProblemStatementItem,
+} from '../types';
+import { isPrimaryAdmin, PRIMARY_ADMIN_EMAIL } from './supabaseApi';
+
+// ============================================================================
+// DEFAULT FALLBACKS (Used instantly before migration SQL is executed)
+// ============================================================================
+export const DEFAULT_EVENT_CONFIG: EventConfig = {
+  id: 'default',
+  eventName: EVENT_DETAILS.name,
+  eventTitle: EVENT_DETAILS.title,
+  eventSubtitle: EVENT_DETAILS.subtitle,
+  institution: EVENT_DETAILS.institution,
+  department: EVENT_DETAILS.department,
+  sponsorFull: EVENT_DETAILS.sponsorFull,
+  venue: EVENT_DETAILS.venue,
+  eventDate: EVENT_DETAILS.eventDate,
+  dateFormatted: EVENT_DETAILS.dateFormatted,
+  studentFee: EVENT_DETAILS.studentFee,
+  facultyFee: EVENT_DETAILS.facultyFee,
+  registrationOpen: true,
+  leaderboardFrozen: false,
+  certificateTemplateUrl: '/certificate-template.png',
+  whatsappGroupUrl: EVENT_DETAILS.whatsappGroupUrl,
+  activeRound: 'finals',
+  projectSubmissionEnabled: false,
+  teamPortalEnabled: false,
+};
+
+export const DEFAULT_PROBLEM_STATEMENTS: ProblemStatementItem[] = [
+  {
+    code: 'PS-01',
+    title: 'AI-Driven Early Disease Screening & Diagnostics',
+    description: 'Build an ML/AI pipeline for early biomarker or imaging-based screening.',
+    track: 'Healthcare AI',
+    maxTeams: 25,
+    active: true,
+    sortOrder: 1,
+  },
+  {
+    code: 'PS-02',
+    title: 'Smart Campus Energy & Sustainability Optimizer',
+    description: 'Monitor and reduce campus energy/water waste with data-driven automation.',
+    track: 'Sustainability',
+    maxTeams: 25,
+    active: true,
+    sortOrder: 2,
+  },
+  {
+    code: 'PS-03',
+    title: 'Real-Time Fake News & Deepfake Verification',
+    description: 'Detect manipulated media or misinformation claims with explainable scoring.',
+    track: 'Trust & Safety',
+    maxTeams: 25,
+    active: true,
+    sortOrder: 3,
+  },
+  {
+    code: 'PS-04',
+    title: 'Assistive Tech for Visually / Hearing Impaired',
+    description: 'Create accessible tools for navigation, speech, or real-time captioning.',
+    track: 'Accessibility',
+    maxTeams: 25,
+    active: true,
+    sortOrder: 4,
+  },
+  {
+    code: 'PS-05',
+    title: 'Automated Crop Health & Precision Agriculture',
+    description: 'Diagnose plant diseases and suggest targeted interventions for farmers.',
+    track: 'AgriTech',
+    maxTeams: 25,
+    active: true,
+    sortOrder: 5,
+  },
+  {
+    code: 'PS-06',
+    title: 'Open Innovation (Custom Problem Statement)',
+    description: 'Propose and solve a high-impact real-world engineering or biotech problem.',
+    track: 'Open Track',
+    maxTeams: 50,
+    active: true,
+    sortOrder: 6,
+  },
+];
+
+export const DEFAULT_JUDGING_RUBRICS: JudgingRubricItem[] = [
+  {
+    id: 'rub-innov',
+    key: 'innovation',
+    label: 'Innovation',
+    description: 'Originality, novelty, and depth of solution',
+    maxScore: 25,
+    weight: 1,
+    sortOrder: 1,
+    active: true,
+  },
+  {
+    id: 'rub-exec',
+    key: 'execution',
+    label: 'Execution',
+    description: 'Working prototype quality, engineering & completeness',
+    maxScore: 25,
+    weight: 1,
+    sortOrder: 2,
+    active: true,
+  },
+  {
+    id: 'rub-pitch',
+    key: 'presentation',
+    label: 'Presentation',
+    description: 'Clarity of demo, pitch structure & Q&A',
+    maxScore: 25,
+    weight: 1,
+    sortOrder: 3,
+    active: true,
+  },
+  {
+    id: 'rub-impact',
+    key: 'impact',
+    label: 'Impact',
+    description: 'Real-world feasibility, scalability & societal value',
+    maxScore: 25,
+    weight: 1,
+    sortOrder: 4,
+    active: true,
+  },
+];
+
+const LOCAL_EVENT_CONFIG_KEY = 'synora_event_config_v1';
+const LOCAL_PS_KEY = 'synora_problem_statements_v1';
+const LOCAL_RUBRICS_KEY = 'synora_judging_rubrics_v1';
+const LOCAL_EMAIL_LOG_KEY = 'synora_email_emailed_map_v1';
+
+// In-memory TTL cache + in-flight request deduplication to prevent burst stampedes (500+ users)
+function createTtlCache<T>(ttlMs: number) {
+  let entry: { value: T; expiresAt: number } | null = null;
+  let inFlight: Promise<T> | null = null;
+  return {
+    get(): T | null {
+      if (entry && entry.expiresAt > Date.now()) return entry.value;
+      return null;
+    },
+    set(value: T): void {
+      entry = { value, expiresAt: Date.now() + ttlMs };
+    },
+    clear(): void {
+      entry = null;
+    },
+    async run(fetcher: () => Promise<T>, forceRefresh = false): Promise<T> {
+      if (!forceRefresh) {
+        const hit = this.get();
+        if (hit !== null) return hit;
+      }
+      if (inFlight) return inFlight;
+      inFlight = fetcher()
+        .then((val) => {
+          this.set(val);
+          return val;
+        })
+        .finally(() => {
+          inFlight = null;
+        });
+      return inFlight;
+    },
+  };
+}
+
+const eventConfigCache = createTtlCache<EventConfig>(60_000);
+const problemStatementsCache = createTtlCache<ProblemStatementItem[]>(60_000);
+const psUsageCache = createTtlCache<Record<string, number>>(15_000);
+const rubricsCache = createTtlCache<JudgingRubricItem[]>(60_000);
+
+export function clearPlatformCaches(): void {
+  eventConfigCache.clear();
+  problemStatementsCache.clear();
+  psUsageCache.clear();
+  rubricsCache.clear();
+}
+
+// ============================================================================
+// 1. MULTI-EVENT CONFIG
+// ============================================================================
+function mapConfigRow(row: any): EventConfig {
+  return {
+    id: row.id || 'default',
+    eventName: row.event_name || DEFAULT_EVENT_CONFIG.eventName,
+    eventTitle: row.event_title || DEFAULT_EVENT_CONFIG.eventTitle,
+    eventSubtitle: row.event_subtitle || DEFAULT_EVENT_CONFIG.eventSubtitle,
+    institution: row.institution || DEFAULT_EVENT_CONFIG.institution,
+    department: row.department || DEFAULT_EVENT_CONFIG.department,
+    sponsorFull: row.sponsor_full || DEFAULT_EVENT_CONFIG.sponsorFull,
+    venue: row.venue || DEFAULT_EVENT_CONFIG.venue,
+    eventDate: row.event_date || DEFAULT_EVENT_CONFIG.eventDate,
+    dateFormatted: row.date_formatted || DEFAULT_EVENT_CONFIG.dateFormatted,
+    studentFee: Number(row.student_fee ?? DEFAULT_EVENT_CONFIG.studentFee),
+    facultyFee: Number(row.faculty_fee ?? DEFAULT_EVENT_CONFIG.facultyFee),
+    registrationOpen: row.registration_open !== false,
+    leaderboardFrozen: Boolean(row.leaderboard_frozen),
+    certificateTemplateUrl: row.certificate_template_url || '/certificate-template.png',
+    whatsappGroupUrl: row.whatsapp_group_url || DEFAULT_EVENT_CONFIG.whatsappGroupUrl,
+    activeRound: row.active_round || 'finals',
+    submissionDeadline: row.submission_deadline || '',
+    projectSubmissionEnabled: Boolean(row.project_submission_enabled),
+    teamPortalEnabled: Boolean(row.team_portal_enabled),
+    updatedAt: row.updated_at ?? undefined,
+  };
+}
+
+export async function fetchEventConfig(forceRefresh = false): Promise<EventConfig> {
+  return eventConfigCache.run(async () => {
+    if (isSupabaseConfigured && supabase) {
+      try {
+        const { data, error } = await supabase
+          .from('event_config')
+          .select('*')
+          .eq('id', 'default')
+          .maybeSingle();
+        if (!error && data) {
+          const cfg = mapConfigRow(data);
+          try {
+            localStorage.setItem(LOCAL_EVENT_CONFIG_KEY, JSON.stringify(cfg));
+          } catch {}
+          return cfg;
+        }
+      } catch {}
+    }
+    try {
+      const raw = localStorage.getItem(LOCAL_EVENT_CONFIG_KEY);
+      if (raw) return { ...DEFAULT_EVENT_CONFIG, ...JSON.parse(raw) };
+    } catch {}
+    return DEFAULT_EVENT_CONFIG;
+  }, forceRefresh);
+}
+
+export async function saveEventConfig(
+  actorEmail: string,
+  config: EventConfig
+): Promise<{ ok: boolean; message: string }> {
+  if (!isPrimaryAdmin(actorEmail)) {
+    return { ok: false, message: `Only ${PRIMARY_ADMIN_EMAIL} can update event configuration.` };
+  }
+  eventConfigCache.set(config);
+  try {
+    localStorage.setItem(LOCAL_EVENT_CONFIG_KEY, JSON.stringify(config));
+    window.dispatchEvent(new CustomEvent('synora-event-config-updated', { detail: config }));
+  } catch {}
+
+  if (!isSupabaseConfigured || !supabase) {
+    return { ok: true, message: 'Saved event config locally.' };
+  }
+
+  const basePayload: Record<string, any> = {
+    id: 'default',
+    event_name: config.eventName,
+    event_title: config.eventTitle,
+    event_subtitle: config.eventSubtitle,
+    institution: config.institution,
+    department: config.department,
+    sponsor_full: config.sponsorFull,
+    venue: config.venue,
+    event_date: config.eventDate,
+    date_formatted: config.dateFormatted,
+    student_fee: config.studentFee,
+    faculty_fee: config.facultyFee,
+    registration_open: config.registrationOpen,
+    leaderboard_frozen: config.leaderboardFrozen,
+    certificate_template_url: config.certificateTemplateUrl,
+    whatsapp_group_url: config.whatsappGroupUrl,
+    active_round: config.activeRound,
+    submission_deadline: config.submissionDeadline || '',
+    project_submission_enabled: Boolean(config.projectSubmissionEnabled),
+    team_portal_enabled: Boolean(config.teamPortalEnabled),
+    updated_at: new Date().toISOString(),
+  };
+
+  let { error } = await supabase.from('event_config').upsert(basePayload);
+  let missingPortalColumn = false;
+  let missingToggleColumn = false;
+
+  if (error && error.message.toLowerCase().includes('team_portal_enabled')) {
+    missingPortalColumn = true;
+    const withoutPortal = { ...basePayload };
+    delete withoutPortal.team_portal_enabled;
+    const retryPortal = await supabase.from('event_config').upsert(withoutPortal);
+    error = retryPortal.error;
+  }
+
+  if (error && error.message.toLowerCase().includes('project_submission_enabled')) {
+    missingToggleColumn = true;
+    const withoutToggle = { ...basePayload };
+    delete withoutToggle.project_submission_enabled;
+    if (missingPortalColumn) delete withoutToggle.team_portal_enabled;
+    const retry = await supabase.from('event_config').upsert(withoutToggle);
+    error = retry.error;
+  }
+
+  if (error && error.message.toLowerCase().includes('submission_deadline')) {
+    const withoutDeadline = { ...basePayload };
+    delete withoutDeadline.submission_deadline;
+    if (missingPortalColumn) delete withoutDeadline.team_portal_enabled;
+    if (missingToggleColumn) delete withoutDeadline.project_submission_enabled;
+    const fallback = await supabase.from('event_config').upsert(withoutDeadline);
+    error = fallback.error;
+  }
+
+  if (missingPortalColumn && !error) {
+    return {
+      ok: true,
+      message: 'Saved locally (run supabase/migrations/011_team_portal_toggle.sql in Supabase SQL Editor to hide/release Team Portal globally).',
+    };
+  }
+
+  if (missingToggleColumn && !error) {
+    return {
+      ok: true,
+      message: 'Saved locally (run supabase/migrations/010_project_submission_toggle.sql in Supabase SQL Editor to enforce Online Submission toggle globally).',
+    };
+  }
+
+  if (error) {
+    return { ok: true, message: `Saved locally (run migration SQL to sync globally: ${error.message})` };
+  }
+  return { ok: true, message: 'Event configuration saved live to Supabase!' };
+}
+
+export function subscribeToEventConfigRealtime(onChange: () => void): () => void {
+  if (!isSupabaseConfigured || !supabase) return () => {};
+  const ch = supabase
+    .channel('event-config-realtime')
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'event_config' }, () => onChange())
+    .subscribe();
+  return () => {
+    supabase?.removeChannel(ch);
+  };
+}
+
+// ============================================================================
+// 2. DYNAMIC PROBLEM STATEMENTS WITH QUOTAS
+// ============================================================================
+export function formatProblemStatementLabel(ps: ProblemStatementItem): string {
+  return `${ps.code}: ${ps.title}`;
+}
+
+export async function fetchProblemStatements(
+  forceRefresh = false
+): Promise<ProblemStatementItem[]> {
+  return problemStatementsCache.run(async () => {
+    if (isSupabaseConfigured && supabase) {
+      try {
+        const { data, error } = await supabase
+          .from('problem_statements')
+          .select('code, title, description, track, max_teams, active, sort_order')
+          .order('sort_order', { ascending: true });
+        if (!error && data && data.length > 0) {
+          const mapped = data.map((r: any) => ({
+            code: r.code,
+            title: r.title,
+            description: r.description || '',
+            track: r.track || 'General',
+            maxTeams: Number(r.max_teams ?? 25),
+            active: r.active !== false,
+            sortOrder: Number(r.sort_order ?? 0),
+          }));
+          try {
+            localStorage.setItem(LOCAL_PS_KEY, JSON.stringify(mapped));
+          } catch {}
+          return mapped;
+        }
+      } catch {}
+    }
+    try {
+      const raw = localStorage.getItem(LOCAL_PS_KEY);
+      if (raw) return JSON.parse(raw) as ProblemStatementItem[];
+    } catch {}
+    return DEFAULT_PROBLEM_STATEMENTS;
+  }, forceRefresh);
+}
+
+export async function saveProblemStatement(
+  actorEmail: string,
+  item: ProblemStatementItem
+): Promise<{ ok: boolean; message: string }> {
+  if (!isPrimaryAdmin(actorEmail)) {
+    return { ok: false, message: `Only ${PRIMARY_ADMIN_EMAIL} can manage problem statements.` };
+  }
+  const current = await fetchProblemStatements();
+  const next = [...current.filter((p) => p.code !== item.code), item].sort(
+    (a, b) => a.sortOrder - b.sortOrder
+  );
+  problemStatementsCache.clear();
+  try {
+    localStorage.setItem(LOCAL_PS_KEY, JSON.stringify(next));
+  } catch {}
+
+  if (!isSupabaseConfigured || !supabase) {
+    return { ok: true, message: `Saved ${item.code} locally.` };
+  }
+  const { error } = await supabase.from('problem_statements').upsert({
+    code: item.code.trim().toUpperCase(),
+    title: item.title.trim(),
+    description: item.description.trim(),
+    track: item.track.trim() || 'General',
+    max_teams: Math.max(1, Number(item.maxTeams) || 20),
+    active: item.active,
+    sort_order: Number(item.sortOrder) || 0,
+  });
+
+  if (error) {
+    return { ok: true, message: `Saved locally (${error.message})` };
+  }
+  return { ok: true, message: `Saved ${item.code} to Supabase!` };
+}
+
+export async function deleteProblemStatement(
+  actorEmail: string,
+  code: string
+): Promise<{ ok: boolean; message: string }> {
+  if (!isPrimaryAdmin(actorEmail)) {
+    return { ok: false, message: `Only ${PRIMARY_ADMIN_EMAIL} can delete problem statements.` };
+  }
+  const current = await fetchProblemStatements();
+  try {
+    localStorage.setItem(LOCAL_PS_KEY, JSON.stringify(current.filter((p) => p.code !== code)));
+  } catch {}
+  problemStatementsCache.clear();
+  psUsageCache.clear();
+  if (isSupabaseConfigured && supabase) {
+    await supabase.from('problem_statements').delete().eq('code', code);
+  }
+  return { ok: true, message: `Removed ${code}.` };
+}
+
+export async function fetchProblemStatementUsage(
+  forceRefresh = false
+): Promise<Record<string, number>> {
+  return psUsageCache.run(async () => {
+    const counts: Record<string, number> = {};
+    if (!isSupabaseConfigured || !supabase) return counts;
+    try {
+      const rpcRes = await supabase.rpc('get_problem_statement_usage');
+      if (!rpcRes.error && rpcRes.data && typeof rpcRes.data === 'object') {
+        Object.entries(rpcRes.data as Record<string, unknown>).forEach(([k, v]) => {
+          const num = Number(v);
+          if (Number.isFinite(num) && num > 0) counts[k] = num;
+        });
+        return counts;
+      }
+      const { data, error } = await supabase
+        .from('teams')
+        .select('problem_statement, problem_statement_code')
+        .eq('problem_statement_locked', true);
+      if (!error && data) {
+        data.forEach((row: any) => {
+          const label = String(row.problem_statement || '');
+          const code = String(row.problem_statement_code || label.split(':')[0] || '')
+            .trim()
+            .toUpperCase();
+          if (code) counts[code] = (counts[code] || 0) + 1;
+          if (label) counts[label] = (counts[label] || 0) + 1;
+        });
+      }
+    } catch {}
+    return counts;
+  }, forceRefresh);
+}
+
+export interface PublicLeaderboardEntry {
+  teamId: string;
+  teamName: string;
+  college: string;
+  problemStatement: string;
+  judgeCount: number;
+  avgScore: number;
+}
+
+export async function fetchPublicLeaderboard(): Promise<PublicLeaderboardEntry[]> {
+  if (!isSupabaseConfigured || !supabase) return [];
+  try {
+    const { data, error } = await supabase.rpc('get_public_leaderboard');
+    if (error || !Array.isArray(data)) return [];
+    return data.map((row: any) => ({
+      teamId: String(row.teamId || ''),
+      teamName: String(row.teamName || ''),
+      college: String(row.college || ''),
+      problemStatement: String(row.problemStatement || ''),
+      judgeCount: Number(row.judgeCount || 0),
+      avgScore: Number(row.avgScore || 0),
+    }));
+  } catch {
+    return [];
+  }
+}
+
+// ============================================================================
+// 3. DYNAMIC JUDGING RUBRICS
+// ============================================================================
+export async function fetchJudgingRubrics(forceRefresh = false): Promise<JudgingRubricItem[]> {
+  return rubricsCache.run(async () => {
+    if (isSupabaseConfigured && supabase) {
+      try {
+        const { data, error } = await supabase
+          .from('judging_rubrics')
+          .select('id, key, label, description, max_score, weight, sort_order, active')
+          .order('sort_order', { ascending: true });
+        if (!error && data && data.length > 0) {
+          const mapped = data.map((r: any) => ({
+            id: r.id,
+            key: r.key,
+            label: r.label,
+            description: r.description || '',
+            maxScore: Number(r.max_score ?? 25),
+            weight: Number(r.weight ?? 1),
+            sortOrder: Number(r.sort_order ?? 0),
+            active: r.active !== false,
+          }));
+          try {
+            localStorage.setItem(LOCAL_RUBRICS_KEY, JSON.stringify(mapped));
+          } catch {}
+          return mapped;
+        }
+      } catch {}
+    }
+    try {
+      const raw = localStorage.getItem(LOCAL_RUBRICS_KEY);
+      if (raw) return JSON.parse(raw) as JudgingRubricItem[];
+    } catch {}
+    return DEFAULT_JUDGING_RUBRICS;
+  }, forceRefresh);
+}
+
+export async function saveJudgingRubric(
+  actorEmail: string,
+  rubric: JudgingRubricItem
+): Promise<{ ok: boolean; message: string }> {
+  if (!isPrimaryAdmin(actorEmail)) {
+    return { ok: false, message: `Only ${PRIMARY_ADMIN_EMAIL} can update judging rubrics.` };
+  }
+  const current = await fetchJudgingRubrics();
+  const next = [...current.filter((r) => r.id !== rubric.id), rubric].sort(
+    (a, b) => a.sortOrder - b.sortOrder
+  );
+  rubricsCache.clear();
+  try {
+    localStorage.setItem(LOCAL_RUBRICS_KEY, JSON.stringify(next));
+  } catch {}
+
+  if (isSupabaseConfigured && supabase) {
+    const { error } = await supabase.from('judging_rubrics').upsert({
+      id: rubric.id,
+      key: rubric.key,
+      label: rubric.label.trim(),
+      description: rubric.description.trim(),
+      max_score: Math.max(1, Math.min(100, Number(rubric.maxScore) || 25)),
+      weight: Number(rubric.weight) || 1,
+      sort_order: Number(rubric.sortOrder) || 0,
+      active: rubric.active,
+    });
+    if (error) return { ok: true, message: `Saved locally (${error.message})` };
+  }
+  return { ok: true, message: `Updated rubric "${rubric.label}".` };
+}
+
+// Mentor Help Queue UI was removed per event requirements; DB table remains intact for compatibility.
+
+// ============================================================================
+// 4B. LIVE DATABASE & STORAGE HEALTH CHECK
+// ============================================================================
+export interface DatabaseHealthItem {
+  name: string;
+  kind: 'table' | 'bucket';
+  status: 'active' | 'pending';
+  detail: string;
+}
+
+const REQUIRED_TABLES = [
+  'teams',
+  'organizer_access',
+  'judge_scores',
+  'multi_judge_scores',
+  'announcements',
+  'event_config',
+  'problem_statements',
+  'judging_rubrics',
+  'mentor_requests',
+  'email_dispatch_log',
+];
+
+const REQUIRED_BUCKETS = ['event-media', 'submissions'];
+
+export async function checkDatabaseHealth(): Promise<{
+  items: DatabaseHealthItem[];
+  checkedAt: string;
+  allReady: boolean;
+}> {
+  const checkedAt = new Date().toISOString();
+  if (!isSupabaseConfigured || !supabase) {
+    return {
+      items: [
+        ...REQUIRED_TABLES.map((name) => ({
+          name,
+          kind: 'table' as const,
+          status: 'pending' as const,
+          detail: 'Supabase URL/key not configured',
+        })),
+        ...REQUIRED_BUCKETS.map((name) => ({
+          name,
+          kind: 'bucket' as const,
+          status: 'pending' as const,
+          detail: 'Supabase URL/key not configured',
+        })),
+      ],
+      checkedAt,
+      allReady: false,
+    };
+  }
+
+  const client = supabase;
+
+  const tableChecks = await Promise.all(
+    REQUIRED_TABLES.map(async (name): Promise<DatabaseHealthItem> => {
+      try {
+        const { count, error } = await client
+          .from(name)
+          .select('*', { count: 'exact', head: true });
+        if (error) {
+          return { name, kind: 'table', status: 'pending', detail: error.message };
+        }
+        return {
+          name,
+          kind: 'table',
+          status: 'active',
+          detail: `${count ?? 0} row(s)`,
+        };
+      } catch (err: any) {
+        return { name, kind: 'table', status: 'pending', detail: err?.message || 'Unavailable' };
+      }
+    })
+  );
+
+  const bucketChecks = await Promise.all(
+    REQUIRED_BUCKETS.map(async (name): Promise<DatabaseHealthItem> => {
+      try {
+        const { error } = await client.storage.from(name).list('', { limit: 1 });
+        if (error) {
+          return { name, kind: 'bucket', status: 'pending', detail: error.message };
+        }
+        return { name, kind: 'bucket', status: 'active', detail: 'Bucket accessible' };
+      } catch (err: any) {
+        return { name, kind: 'bucket', status: 'pending', detail: err?.message || 'Unavailable' };
+      }
+    })
+  );
+
+  const items = [...tableChecks, ...bucketChecks];
+  return {
+    items,
+    checkedAt,
+    allReady: items.every((i) => i.status === 'active'),
+  };
+}
+
+// ============================================================================
+// 5. TEAM PROJECT SUBMISSION HUB
+// ============================================================================
+export function isSubmissionWindowClosed(deadline?: string): boolean {
+  if (!deadline || !deadline.trim()) return false;
+  const ms = new Date(deadline).getTime();
+  if (Number.isNaN(ms)) return false;
+  return Date.now() > ms;
+}
+
+export function isValidHttpUrl(raw?: string): boolean {
+  const trimmed = (raw || '').trim();
+  if (!trimmed) return true;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+  } catch {
+    return false;
+  }
+}
+
+export async function saveTeamSubmission(
+  teamId: string,
+  submission: {
+    repoUrl: string;
+    demoUrl?: string;
+    deckUrl?: string;
+    summary: string;
+    techStack?: string;
+  },
+  teamPassword?: string
+): Promise<{ ok: boolean; submittedAt?: string; message: string }> {
+  const cleanRepo = submission.repoUrl.trim();
+  const cleanDemo = (submission.demoUrl || '').trim();
+  const cleanDeck = (submission.deckUrl || '').trim();
+  const cleanSummary = submission.summary.trim();
+  const cleanStack = (submission.techStack || '').trim();
+
+  if (!cleanRepo && !cleanDemo && !cleanDeck) {
+    return { ok: false, message: 'Provide at least a GitHub repo, live demo, or pitch deck link.' };
+  }
+  if (!isValidHttpUrl(cleanRepo) || !isValidHttpUrl(cleanDemo) || !isValidHttpUrl(cleanDeck)) {
+    return { ok: false, message: 'All URLs must begin with http:// or https://.' };
+  }
+  if (!cleanSummary || cleanSummary.length > 4000) {
+    return { ok: false, message: 'Write a short summary of your project solution (max 4,000 characters).' };
+  }
+
+  if (!isSupabaseConfigured || !supabase) {
+    return { ok: false, message: 'Supabase backend is not configured.' };
+  }
+
+  // 0. Prefer verified Team Leader Google OAuth RPC when signed in (no shared password!)
+  try {
+    const { data: sessionData } = await supabase.auth.getSession();
+    if (sessionData?.session?.access_token) {
+      const { data: gData, error: gErr } = await supabase.rpc('submit_team_project_google', {
+        p_team_id: teamId,
+        p_repo_url: cleanRepo || null,
+        p_demo_url: cleanDemo || null,
+        p_deck_url: cleanDeck || null,
+        p_summary: cleanSummary,
+        p_tech_stack: cleanStack || null,
+      });
+      if (!gErr && gData) {
+        if (!gData.ok) {
+          return { ok: false, message: gData.message || 'Submission rejected by server.' };
+        }
+        return {
+          ok: true,
+          submittedAt: gData.submittedAt,
+          message: gData.message || 'Project submitted and locked!',
+        };
+      }
+    }
+  } catch {}
+
+  // SEC-013: Authoritative server-side submission check (deadline, one-time lock, ownership, edit unlock)
+  // Client NEVER sends bypassDeadline or editUnlocked flags.
+  const { data: rpcData, error: rpcErr } = await supabase.rpc('submit_team_project', {
+    p_team_id: teamId,
+    p_repo_url: cleanRepo || null,
+    p_demo_url: cleanDemo || null,
+    p_deck_url: cleanDeck || null,
+    p_summary: cleanSummary,
+    p_tech_stack: cleanStack || null,
+    p_team_password: teamPassword || null,
+  });
+
+  if (!rpcErr && rpcData) {
+    if (!rpcData.ok) {
+      return { ok: false, message: rpcData.message || 'Submission rejected by server.' };
+    }
+    return {
+      ok: true,
+      submittedAt: rpcData.submittedAt,
+      message: rpcData.message || 'Project submitted and locked!',
+    };
+  }
+
+  if (rpcErr && rpcErr.message.toLowerCase().includes('submit_team_project')) {
+    return {
+      ok: false,
+      message: 'Run supabase/migrations/002_security_hardening.sql in Supabase SQL Editor to enable server-verified project submissions.',
+    };
+  }
+
+  return { ok: false, message: rpcErr?.message || 'Unable to save project submission.' };
+}
+
+export async function clearTeamSubmission(
+  actorEmail: string,
+  teamId: string
+): Promise<{ ok: boolean; message: string }> {
+  if (!isPrimaryAdmin(actorEmail)) {
+    return { ok: false, message: `Only ${PRIMARY_ADMIN_EMAIL} can delete/clear team submissions.` };
+  }
+  if (!isSupabaseConfigured || !supabase) {
+    return { ok: true, message: `Cleared submission locally for ${teamId}.` };
+  }
+  const { error } = await supabase
+    .from('teams')
+    .update({
+      submission_repo_url: null,
+      submission_demo_url: null,
+      submission_deck_url: null,
+      submission_summary: null,
+      submission_tech_stack: null,
+      submitted_at: null,
+    })
+    .eq('team_id', teamId);
+
+  if (error) return { ok: false, message: error.message };
+  return { ok: true, message: `Cleared project submission for ${teamId}.` };
+}
+
+export async function setTeamSubmissionEditAccess(
+  actorEmail: string,
+  teamId: string,
+  unlocked: boolean
+): Promise<{ ok: boolean; message: string }> {
+  if (!isPrimaryAdmin(actorEmail)) {
+    return { ok: false, message: `Only ${PRIMARY_ADMIN_EMAIL} can grant submission edit access.` };
+  }
+  if (!isSupabaseConfigured || !supabase) {
+    return { ok: true, message: `${unlocked ? 'Granted' : 'Revoked'} edit access locally for ${teamId}.` };
+  }
+  const { error } = await supabase
+    .from('teams')
+    .update({ submission_edit_unlocked: unlocked })
+    .eq('team_id', teamId);
+
+  if (error) {
+    if (error.message.toLowerCase().includes('submission_edit_unlocked')) {
+      return {
+        ok: false,
+        message: 'Run the latest migration SQL in Supabase to add submission_edit_unlocked column.',
+      };
+    }
+    return { ok: false, message: error.message };
+  }
+  return {
+    ok: true,
+    message: unlocked
+      ? `Edit access granted for ${teamId} (can edit even after deadline).`
+      : `Edit access locked for ${teamId}.`,
+  };
+}
+
+// ============================================================================
+// 6. SCALABLE CERTIFICATE EMAIL DISPATCH (EDGE FUNCTION + TRACKING)
+// ============================================================================
+export function getLocalEmailedMap(): Record<string, string> {
+  try {
+    const raw = localStorage.getItem(LOCAL_EMAIL_LOG_KEY);
+    return raw ? (JSON.parse(raw) as Record<string, string>) : {};
+  } catch {
+    return {};
+  }
+}
+
+export function markTeamEmailedLocally(teamId: string, isoTime: string): void {
+  try {
+    const map = getLocalEmailedMap();
+    map[teamId.toUpperCase()] = isoTime;
+    localStorage.setItem(LOCAL_EMAIL_LOG_KEY, JSON.stringify(map));
+  } catch {}
+}
+
+export async function dispatchCertificateEmailViaEdge(payload: {
+  teamId: string;
+  eventName: string;
+  attachments: Array<{ name: string; mimeType: string; base64Data: string }>;
+  allowIneligible?: boolean;
+  forceResend?: boolean;
+}): Promise<{ ok: boolean; provider?: string; shouldFallback: boolean; message: string }> {
+  if (!isSupabaseConfigured || !supabase) {
+    return { ok: false, shouldFallback: true, message: 'Supabase not configured.' };
+  }
+
+  try {
+    const { data: sessionData } = await supabase.auth.getSession();
+    const accessToken = sessionData?.session?.access_token;
+    if (!accessToken) {
+      return {
+        ok: false,
+        shouldFallback: true,
+        message: 'Supabase Auth organizer session required for Edge Function dispatch.',
+      };
+    }
+
+    const { data, error } = await supabase.functions.invoke('send-certificate-email', {
+      body: {
+        teamId: payload.teamId,
+        eventName: payload.eventName,
+        attachments: payload.attachments,
+        allowIneligible: Boolean(payload.allowIneligible),
+        forceResend: Boolean(payload.forceResend),
+      },
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+      },
+    });
+    if (error) {
+      let detail = error.message;
+      try {
+        if (error.context && typeof error.context.json === 'function') {
+          const parsed = await error.context.json();
+          if (parsed?.message) detail = String(parsed.message);
+        }
+      } catch {}
+      return { ok: false, shouldFallback: false, message: detail };
+    }
+    if (data && data.success) {
+      const now = new Date().toISOString();
+      markTeamEmailedLocally(payload.teamId, now);
+      return { ok: true, provider: data.provider, shouldFallback: false, message: data.message };
+    }
+    if (data && data.code === 'NO_PROVIDER') {
+      return { ok: false, shouldFallback: true, message: data.message };
+    }
+    return {
+      ok: false,
+      shouldFallback: false,
+      message: data?.message || 'Edge function dispatch failed.',
+    };
+  } catch {
+    return { ok: false, shouldFallback: true, message: 'Edge function unavailable.' };
+  }
+}
+
+export async function recordCertificateEmailed(
+  teamId: string,
+  recipientEmail: string,
+  provider: string,
+  dispatchedBy: string
+): Promise<void> {
+  const now = new Date().toISOString();
+  markTeamEmailedLocally(teamId, now);
+  if (!isSupabaseConfigured || !supabase) return;
+  try {
+    await supabase.from('teams').update({ certificate_emailed_at: now }).eq('team_id', teamId);
+    await supabase.from('email_dispatch_log').insert({
+      team_id: teamId,
+      recipient_email: recipientEmail,
+      provider,
+      status: 'sent',
+      dispatched_by: dispatchedBy,
+    });
+  } catch {}
+}
+
+// ============================================================================
+// 7. SUPABASE NATIVE AUTH HELPER (FOR STRICT RLS)
+// ============================================================================
+export async function signInWithSupabaseGoogleOAuth(): Promise<{ ok: boolean; message?: string }> {
+  if (!isSupabaseConfigured || !supabase) {
+    return { ok: false, message: 'Supabase is not configured.' };
+  }
+  try {
+    sessionStorage.setItem('synora_oauth_return_view', 'organizer');
+  } catch {}
+  const { error } = await supabase.auth.signInWithOAuth({
+    provider: 'google',
+    options: {
+      redirectTo: `${window.location.origin}${window.location.pathname}?organizer=1`,
+    },
+  });
+  if (error) return { ok: false, message: error.message };
+  return { ok: true };
+}
+
+export async function signInTeamLeaderWithGoogleOAuth(): Promise<{ ok: boolean; message?: string }> {
+  if (!isSupabaseConfigured || !supabase) {
+    return { ok: false, message: 'Supabase is not configured.' };
+  }
+  try {
+    sessionStorage.setItem('synora_oauth_return_view', 'team');
+  } catch {}
+  const { error } = await supabase.auth.signInWithOAuth({
+    provider: 'google',
+    options: {
+      redirectTo: `${window.location.origin}${window.location.pathname}?team=1`,
+    },
+  });
+  if (error) return { ok: false, message: error.message };
+  return { ok: true };
+}
+
+export async function signInForRegistrationWithGoogleOAuth(): Promise<{ ok: boolean; message?: string }> {
+  if (!isSupabaseConfigured || !supabase) {
+    return { ok: false, message: 'Supabase is not configured.' };
+  }
+  try {
+    sessionStorage.setItem('synora_oauth_return_view', 'register');
+  } catch {}
+  const { error } = await supabase.auth.signInWithOAuth({
+    provider: 'google',
+    options: {
+      redirectTo: `${window.location.origin}${window.location.pathname}?register=1`,
+    },
+  });
+  if (error) return { ok: false, message: error.message };
+  return { ok: true };
+}
+
+export async function signOutSupabaseAuth(): Promise<void> {
+  if (!isSupabaseConfigured || !supabase) return;
+  try {
+    await supabase.auth.signOut();
+  } catch {}
+}

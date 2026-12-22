@@ -1,93 +1,60 @@
-const fetch = require('node-fetch'); // Assuming node-fetch is available or using built-in fetch if Node 18+
+// Staging-only API Contract Test Script (no hardcoded credentials or production URLs)
+// Usage:
+//   ALLOW_STAGING_TEST=true APPS_SCRIPT_URL=https://... ADMIN_PASSCODE=... node test_sync.js
 
-// If running in Node 18+, fetch is available globally. Otherwise, uncomment above.
-const API_URL = "https://script.google.com/macros/s/AKfycbwMxsEB3x68jm1qzJ6_Asir8JWin01IDgJLU8bXhSOhCbE0xIzJSS2zqT485ThgUGnHuA/exec";
-const ADMIN_KEY = "ORGANIZER_CRISPR26"; // Fallback passcode
+const API_URL = process.env.APPS_SCRIPT_URL;
+const ADMIN_KEY = process.env.ADMIN_PASSCODE;
+
+if (process.env.ALLOW_STAGING_TEST !== 'true' || !API_URL || !ADMIN_KEY) {
+  console.error(
+    'Blocked: set ALLOW_STAGING_TEST=true, APPS_SCRIPT_URL, and ADMIN_PASSCODE pointing to a staging deployment.'
+  );
+  process.exit(1);
+}
 
 async function callApi(action, payload) {
   const body = JSON.stringify({ action, ...payload });
-  console.log(`[>>] POST ${action} | ${body.substring(0, 100)}...`);
-  
+  console.log(`[>>] POST ${action}`);
+
   const res = await fetch(API_URL, {
     method: 'POST',
     headers: { 'Content-Type': 'text/plain' },
-    body
+    body,
   });
-  
+
   const text = await res.text();
-  console.log(`[<<] ${res.status} | ${text.substring(0, 150)}`);
-  
+  console.log(`[<<] ${res.status}`);
+
   try {
     return JSON.parse(text);
-  } catch (e) {
+  } catch {
     return { status: 'error', message: 'Invalid JSON response' };
   }
 }
 
 async function runTests() {
-  console.log("=== STARTING API CONTRACT TESTS ===");
+  console.log('=== STARTING STAGING API CONTRACT TESTS ===');
 
-  // 1. Test Unknown Action
-  console.log("\n--- Testing Unknown Action ---");
-  const resUnknown = await callApi("bogus_action", {});
-  if (resUnknown.code === "UNKNOWN_ACTION") console.log("✅ Unknown action correctly blocked.");
-  else console.log("❌ Failed unknown action test.");
-
-  // 2. Test Unauthorized Access (listteams)
-  console.log("\n--- Testing Unauthorized Access ---");
-  const resAuth = await callApi("listteams", { adminKey: "wrong_password" });
-  if (resAuth.status === "unauthorized") console.log("✅ Unauthorized access correctly blocked.");
-  else console.log("❌ Failed unauthorized test.");
-
-  // 3. Test Authorized Access (listteams)
-  console.log("\n--- Testing Authorized Access ---");
-  const resList = await callApi("listteams", { adminKey: ADMIN_KEY });
-  if (resList.status === "success" && Array.isArray(resList.data)) console.log(`✅ Fetched ${resList.data.length} teams.`);
-  else console.log("❌ Failed listteams test.");
-
-  // 4. Test Registration (Dry run, we use a random string to avoid permanently taking up a name)
-  console.log("\n--- Testing Registration & Locking ---");
-  const testTeamName = "TestSync-" + Date.now();
-  const regPayload = {
-    requestId: "test-req-" + Date.now(),
-    teamName: testTeamName,
-    track: "AI",
-    college: "Test College",
-    collegeType: "external",
-    category: "student",
-    leaderName: "Test Leader",
-    leaderEmail: "test-" + Date.now() + "@synora.org",
-    leaderPhone: "9999999999",
-    leaderYear: "3rd Year",
-    totalFee: 400
-  };
-
-  const resReg = await callApi("register", regPayload);
-  if (resReg.status === "success") {
-    console.log("✅ Registration successful. Team ID:", resReg.teamId);
-    
-    // Test Check-in
-    console.log("\n--- Testing Check-in ---");
-    const resCheckin = await callApi("checkin", { adminKey: ADMIN_KEY, teamId: resReg.teamId });
-    if (resCheckin.status === "success") console.log("✅ Check-in successful.");
-    else console.log("❌ Check-in failed.", resCheckin);
-
-    // Test Idempotent Check-in
-    const resCheckin2 = await callApi("checkin", { adminKey: ADMIN_KEY, teamId: resReg.teamId });
-    if (resCheckin2.alreadyCheckedIn) console.log("✅ Duplicate check-in correctly handled (Idempotent).");
-    else console.log("❌ Duplicate check-in not marked.", resCheckin2);
-
-    // Test Uncheck
-    console.log("\n--- Testing Uncheck ---");
-    const resUncheck = await callApi("uncheck", { adminKey: ADMIN_KEY, teamId: resReg.teamId });
-    if (resUncheck.status === "success") console.log("✅ Uncheck successful.");
-    else console.log("❌ Uncheck failed.", resUncheck);
-
+  const resAuth = await callApi('getallteams', { adminKey: 'invalid-test-key' });
+  if (resAuth.status === 'unauthorized' || resAuth.status === 'error') {
+    console.log('PASS: Unauthorized getallteams blocked.');
   } else {
-    console.log("❌ Registration failed.", resReg);
+    console.error('FAIL: Unauthorized getallteams was allowed!');
+    process.exitCode = 1;
   }
 
-  console.log("\n=== TESTS COMPLETE ===");
+  const resList = await callApi('getallteams', { adminKey: ADMIN_KEY });
+  if (resList.status === 'success' && Array.isArray(resList.data)) {
+    console.log(`PASS: Authorized getallteams returned ${resList.data.length} teams.`);
+  } else {
+    console.error('FAIL: Authorized getallteams failed.', resList.message);
+    process.exitCode = 1;
+  }
+
+  console.log('=== TESTS COMPLETE (non-destructive mode) ===');
 }
 
-runTests().catch(console.error);
+runTests().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});

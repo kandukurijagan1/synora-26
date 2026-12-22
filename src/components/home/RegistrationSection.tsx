@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Users,
   CreditCard,
@@ -22,11 +22,29 @@ import {
   Mail,
   User,
   Building,
-  GraduationCap
+  GraduationCap,
+  Calendar,
+  BellRing,
+  Lock,
+  LogOut,
+  Pencil,
+  Save,
+  RefreshCw
 } from 'lucide-react';
+import { getGoogleCalendarUrl, downloadIcsWithReminders } from '../../utils/calendarHelper';
 import confetti from 'canvas-confetti';
 import { EVENT_DETAILS } from '../../data/hackathonData';
 import { SynoraApi } from '../../services/api';
+import {
+  signInForRegistrationWithGoogleOAuth,
+  signOutSupabaseAuth,
+} from '../../services/platformService';
+import {
+  fetchMyRegisteredTeamFromSupabase,
+  updateMyRegisteredTeamInSupabase,
+} from '../../services/supabaseApi';
+import { TeamTicket, TeamTicketMember } from '../../types';
+import { supabase, isSupabaseConfigured } from '../../services/supabaseClient';
 import { soundFX } from '../../utils/audio';
 
 interface RegistrationSectionProps {
@@ -45,6 +63,34 @@ export const RegistrationSection: React.FC<RegistrationSectionProps> = ({
   // Quick Pass Search Input
   const [quickSearchInput, setQuickSearchInput] = useState('');
 
+  // Mandatory Verified Google Account for Team Leader Email
+  const [verifiedGoogleEmail, setVerifiedGoogleEmail] = useState('');
+  const [isCheckingAuth, setIsCheckingAuth] = useState(true);
+  const [isStartingGoogleAuth, setIsStartingGoogleAuth] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
+
+  // Already-Registered Team Read-Only View & Admin-Approved One-Time Edit State
+  const [existingTeam, setExistingTeam] = useState<TeamTicket | null>(null);
+  const [teammateNotice, setTeammateNotice] = useState<{
+    teamId: string;
+    teamName: string;
+    maskedLeaderEmail: string;
+    message: string;
+  } | null>(null);
+  const [isLoadingExistingTeam, setIsLoadingExistingTeam] = useState(false);
+  const [editSaving, setEditSaving] = useState(false);
+  const [editFeedback, setEditFeedback] = useState<string | null>(null);
+  const [editTeamName, setEditTeamName] = useState('');
+  const [editCollege, setEditCollege] = useState('');
+  const [editCollegeType, setEditCollegeType] = useState<'internal' | 'external'>('external');
+  const [editCategory, setEditCategory] = useState<'student' | 'faculty'>('student');
+  const [editLeaderName, setEditLeaderName] = useState('');
+  const [editLeaderPhone, setEditLeaderPhone] = useState('');
+  const [editLeaderDesignation, setEditLeaderDesignation] = useState('');
+  const [editTxnId, setEditTxnId] = useState('');
+  const [editInternalRegNo, setEditInternalRegNo] = useState('');
+  const [editMembers, setEditMembers] = useState<TeamTicketMember[]>([]);
+
   // Step 1: Category, Team Name (MUST), & College
   const [participantCategory, setParticipantCategory] = useState<'student' | 'faculty'>('student');
   const [teamName, setTeamName] = useState('');
@@ -58,7 +104,7 @@ export const RegistrationSection: React.FC<RegistrationSectionProps> = ({
   const [leaderDesignation, setLeaderDesignation] = useState('3rd Year B.Tech / B.Sc / B.E.');
 
   // Step 3: Co-Delegates / Team Members (Minimum 2 Members Required)
-  const [hasMember1, setHasMember1] = useState(true); // Member 2 is mandatory
+  const [hasMember1] = useState(true); // Member 2 is mandatory
   const [member1Name, setMember1Name] = useState('');
   const [member1Phone, setMember1Phone] = useState('');
   const [member1Email, setMember1Email] = useState('');
@@ -94,6 +140,161 @@ export const RegistrationSection: React.FC<RegistrationSectionProps> = ({
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [submittedTeamId, setSubmittedTeamId] = useState<string | null>(null);
   const [stepError, setStepError] = useState<string | null>(null);
+
+  const hydrateEditFormFromTeam = (t: TeamTicket) => {
+    setEditTeamName(t.teamName || '');
+    setEditCollege(t.college || '');
+    setEditCollegeType(t.collegeType === 'internal' ? 'internal' : 'external');
+    setEditCategory(t.participantCategory === 'faculty' ? 'faculty' : 'student');
+    setEditLeaderName(t.leaderName || '');
+    setEditLeaderPhone(t.leaderPhone || '');
+    setEditLeaderDesignation(t.leaderDesignation || '');
+    setEditTxnId(t.txnId || '');
+    setEditInternalRegNo(t.internalRegNo || '');
+    const details =
+      Array.isArray(t.memberDetails) && t.memberDetails.length > 0
+        ? t.memberDetails
+        : Array.isArray(t.members)
+          ? t.members.map((name, idx) => ({ name, role: `Member ${idx + 2}` }))
+          : [];
+    setEditMembers(details.map((m, idx) => ({ ...m, role: m.role || `Member ${idx + 2}` })));
+  };
+
+  const loadExistingTeamForSignedInUser = async (showSpinner = false) => {
+    if (showSpinner) setIsLoadingExistingTeam(true);
+    try {
+      const res = await fetchMyRegisteredTeamFromSupabase();
+      if (res.ok && res.ticket) {
+        setExistingTeam(res.ticket);
+        setTeammateNotice(null);
+        hydrateEditFormFromTeam(res.ticket);
+      } else if (res.code === 'TEAMMATE_ONLY' && res.teamId) {
+        setExistingTeam(null);
+        setTeammateNotice({
+          teamId: res.teamId,
+          teamName: res.teamName || 'Registered Team',
+          maskedLeaderEmail: res.maskedLeaderEmail || '••••',
+          message:
+            res.message ||
+            'You are registered as a team member. Only the Team Leader can access team registration edits or the Team Portal.',
+        });
+      } else {
+        setExistingTeam(null);
+        setTeammateNotice(null);
+      }
+    } finally {
+      if (showSpinner) setIsLoadingExistingTeam(false);
+    }
+  };
+
+  useEffect(() => {
+    let active = true;
+
+    const applySessionUser = (session: any) => {
+      if (!active) return;
+      const email = session?.user?.email?.trim().toLowerCase() || '';
+      if (email) {
+        setVerifiedGoogleEmail(email);
+        setLeaderEmail(email);
+        const fullName = String(session?.user?.user_metadata?.full_name || '').trim();
+        if (fullName) {
+          setLeaderName((prev) => (prev.trim() ? prev : fullName));
+        }
+        setAuthError(null);
+        void loadExistingTeamForSignedInUser(true);
+        if (window.location.search.includes('register=') || window.location.search.includes('code=')) {
+          window.history.replaceState({}, '', `${window.location.pathname}#register`);
+          setTimeout(() => {
+            document.getElementById('register')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          }, 120);
+        }
+      } else {
+        setVerifiedGoogleEmail('');
+        setLeaderEmail('');
+        setExistingTeam(null);
+        setTeammateNotice(null);
+      }
+      setIsCheckingAuth(false);
+    };
+
+    if (!isSupabaseConfigured || !supabase) {
+      setIsCheckingAuth(false);
+      return;
+    }
+
+    void supabase.auth.getSession().then(({ data }) => {
+      applySessionUser(data?.session);
+    });
+
+    const { data: subData } = supabase.auth.onAuthStateChange((_event, session) => {
+      applySessionUser(session);
+    });
+
+    return () => {
+      active = false;
+      subData?.subscription?.unsubscribe();
+    };
+  }, []);
+
+  const handleRegistrationGoogleLogin = async () => {
+    soundFX.playClick();
+    setIsStartingGoogleAuth(true);
+    setAuthError(null);
+    const res = await signInForRegistrationWithGoogleOAuth();
+    if (!res.ok) {
+      setIsStartingGoogleAuth(false);
+      setAuthError(res.message || 'Could not start Google Sign-In. Please try again.');
+    }
+  };
+
+  const handleSwitchRegistrationAccount = async () => {
+    soundFX.playClick();
+    await signOutSupabaseAuth();
+    setVerifiedGoogleEmail('');
+    setLeaderEmail('');
+    setExistingTeam(null);
+    setTeammateNotice(null);
+    setEditFeedback(null);
+    setAuthError(null);
+  };
+
+  const handleSaveApprovedEdits = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!existingTeam) return;
+    setEditSaving(true);
+    setEditFeedback(null);
+    const cleanedMembers = editMembers
+      .map((m, idx) => ({
+        name: (m.name || '').trim(),
+        email: m.email?.trim() || undefined,
+        phone: m.phone?.trim() || undefined,
+        designation: m.designation?.trim() || undefined,
+        role: `Member ${idx + 2}`,
+      }))
+      .filter((m) => m.name.length > 0);
+
+    const res = await updateMyRegisteredTeamInSupabase({
+      teamId: existingTeam.teamId,
+      teamName: editTeamName,
+      college: editCollege,
+      collegeType: editCollegeType,
+      participantCategory: editCategory,
+      leaderName: editLeaderName,
+      leaderPhone: editLeaderPhone,
+      leaderDesignation: editLeaderDesignation,
+      members: cleanedMembers.map((m) => m.name),
+      memberDetails: cleanedMembers,
+      txnId: editCollegeType === 'external' ? editTxnId : undefined,
+      internalRegNo: editCollegeType === 'internal' ? editInternalRegNo : undefined,
+    });
+    setEditSaving(false);
+    setEditFeedback(res.message);
+    if (res.ok && res.ticket) {
+      soundFX.playSuccess();
+      setExistingTeam(res.ticket);
+      hydrateEditFormFromTeam(res.ticket);
+    }
+  };
 
   // Delegate Count & Pricing Calculations
   const totalDelegates = 1 + (hasMember1 ? 1 : 0) + (hasMember2 ? 1 : 0) + (hasMember3 ? 1 : 0);
@@ -246,6 +447,10 @@ export const RegistrationSection: React.FC<RegistrationSectionProps> = ({
 
     // STEP 1: Team Name (MUST), Category, Institution
     if (step === 1) {
+      if (!verifiedGoogleEmail) {
+        setStepError('Please sign in with the Team Leader Google account first.');
+        return false;
+      }
       if (!teamName.trim() || teamName.trim().length < 2) {
         setStepError('Team / Delegate Name is required (minimum 2 characters).');
         return false;
@@ -278,12 +483,12 @@ export const RegistrationSection: React.FC<RegistrationSectionProps> = ({
         setStepError('Please enter a valid 10-digit Mobile / WhatsApp number for the Team Leader.');
         return false;
       }
-      if (!leaderEmail.trim() || !emailRegex.test(leaderEmail.trim())) {
-        setStepError('Please enter a valid Email Address for the Team Leader.');
+      if (!verifiedGoogleEmail || !emailRegex.test(verifiedGoogleEmail)) {
+        setStepError('Verified Google email is required. Please sign in with Google first.');
         return false;
       }
 
-      const cleanLEmail = leaderEmail.trim().toLowerCase();
+      const cleanLEmail = verifiedGoogleEmail.trim().toLowerCase();
       const cleanLPhone = cleanPhone.slice(-10);
       const isLeaderWhitelisted = cleanLEmail === 'kandukurijagan99@gmail.com' || cleanLEmail.includes('kandukurijagan99');
 
@@ -497,6 +702,10 @@ export const RegistrationSection: React.FC<RegistrationSectionProps> = ({
   // Submit Registration
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!verifiedGoogleEmail) {
+      setSubmitError('Please sign in with the Team Leader Google account before submitting.');
+      return;
+    }
     if (collegeType === 'internal') {
       if (!internalRegNo.trim() || internalRegNo.trim().length < 3) {
         setSubmitError('Please enter your SIMATS Registration / Student ID Number.');
@@ -534,7 +743,7 @@ export const RegistrationSection: React.FC<RegistrationSectionProps> = ({
       collegeType,
       participantCategory,
       leaderName: leaderName.trim(),
-      leaderEmail: leaderEmail.trim(),
+      leaderEmail: verifiedGoogleEmail.trim().toLowerCase(),
       leaderPhone: leaderPhone.trim(),
       leaderYear: leaderDesignation,
       member1Name: member1Name.trim(),
@@ -562,6 +771,13 @@ export const RegistrationSection: React.FC<RegistrationSectionProps> = ({
 
     if (result.success && result.teamId) {
       setSubmittedTeamId(result.teamId);
+      void loadExistingTeamForSignedInUser(false);
+      // Scroll back to the top of #register so the Pass ID, Google Calendar, WhatsApp & guide are immediately visible
+      setTimeout(() => {
+        const el = document.getElementById('register');
+        if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        else window.scrollTo({ top: 0, behavior: 'smooth' });
+      }, 60);
       soundFX.playSuccess();
       try {
         confetti({
@@ -570,51 +786,9 @@ export const RegistrationSection: React.FC<RegistrationSectionProps> = ({
           origin: { y: 0.6 }
         });
       } catch {}
-      
-      // Automatically trigger download/view pass after 2.5s to let animation finish
-      setTimeout(() => {
-        onPassGenerated(result.teamId || '', leaderEmail.trim());
-      }, 2500);
     } else {
       setSubmitError(result.message || 'Registration failed. Please check your details and try again.');
     }
-  };
-
-  const resetForm = () => {
-    soundFX.playClick();
-    setCurrentStep(1);
-    setTeamName('');
-    setCollegeType('external');
-    setCollegeName('');
-    setLeaderName('');
-    setLeaderEmail('');
-    setLeaderPhone('');
-    setLeaderDesignation(participantCategory === 'faculty' ? 'Assistant Professor' : '3rd Year B.Tech / B.Sc / B.E.');
-    setHasMember1(true);
-    setMember1Name('');
-    setMember1Email('');
-    setMember1Phone('');
-    setMember1Year(participantCategory === 'faculty' ? 'Assistant Professor' : '3rd Year B.Tech / B.Sc / B.E.');
-    setHasMember2(false);
-    setMember2Name('');
-    setMember2Email('');
-    setMember2Phone('');
-    setMember2Year(participantCategory === 'faculty' ? 'Assistant Professor' : '3rd Year B.Tech / B.Sc / B.E.');
-    setHasMember3(false);
-    setMember3Name('');
-    setMember3Email('');
-    setMember3Phone('');
-    setMember3Year(participantCategory === 'faculty' ? 'Assistant Professor' : '3rd Year B.Tech / B.Sc / B.E.');
-    setInternalRegNo('');
-    setTxnId('');
-    setPaymentScreenshotName('');
-    setPaymentScreenshotBase64('');
-    setCollegeIdCardName('');
-    setCollegeIdCardBase64('');
-    setTermsAccepted(false);
-    setSubmitError(null);
-    setStepError(null);
-    setSubmittedTeamId(null);
   };
 
   const stepLabels = [
@@ -662,7 +836,8 @@ export const RegistrationSection: React.FC<RegistrationSectionProps> = ({
                 type="button"
                 onClick={() => {
                   soundFX.playClick();
-                  onPassGenerated(quickSearchInput, quickSearchInput);
+                  const q = quickSearchInput.trim();
+                  onPassGenerated(q, q.includes('@') ? q : undefined);
                 }}
                 className="px-3.5 py-1.5 rounded-lg font-bold text-xs bg-orange-500 hover:bg-orange-400 text-black shrink-0 transition cursor-pointer"
               >
@@ -770,6 +945,46 @@ export const RegistrationSection: React.FC<RegistrationSectionProps> = ({
                 </div>
               </div>
 
+              {/* Priority Step 1: Add to Google Calendar & Smart Reminders */}
+              <div className="p-4 sm:p-5 rounded-2xl bg-gradient-to-r from-orange-950/60 via-amber-950/40 to-stone-900 border border-orange-500/40 space-y-3 text-left">
+                <div className="flex items-start gap-3">
+                  <div className="p-2.5 rounded-xl bg-orange-500/20 text-orange-300 shrink-0">
+                    <BellRing className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <h4 className="text-sm font-bold text-white">
+                      Step 1: Save Event to Google Calendar &amp; Set Reminders
+                    </h4>
+                    <p className="text-xs text-gray-300 mt-0.5">
+                      Add the event first so you get an automatic reminder the <strong>day before</strong> and again at <strong>6:00 AM on event morning</strong>.
+                    </p>
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2.5 pl-0 sm:pl-12">
+                  <a
+                    href={getGoogleCalendarUrl(submittedTeamId)}
+                    target="_blank"
+                    rel="noreferrer"
+                    onClick={() => soundFX.playClick()}
+                    className="px-4 py-2.5 rounded-xl font-bold text-xs bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-400 hover:to-orange-400 text-black shadow-[0_0_20px_rgba(245,158,11,0.3)] transition inline-flex items-center gap-2 cursor-pointer"
+                  >
+                    <Calendar className="w-4 h-4" />
+                    <span>Add to Google Calendar</span>
+                  </a>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      soundFX.playClick();
+                      downloadIcsWithReminders(submittedTeamId);
+                    }}
+                    className="px-4 py-2.5 rounded-xl font-bold text-xs bg-white/10 hover:bg-white/15 text-orange-200 border border-orange-400/40 transition inline-flex items-center gap-2 cursor-pointer"
+                  >
+                    <BellRing className="w-4 h-4 text-amber-300" />
+                    <span>Save Auto-Reminder (.ICS: Day Before + 6:00 AM)</span>
+                  </button>
+                </div>
+              </div>
+
               {/* Main Primary Action Buttons */}
               <div className="flex flex-wrap items-center justify-center gap-3 sm:gap-4">
                 <button
@@ -873,7 +1088,7 @@ export const RegistrationSection: React.FC<RegistrationSectionProps> = ({
                     </h5>
                   </div>
                   <p className="text-xs text-gray-400 leading-relaxed pl-11">
-                    On <strong>Friday, November 20, 2026 at 08:30 AM</strong>, present your Digital Pass at the <strong>RB Seminar Hall Reception Desk</strong> for badge &amp; kit issuance. Complete the hands-on workshop to receive your IET-sponsored Certificate!
+                    On <strong>Friday, November 20, 2026 at 08:30 AM</strong>, present your Digital Pass at the <strong>RB Seminar Hall Reception Desk</strong> for badge &amp; kit issuance. After QR check-in, the Team Leader signs in with Google on <strong>Team Portal</strong> to lock a problem statement &amp; submit your project for IET certification!
                   </p>
                 </div>
 
@@ -888,19 +1103,571 @@ export const RegistrationSection: React.FC<RegistrationSectionProps> = ({
 
                 <button
                   type="button"
-                  onClick={resetForm}
+                  onClick={() => {
+                    soundFX.playClick();
+                    setSubmittedTeamId(null);
+                    void loadExistingTeamForSignedInUser(true);
+                  }}
                   className="px-4 py-2 rounded-xl font-semibold bg-white/5 hover:bg-white/10 text-gray-200 border border-white/10 transition flex items-center gap-1.5 cursor-pointer"
                 >
-                  <PlusCircle className="w-4 h-4 text-orange-400" />
-                  <span>Register Another Delegate / Team</span>
+                  <ShieldCheck className="w-4 h-4 text-emerald-400" />
+                  <span>View My Locked Team Details</span>
                 </button>
               </div>
             </div>
 
           </div>
+        ) : existingTeam ? (
+          /* ==================== LOCKED REGISTERED TEAM DETAILS (ADMIN-APPROVED ONE-TIME EDIT) ==================== */
+          <div className="rounded-3xl glass-card border border-emerald-500/40 shadow-[0_20px_60px_rgba(0,0,0,0.85)] overflow-hidden">
+            {/* Top Status Bar */}
+            <div className="px-5 py-3 bg-emerald-950/50 border-b border-emerald-500/30 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex items-center gap-2 text-emerald-300 font-semibold min-w-0">
+                {existingTeam.registrationEditUnlocked ? (
+                  <>
+                    <Pencil className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                    <span className="text-amber-200">
+                      Admin granted <strong>one-time edit access</strong> for <strong className="font-mono text-white">{existingTeam.teamId}</strong>
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <Lock className="w-3.5 h-3.5 shrink-0" />
+                    <span className="truncate">
+                      Registered · Locked View Only (<strong className="font-mono text-white">{existingTeam.teamId}</strong>)
+                    </span>
+                  </>
+                )}
+              </div>
+              <div className="flex items-center gap-3 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => void loadExistingTeamForSignedInUser(true)}
+                  disabled={isLoadingExistingTeam}
+                  className="inline-flex items-center gap-1 text-[11px] font-semibold text-cyan-300 hover:text-cyan-200 cursor-pointer disabled:opacity-50"
+                >
+                  <RefreshCw className={`w-3 h-3 ${isLoadingExistingTeam ? 'animate-spin' : ''}`} />
+                  <span>Refresh</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleSwitchRegistrationAccount()}
+                  className="inline-flex items-center gap-1 text-[11px] font-semibold text-amber-300 hover:text-amber-200 cursor-pointer"
+                >
+                  <LogOut className="w-3 h-3" />
+                  <span>Switch account</span>
+                </button>
+              </div>
+            </div>
+
+            <div className="p-6 sm:p-8 space-y-6">
+              {/* Header */}
+              <div className="flex flex-wrap items-start justify-between gap-4 border-b border-white/10 pb-5">
+                <div>
+                  <div className="flex flex-wrap items-center gap-2 mb-1">
+                    <span className="px-2.5 py-0.5 rounded-full text-[11px] font-mono font-bold bg-orange-500/20 text-orange-300 border border-orange-500/40">
+                      {existingTeam.teamId}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        soundFX.playClick();
+                        navigator.clipboard.writeText(existingTeam.teamId);
+                        setCopiedTeamId(true);
+                        setTimeout(() => setCopiedTeamId(false), 1800);
+                      }}
+                      className="inline-flex items-center gap-1 text-[11px] text-gray-300 hover:text-white cursor-pointer"
+                    >
+                      {copiedTeamId ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                      <span>{copiedTeamId ? 'Copied!' : 'Copy ID'}</span>
+                    </button>
+                  </div>
+                  <h3 className="font-display font-extrabold text-2xl sm:text-3xl text-white">
+                    {existingTeam.teamName}
+                  </h3>
+                  <p className="text-xs sm:text-sm text-gray-400 mt-0.5">{existingTeam.college}</p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <span
+                    className={`px-3 py-1 rounded-full text-xs font-semibold border ${
+                      existingTeam.checkedIn
+                        ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                        : 'bg-amber-500/15 text-amber-300 border-amber-500/30'
+                    }`}
+                  >
+                    {existingTeam.checkedIn ? 'Checked In ✓' : 'Pending Check-In'}
+                  </span>
+                  <span className="px-3 py-1 rounded-full text-xs font-semibold border bg-white/5 text-gray-200 border-white/10 uppercase">
+                    {existingTeam.collegeType === 'internal' ? 'SIMATS Internal' : 'External'} · {existingTeam.participantCategory || 'student'}
+                  </span>
+                </div>
+              </div>
+
+              {editFeedback && (
+                <div className="p-3 rounded-xl bg-cyan-500/10 border border-cyan-500/30 text-cyan-200 text-xs flex items-center gap-2">
+                  <CheckCircle2 className="w-4 h-4 shrink-0 text-cyan-300" />
+                  <span>{editFeedback}</span>
+                </div>
+              )}
+
+              {!existingTeam.registrationEditUnlocked ? (
+                /* ---- READ-ONLY LOCKED VIEW ---- */
+                <div className="space-y-5">
+                  <div className="p-3.5 rounded-2xl bg-amber-950/35 border border-amber-500/35 text-xs text-amber-200 flex items-start gap-2.5">
+                    <Lock className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                    <span>
+                      <strong>Registration Locked:</strong> Your team details are read-only and cannot be edited. If you need to correct a name, phone number, or teammate, ask the <strong>Admin</strong> to unlock one-time edit access for Pass ID <strong className="font-mono text-white">{existingTeam.teamId}</strong>.
+                    </span>
+                  </div>
+
+                  {/* Leader Card */}
+                  <div className="p-4 rounded-2xl bg-white/[0.03] border border-white/10 space-y-2">
+                    <div className="text-[11px] font-bold uppercase tracking-wider text-orange-300 flex items-center gap-1.5">
+                      <User className="w-3.5 h-3.5" />
+                      Team Leader (Verified &amp; Locked)
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                      <div>
+                        <span className="text-gray-400 block text-[10px] uppercase">Full Name</span>
+                        <span className="text-white font-semibold">{existingTeam.leaderName}</span>
+                      </div>
+                      <div>
+                        <span className="text-gray-400 block text-[10px] uppercase">Verified Google Email</span>
+                        <span className="text-emerald-300 font-mono">{existingTeam.leaderEmail}</span>
+                      </div>
+                      <div>
+                        <span className="text-gray-400 block text-[10px] uppercase">Mobile / WhatsApp</span>
+                        <span className="text-white font-mono">{existingTeam.leaderPhone || '—'}</span>
+                      </div>
+                      <div>
+                        <span className="text-gray-400 block text-[10px] uppercase">Designation / Year</span>
+                        <span className="text-gray-200">{existingTeam.leaderDesignation || '—'}</span>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Members Card */}
+                  <div className="p-4 rounded-2xl bg-white/[0.03] border border-white/10 space-y-2.5">
+                    <div className="text-[11px] font-bold uppercase tracking-wider text-cyan-300 flex items-center gap-1.5">
+                      <Users className="w-3.5 h-3.5" />
+                      Team Members ({(existingTeam.memberDetails?.length || existingTeam.members?.length || 0) + 1} Delegate(s) Total)
+                    </div>
+                    {(existingTeam.memberDetails && existingTeam.memberDetails.length > 0) ? (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+                        {existingTeam.memberDetails.map((m, idx) => (
+                          <div key={idx} className="p-3 rounded-xl bg-black/30 border border-white/10 space-y-0.5">
+                            <div className="text-white font-semibold">
+                              Member {idx + 2}: {m.name}
+                            </div>
+                            {m.email && <div className="text-gray-300 font-mono text-[11px] truncate">{m.email}</div>}
+                            {m.phone && <div className="text-gray-400 font-mono text-[11px]">{m.phone}</div>}
+                            {m.designation && <div className="text-gray-400 text-[11px]">{m.designation}</div>}
+                          </div>
+                        ))}
+                      </div>
+                    ) : (Array.isArray(existingTeam.members) && existingTeam.members.length > 0) ? (
+                      <div className="flex flex-wrap gap-2 text-xs">
+                        {existingTeam.members.map((name: string, idx: number) => (
+                          <span key={idx} className="px-3 py-1 rounded-lg bg-black/30 border border-white/10 text-gray-200">
+                            Member {idx + 2}: {name}
+                          </span>
+                        ))}
+                      </div>
+                    ) : (
+                      <div className="text-xs text-gray-400 italic">No co-delegates listed.</div>
+                    )}
+                  </div>
+
+                  {/* Registration Metadata */}
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+                    <div className="p-3.5 rounded-xl bg-white/[0.03] border border-white/10">
+                      <span className="text-gray-400 block text-[10px] uppercase">Fee / Payment</span>
+                      <span className="text-amber-300 font-bold">
+                        {existingTeam.collegeType === 'internal' ? '₹0 (SIMATS Free)' : `₹${existingTeam.totalFee ?? 0}`}
+                      </span>
+                      {(existingTeam.txnId || existingTeam.internalRegNo) && (
+                        <div className="text-[11px] text-gray-400 font-mono mt-0.5 truncate">
+                          {existingTeam.collegeType === 'internal' ? existingTeam.internalRegNo : existingTeam.txnId}
+                        </div>
+                      )}
+                    </div>
+                    <div className="p-3.5 rounded-xl bg-white/[0.03] border border-white/10">
+                      <span className="text-gray-400 block text-[10px] uppercase">Problem Statement</span>
+                      <span className="text-white font-medium line-clamp-2">
+                        {existingTeam.problemStatement || 'Unlocked after check-in'}
+                      </span>
+                    </div>
+                    <div className="p-3.5 rounded-xl bg-white/[0.03] border border-white/10">
+                      <span className="text-gray-400 block text-[10px] uppercase">Certificate Status</span>
+                      <span className="text-cyan-300 font-semibold uppercase">
+                        {existingTeam.certificateStatus || 'pending'}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                /* ---- ONE-TIME EDIT FORM (UNLOCKED BY ADMIN ONLY) ---- */
+                <form onSubmit={(e) => void handleSaveApprovedEdits(e)} className="space-y-4">
+                  <div className="p-3.5 rounded-2xl bg-amber-950/35 border border-amber-500/40 text-xs text-amber-200 flex items-start gap-2.5">
+                    <Pencil className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                    <span>
+                      <strong>One-Time Edit Mode Active:</strong> Save your corrections below. Your Pass ID and verified Google email remain locked, and registration will automatically re-lock after saving.
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                    <div>
+                      <label className="text-gray-300 font-semibold block mb-1">Team Name *</label>
+                      <input
+                        type="text"
+                        required
+                        value={editTeamName}
+                        onChange={(e) => setEditTeamName(e.target.value)}
+                        className="w-full px-3 py-2 rounded-xl bg-black/40 border border-white/15 text-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-gray-300 font-semibold block mb-1">Institution / College *</label>
+                      <input
+                        type="text"
+                        required
+                        value={editCollege}
+                        onChange={(e) => setEditCollege(e.target.value)}
+                        className="w-full px-3 py-2 rounded-xl bg-black/40 border border-white/15 text-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-gray-300 font-semibold block mb-1">College Type</label>
+                      <select
+                        value={editCollegeType}
+                        onChange={(e) => setEditCollegeType(e.target.value as 'internal' | 'external')}
+                        className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-white/15 text-white"
+                      >
+                        <option value="external">External College</option>
+                        <option value="internal">SIMATS Internal</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="text-gray-300 font-semibold block mb-1">Category</label>
+                      <select
+                        value={editCategory}
+                        onChange={(e) => setEditCategory(e.target.value as 'student' | 'faculty')}
+                        className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-white/15 text-white"
+                      >
+                        <option value="student">Student</option>
+                        <option value="faculty">Faculty / Researcher</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="text-gray-300 font-semibold block mb-1">Leader Full Name *</label>
+                      <input
+                        type="text"
+                        required
+                        value={editLeaderName}
+                        onChange={(e) => setEditLeaderName(e.target.value)}
+                        className="w-full px-3 py-2 rounded-xl bg-black/40 border border-white/15 text-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-gray-300 font-semibold block mb-1">Leader Mobile (10-digit) *</label>
+                      <input
+                        type="tel"
+                        required
+                        value={editLeaderPhone}
+                        onChange={(e) => setEditLeaderPhone(e.target.value)}
+                        className="w-full px-3 py-2 rounded-xl bg-black/40 border border-white/15 text-white font-mono"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-gray-300 font-semibold block mb-1">Leader Designation / Year</label>
+                      <input
+                        type="text"
+                        value={editLeaderDesignation}
+                        onChange={(e) => setEditLeaderDesignation(e.target.value)}
+                        className="w-full px-3 py-2 rounded-xl bg-black/40 border border-white/15 text-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-gray-300 font-semibold block mb-1">
+                        {editCollegeType === 'internal' ? 'SIMATS Reg No' : 'UPI Ref / UTR ID'}
+                      </label>
+                      <input
+                        type="text"
+                        value={editCollegeType === 'internal' ? editInternalRegNo : editTxnId}
+                        onChange={(e) =>
+                          editCollegeType === 'internal'
+                            ? setEditInternalRegNo(e.target.value)
+                            : setEditTxnId(e.target.value)
+                        }
+                        className="w-full px-3 py-2 rounded-xl bg-black/40 border border-white/15 text-white font-mono"
+                      />
+                    </div>
+                  </div>
+
+                  {/* Editable Members List */}
+                  <div className="space-y-2.5 pt-2 border-t border-white/10">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="font-semibold text-cyan-300">Co-Delegates / Team Members</span>
+                      {editMembers.length < 3 && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setEditMembers((prev) => [
+                              ...prev,
+                              { name: '', email: '', phone: '', designation: '', role: `Member ${prev.length + 2}` },
+                            ])
+                          }
+                          className="inline-flex items-center gap-1 text-emerald-300 hover:text-emerald-200 font-semibold cursor-pointer"
+                        >
+                          <PlusCircle className="w-3.5 h-3.5" /> Add Member
+                        </button>
+                      )}
+                    </div>
+                    {editMembers.map((m, idx) => (
+                      <div key={idx} className="grid grid-cols-1 sm:grid-cols-12 gap-2 p-3 rounded-xl bg-black/30 border border-white/10 text-xs items-center">
+                        <input
+                          type="text"
+                          placeholder={`Member ${idx + 2} Name`}
+                          value={m.name || ''}
+                          onChange={(e) =>
+                            setEditMembers((prev) =>
+                              prev.map((item, i) => (i === idx ? { ...item, name: e.target.value } : item))
+                            )
+                          }
+                          className="sm:col-span-4 px-2.5 py-1.5 rounded-lg bg-slate-950 border border-white/15 text-white"
+                        />
+                        <input
+                          type="email"
+                          placeholder="Email"
+                          value={m.email || ''}
+                          onChange={(e) =>
+                            setEditMembers((prev) =>
+                              prev.map((item, i) => (i === idx ? { ...item, email: e.target.value } : item))
+                            )
+                          }
+                          className="sm:col-span-4 px-2.5 py-1.5 rounded-lg bg-slate-950 border border-white/15 text-white"
+                        />
+                        <input
+                          type="tel"
+                          placeholder="Phone"
+                          value={m.phone || ''}
+                          onChange={(e) =>
+                            setEditMembers((prev) =>
+                              prev.map((item, i) => (i === idx ? { ...item, phone: e.target.value } : item))
+                            )
+                          }
+                          className="sm:col-span-3 px-2.5 py-1.5 rounded-lg bg-slate-950 border border-white/15 text-white font-mono"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setEditMembers((prev) => prev.filter((_, i) => i !== idx))}
+                          className="sm:col-span-1 flex justify-center text-rose-400 hover:text-rose-300 cursor-pointer"
+                          title="Remove member"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+
+                  <button
+                    type="submit"
+                    disabled={editSaving}
+                    className="w-full sm:w-auto px-6 py-2.5 rounded-xl bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-400 hover:to-orange-400 text-black font-bold text-xs inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+                  >
+                    <Save className="w-4 h-4" />
+                    <span>{editSaving ? 'Saving & Re-Locking...' : 'Save Changes & Re-Lock Registration'}</span>
+                  </button>
+                </form>
+              )}
+
+              {/* Quick Actions Footer */}
+              <div className="flex flex-wrap items-center gap-2.5 pt-4 border-t border-white/10">
+                <button
+                  type="button"
+                  onClick={() => {
+                    soundFX.playClick();
+                    onPassGenerated(existingTeam.teamId, existingTeam.leaderEmail);
+                  }}
+                  className="px-4 py-2.5 rounded-xl font-bold text-xs bg-gradient-to-r from-red-600 to-orange-600 hover:from-red-500 hover:to-orange-500 text-white inline-flex items-center gap-2 cursor-pointer"
+                >
+                  <Ticket className="w-4 h-4" />
+                  <span>View Digital Entry Pass (PDF / QR)</span>
+                </button>
+                <a
+                  href={getGoogleCalendarUrl(existingTeam.teamId)}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="px-4 py-2.5 rounded-xl font-bold text-xs bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/35 inline-flex items-center gap-2"
+                >
+                  <Calendar className="w-4 h-4" />
+                  <span>Add to Google Calendar</span>
+                </a>
+                <button
+                  type="button"
+                  onClick={() => downloadIcsWithReminders(existingTeam.teamId)}
+                  className="px-4 py-2.5 rounded-xl font-bold text-xs bg-white/5 hover:bg-white/10 text-gray-200 border border-white/10 inline-flex items-center gap-2 cursor-pointer"
+                >
+                  <BellRing className="w-4 h-4 text-amber-300" />
+                  <span>Save Reminder (.ICS)</span>
+                </button>
+                <a
+                  href={EVENT_DETAILS.whatsappGroupUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="px-4 py-2.5 rounded-xl font-bold text-xs bg-[#25d366]/20 hover:bg-[#25d366]/30 text-emerald-300 border border-emerald-500/35 inline-flex items-center gap-2"
+                >
+                  <MessageCircle className="w-4 h-4" />
+                  <span>WhatsApp Group</span>
+                </a>
+              </div>
+            </div>
+          </div>
+        ) : teammateNotice ? (
+          /* ==================== TEAMMATE ALREADY REGISTERED NOTICE (NO EDIT / NO PORTAL LOGIN) ==================== */
+          <div className="p-8 sm:p-10 rounded-3xl glass-card border border-amber-500/40 shadow-[0_20px_60px_rgba(0,0,0,0.85)] space-y-5 relative overflow-hidden">
+            <div className="absolute top-0 left-0 right-0 h-1 bg-gradient-to-r from-amber-500 via-orange-500 to-rose-500" />
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <div className="w-12 h-12 rounded-2xl bg-amber-500/15 border border-amber-500/35 flex items-center justify-center text-amber-300 shrink-0">
+                  <Lock className="w-6 h-6" />
+                </div>
+                <div>
+                  <h3 className="font-display font-extrabold text-xl sm:text-2xl text-white">
+                    Already Registered as Team Member
+                  </h3>
+                  <p className="text-xs text-gray-300 mt-0.5 font-mono">{verifiedGoogleEmail}</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => void handleSwitchRegistrationAccount()}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/5 hover:bg-white/10 text-amber-300 border border-white/10 text-xs font-semibold cursor-pointer"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                <span>Switch account</span>
+              </button>
+            </div>
+
+            <div className="p-4 rounded-2xl bg-amber-950/35 border border-amber-500/35 text-xs sm:text-sm text-amber-100 leading-relaxed">
+              {teammateNotice.message}
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+              <div className="p-3.5 rounded-xl bg-white/[0.03] border border-white/10">
+                <span className="text-gray-400 block text-[10px] uppercase">Team Name</span>
+                <span className="text-white font-bold">{teammateNotice.teamName}</span>
+              </div>
+              <div className="p-3.5 rounded-xl bg-white/[0.03] border border-white/10">
+                <span className="text-gray-400 block text-[10px] uppercase">Pass ID</span>
+                <span className="text-orange-300 font-mono font-bold">{teammateNotice.teamId}</span>
+              </div>
+              <div className="p-3.5 rounded-xl bg-white/[0.03] border border-white/10">
+                <span className="text-gray-400 block text-[10px] uppercase">Authorized Team Leader</span>
+                <span className="text-emerald-300 font-mono">{teammateNotice.maskedLeaderEmail}</span>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2.5 pt-2">
+              <button
+                type="button"
+                onClick={() => {
+                  soundFX.playClick();
+                  onPassGenerated(teammateNotice.teamId);
+                }}
+                className="px-4 py-2.5 rounded-xl font-bold text-xs bg-gradient-to-r from-red-600 to-orange-600 hover:from-red-500 hover:to-orange-500 text-white inline-flex items-center gap-2 cursor-pointer"
+              >
+                <Ticket className="w-4 h-4" />
+                <span>View Public Digital Pass</span>
+              </button>
+              <button
+                type="button"
+                disabled={isLoadingExistingTeam}
+                onClick={() => void loadExistingTeamForSignedInUser(true)}
+                className="px-4 py-2.5 rounded-xl font-semibold text-xs bg-white/5 hover:bg-white/10 text-gray-200 border border-white/10 inline-flex items-center gap-2 cursor-pointer disabled:opacity-50"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${isLoadingExistingTeam ? 'animate-spin' : ''}`} />
+                <span>Refresh</span>
+              </button>
+            </div>
+          </div>
+        ) : !verifiedGoogleEmail ? (
+          /* ==================== GOOGLE SIGN-IN GATE BEFORE REGISTRATION ==================== */
+          <div className="p-8 sm:p-10 rounded-3xl glass-card border border-orange-500/40 shadow-[0_20px_60px_rgba(0,0,0,0.85)] text-center space-y-5 relative overflow-hidden">
+            <div className="absolute top-0 left-0 right-0 h-1 bg-gradient-to-r from-orange-500 via-red-500 to-amber-500" />
+            <div className="w-16 h-16 rounded-2xl bg-gradient-to-tr from-orange-600/30 via-red-600/30 to-amber-600/30 border border-orange-500/40 flex items-center justify-center mx-auto shadow-[0_0_30px_rgba(249,115,22,0.3)]">
+              <ShieldCheck className="w-8 h-8 text-orange-300" />
+            </div>
+            <div className="space-y-2 max-w-lg mx-auto">
+              <h3 className="font-display font-extrabold text-2xl sm:text-3xl text-white">
+                Verify Team Leader <span className="grad-text">Google Account</span>
+              </h3>
+              <p className="text-xs sm:text-sm text-gray-300 leading-relaxed">
+                Sign in with the <strong>Team Leader&apos;s Google email</strong> before registering. Your email will be filled in automatically and locked — preventing typos, fake emails, and Team Portal access issues later.
+              </p>
+            </div>
+
+            <div className="max-w-md mx-auto rounded-2xl bg-white/[0.03] border border-white/10 p-4 text-left text-xs text-gray-300 space-y-1.5">
+              <div className="flex items-center gap-2 text-emerald-300 font-semibold">
+                <Lock className="w-3.5 h-3.5 shrink-0" />
+                <span>Why verify first?</span>
+              </div>
+              <p>• Your verified Google email is locked into the Team Leader Email field.</p>
+              <p>• Only this Google account can later open <strong>Team Portal</strong> to lock a Problem Statement and submit your project.</p>
+              <p>• Your confirmation pass &amp; certificate emails go straight to your verified inbox.</p>
+            </div>
+
+            {authError && (
+              <div className="max-w-md mx-auto p-3 rounded-xl bg-red-950/40 border border-red-500/40 text-red-200 text-xs flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0 text-red-400" />
+                <span>{authError}</span>
+              </div>
+            )}
+
+            <div className="pt-1 flex justify-center">
+              <button
+                type="button"
+                disabled={isCheckingAuth || isStartingGoogleAuth}
+                onClick={() => void handleRegistrationGoogleLogin()}
+                className="w-full max-w-md py-3.5 px-5 rounded-2xl bg-white hover:bg-slate-100 text-slate-900 font-bold text-sm flex items-center justify-center gap-3 shadow-[0_4px_25px_rgba(255,255,255,0.18)] transition disabled:opacity-60 cursor-pointer"
+              >
+                <svg className="w-5 h-5 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+                  <path fill="#4285F4" d="M23.745 12.27c0-.79-.07-1.54-.19-2.27h-11.3v4.51h6.47c-.29 1.48-1.14 2.73-2.4 3.58v3h3.86c2.26-2.09 3.56-5.17 3.56-8.82z"/>
+                  <path fill="#34A853" d="M12.255 24c3.24 0 5.95-1.08 7.93-2.91l-3.86-3c-1.08.72-2.45 1.16-4.07 1.16-3.13 0-5.78-2.11-6.73-4.96h-3.98v3.09C3.515 21.3 7.565 24 12.255 24z"/>
+                  <path fill="#FBBC05" d="M5.525 14.29c-.25-.72-.38-1.49-.38-2.29s.14-1.57.38-2.29V6.62h-3.98a11.86 11.86 0 000 10.76l3.98-3.09z"/>
+                  <path fill="#EA4335" d="M12.255 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C18.205 1.19 15.495 0 12.255 0c-4.69 0-8.74 2.7-10.71 6.62l3.98 3.09c.95-2.85 3.6-4.96 6.73-4.96z"/>
+                </svg>
+                <span>
+                  {isCheckingAuth
+                    ? 'Checking Google session...'
+                    : isStartingGoogleAuth
+                    ? 'Opening Google Sign-In...'
+                    : 'Continue with Google to Register'}
+                </span>
+              </button>
+            </div>
+          </div>
         ) : (
           /* ==================== 5-STEP ADVANCED WIZARD ==================== */
           <div className="rounded-3xl glass-card border border-red-500/30 shadow-[0_20px_60px_rgba(0,0,0,0.85)] overflow-hidden">
+            {/* Verified Google Leader Identity Bar */}
+            <div className="px-5 py-2.5 bg-emerald-950/50 border-b border-emerald-500/30 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex items-center gap-2 text-emerald-300 font-semibold min-w-0">
+                <Lock className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">
+                  Verified Team Leader: <strong className="text-white font-mono">{verifiedGoogleEmail}</strong>
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => void handleSwitchRegistrationAccount()}
+                className="inline-flex items-center gap-1 text-[11px] font-semibold text-amber-300 hover:text-amber-200 cursor-pointer shrink-0"
+              >
+                <LogOut className="w-3 h-3" />
+                <span>Switch account</span>
+              </button>
+            </div>
             
             {/* Step Progress Indicators Header */}
             <div className="p-5 bg-[#0a0518] border-b border-white/10">
@@ -1151,20 +1918,30 @@ export const RegistrationSection: React.FC<RegistrationSectionProps> = ({
                     </div>
 
                     <div>
-                      <label className="text-xs font-semibold text-gray-300 block mb-1.5">
-                        Team Leader Email Address *
-                      </label>
+                      <div className="flex items-center justify-between mb-1.5 gap-2">
+                        <label className="text-xs font-semibold text-gray-300">
+                          Team Leader Email Address *
+                        </label>
+                        <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-emerald-300 bg-emerald-500/15 border border-emerald-500/30 px-2 py-0.5 rounded-full">
+                          <Lock className="w-2.5 h-2.5" />
+                          Verified &amp; Locked
+                        </span>
+                      </div>
                       <div className="relative">
-                        <Mail className="w-4 h-4 text-red-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                        <Mail className="w-4 h-4 text-emerald-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
                         <input
                           type="email"
-                          value={leaderEmail}
-                          onChange={(e) => setLeaderEmail(e.target.value)}
-                          placeholder="e.g. jagan@gmail.com"
-                          className="w-full pl-10 pr-4 py-2.5 rounded-xl bg-white/[0.04] border border-white/10 text-white text-sm focus:outline-none focus:border-orange-400 transition"
+                          value={verifiedGoogleEmail}
+                          readOnly
+                          disabled
+                          className="w-full pl-10 pr-10 py-2.5 rounded-xl bg-emerald-950/30 border border-emerald-500/40 text-emerald-100 text-sm font-mono cursor-not-allowed opacity-95"
                           required
                         />
+                        <Lock className="w-3.5 h-3.5 text-emerald-400 absolute right-3.5 top-1/2 -translate-y-1/2" />
                       </div>
+                      <p className="text-[10px] text-gray-400 mt-1">
+                        Locked to your signed-in Google account. Use &ldquo;Switch account&rdquo; at the top to change.
+                      </p>
                     </div>
                   </div>
 

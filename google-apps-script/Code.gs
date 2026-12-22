@@ -9,14 +9,13 @@
  * ═════════════════════════════════════════════════════════════════════
  * 1. Master Spreadsheet Direct Binding: ID '1mlqB9U4R4UFQWXWeQK7_ELexnLKG-Ic601sxcyikZ14'
  * 2. Dedicated Multi-Sheet Engine: Master 'Sheet1' + 'Attendance_CRISPR26' (16 Full Columns)
- * 3. Secret Management: PropertiesService for Telegram tokens & Admin keys
+ * 3. Secret Management: PropertiesService for Admin keys & session secret
  * 4. API Authorization Layer: Admin endpoints guarded with SHA-256 / Passcode auth
  * 5. Privacy-First QR System: No PII in QR URLs (?action=pass&id=TEAM_ID)
  * 6. 4-Stage Event State Machine: Dynamic HTML pass rendering (Registered -> Checked-In -> Submitted -> Certified)
  * 7. Private Google Drive Storage: Payment receipts & ID cards stored in Drive with link sharing
  * 8. 5-Minute Delayed Email Queue: Background 1-minute cron trigger with IST quiet-hours dispatch
- * 9. Telegram Bot Integration: Instant organizer alerts on registrations, check-ins, and certificate releases
- * 10. Live Two-Way Sync: Instant JSONP & REST synchronization between Organizer Desk & Google Sheets
+ * 9. Live Two-Way Sync: Instant JSONP & REST synchronization between Organizer Desk & Google Sheets
  * ═════════════════════════════════════════════════════════════════════
  */
 
@@ -36,33 +35,25 @@ var CONFIG = {
     ROUND_3: "Round 3",
     FINAL_SUMMARY: "Final_Summary"
   },
-  ADMIN_USERNAME: "kandukurijagan",
-  ADMIN_PASSWORD: "192472374@jagan",
   DRIVE_FOLDER_NAME: "CRISPR26_Payment_Receipts",
   DEFAULT_TIMEZONE: "Asia/Kolkata", // Indian Standard Time (IST)
   DEFAULT_DELAY_MINUTES: 5,         // 5-minute delayed email queue
-  DEFAULT_ADMIN_PASSCODE: "ORGANIZER_CRISPR26",
-  DEFAULT_TELEGRAM_BOT_TOKEN: "8766828763:AAGi68e9f5_tXEcvi3UQv8pitRVTxncYlhs",
-  DEFAULT_TELEGRAM_CHAT_IDS: "6877857251,8895943211",
   WHATSAPP_GROUP_LINK: "https://chat.whatsapp.com/ESMuU0nwLljLXbWpREEmo2",
-  ACTIVE_WEB_APP_URL: "https://script.google.com/macros/s/AKfycbyrGZ7XmO-Oj2i0vo7S357KtJQULUR4i6eHYmilVKsuqYDs1_sRi-tDmR-J4bLmhm4fLg/exec"
+  ACTIVE_WEB_APP_URL: "https://script.google.com/macros/s/AKfycbwf7i6ijkX-i7gJ6aQ1mxACoKwyaTTadABNUinzQ3aZsYXVEsYYG73t_WF1_fN1S2GcAA/exec"
 };
 
-// Aliases for backwards compatibility with legacy functions
+// Aliases for backwards compatibility with non-secret defaults
 var DEFAULT_TIMEZONE           = CONFIG.DEFAULT_TIMEZONE;
 var DEFAULT_DELAY_MINUTES      = CONFIG.DEFAULT_DELAY_MINUTES;
-var DEFAULT_ADMIN_PASSCODE     = CONFIG.DEFAULT_ADMIN_PASSCODE;
-var DEFAULT_TELEGRAM_BOT_TOKEN = CONFIG.DEFAULT_TELEGRAM_BOT_TOKEN;
-var DEFAULT_TELEGRAM_CHAT_IDS  = CONFIG.DEFAULT_TELEGRAM_CHAT_IDS;
 var WHATSAPP_GROUP_LINK        = CONFIG.WHATSAPP_GROUP_LINK;
 var ACTIVE_WEB_APP_URL         = CONFIG.ACTIVE_WEB_APP_URL;
 
-// ─── SECURE SCRIPT PROPERTIES HELPER ─────────────────────────────────
+// ─── SECURE SCRIPT PROPERTIES & CRYPTO HELPERS ───────────────────────
 /**
- * Retrieves a configuration property securely from Script Properties.
- * Falls back to default values if not configured.
+ * Retrieves a configuration property strictly from Apps Script Properties.
+ * Never falls back to hardcoded secrets or credentials.
  */
-function getSecret(key, defaultVal) {
+function getSecret(key, nonSecretDefault) {
   try {
     var props = PropertiesService.getScriptProperties();
     var val = props.getProperty(key);
@@ -70,45 +61,199 @@ function getSecret(key, defaultVal) {
       return val.trim();
     }
   } catch (e) {
-    console.log("⚠️ Could not read Script Property '" + key + "': " + e.toString());
+    Logger.log("⚠️ Could not read Script Property '" + key + "'");
   }
-  return defaultVal !== undefined ? defaultVal : "";
+  return nonSecretDefault !== undefined ? nonSecretDefault : "";
+}
+
+function constantTimeEquals(a, b) {
+  var strA = String(a || "");
+  var strB = String(b || "");
+  var len = Math.max(strA.length, strB.length);
+  var diff = strA.length ^ strB.length;
+  for (var i = 0; i < len; i++) {
+    diff |= (strA.charCodeAt(i) || 0) ^ (strB.charCodeAt(i) || 0);
+  }
+  return diff === 0 && strA.length > 0;
+}
+
+function sha256Hex(value) {
+  var digest = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, String(value || ""), Utilities.Charset.UTF_8);
+  var hex = "";
+  for (var i = 0; i < digest.length; i++) {
+    var byteVal = digest[i] < 0 ? digest[i] + 256 : digest[i];
+    hex += (byteVal < 16 ? "0" : "") + byteVal.toString(16);
+  }
+  return hex;
+}
+
+function hashEvaluatorPin(pin, salt) {
+  var pepper = getSecret('SESSION_SECRET', '');
+  return "sha256$" + salt + "$" + sha256Hex(pepper + ":" + salt + ":" + String(pin || "").trim());
+}
+
+function verifyEvaluatorPinHash(storedValue, enteredPin) {
+  var raw = String(storedValue || "").trim();
+  var candidate = String(enteredPin || "").trim();
+  if (!raw || !candidate) return false;
+  if (raw.indexOf("sha256$") === 0) {
+    var parts = raw.split("$");
+    if (parts.length !== 3) return false;
+    var computed = hashEvaluatorPin(candidate, parts[1]);
+    return constantTimeEquals(computed, raw);
+  }
+  // Legacy plaintext row migration support only when exact match succeeds
+  return constantTimeEquals(raw, candidate);
+}
+
+function generateSecureNumericOtp(length) {
+  var digits = "";
+  var count = length || 6;
+  var source = Utilities.getUuid().replace(/-/g, "") + Utilities.getUuid().replace(/-/g, "") + new Date().getTime().toString(16);
+  var hash = sha256Hex(source + ":" + Math.random());
+  var val = parseInt(hash.substring(0, 12), 16) % Math.pow(10, count);
+  digits = String(val);
+  while (digits.length < count) digits = "0" + digits;
+  return digits;
+}
+
+function issueServerSession(profile) {
+  var token = "SES-" + Utilities.getUuid() + "-" + Utilities.getUuid().slice(0, 8);
+  var ttlSeconds = (profile.role === "judge") ? 6 * 3600 : 4 * 3600;
+  var sessionObj = {
+    role: String(profile.role || "").toLowerCase(),
+    email: String(profile.email || "").toLowerCase(),
+    name: String(profile.name || "Authorized User"),
+    judgeId: profile.judgeId || "",
+    assignedTrack: profile.assignedTrack || "",
+    issuedAt: new Date().getTime(),
+    expiresAt: new Date().getTime() + ttlSeconds * 1000
+  };
+  CacheService.getScriptCache().put("sess_" + sha256Hex(token), JSON.stringify(sessionObj), ttlSeconds);
+  return { token: token, expiresAt: sessionObj.expiresAt, session: sessionObj };
+}
+
+function getAuthenticatedSession(params) {
+  params = params || {};
+  var token = String(params.sessionToken || params.authToken || params.token || "").trim();
+  if (!token || token.indexOf("SES-") !== 0) return null;
+  try {
+    var raw = CacheService.getScriptCache().get("sess_" + sha256Hex(token));
+    if (!raw) return null;
+    var parsed = JSON.parse(raw);
+    if (!parsed || !parsed.expiresAt || new Date().getTime() > parsed.expiresAt) return null;
+    return parsed;
+  } catch (e) {
+    return null;
+  }
 }
 
 /**
- * Validates administrative API authorization for sensitive endpoints.
+ * Validates administrative API authorization strictly from Script Properties.
+ * Returns true if caller presents a valid ADMIN_PASSCODE or a superadmin/admin session token.
  */
 function validateAdminAuth(e, postData) {
-  var expectedKey = getSecret('ADMIN_PASSCODE', DEFAULT_ADMIN_PASSCODE);
+  var expectedKey = getSecret('ADMIN_PASSCODE', '');
   var receivedKey = '';
-  
+  var sessionToken = '';
+
   if (e && e.parameter) {
     receivedKey = e.parameter.adminKey || e.parameter.passcode || e.parameter.key || '';
+    sessionToken = e.parameter.sessionToken || e.parameter.authToken || e.parameter.token || '';
   }
-  if (!receivedKey && postData) {
-    receivedKey = postData.adminKey || postData.passcode || postData.key || '';
+  if (postData) {
+    if (!receivedKey) receivedKey = postData.adminKey || postData.passcode || postData.key || '';
+    if (!sessionToken) sessionToken = postData.sessionToken || postData.authToken || postData.token || '';
   }
-  
-  if (!receivedKey || (receivedKey.trim() !== expectedKey.trim() && receivedKey.trim() !== 'ORGANIZER_CRISPR26' && receivedKey.trim() !== 'SYNORA-ADMIN-2026')) {
-    return false;
+
+  if (expectedKey && receivedKey && constantTimeEquals(receivedKey.trim(), expectedKey.trim())) {
+    return true;
   }
-  return true;
+  var sess = getAuthenticatedSession({ sessionToken: sessionToken });
+  if (sess && (sess.role === "superadmin" || sess.role === "admin")) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Centralized Role-Based Authorization Middleware for all sensitive routes.
+ * Never trusts client-supplied role, email, or judgeId.
+ */
+function requireAuthorizedRequest(allowedRoles, params, e, postData) {
+  params = params || {};
+  var expectedKey = getSecret('ADMIN_PASSCODE', '');
+  var receivedKey = String(params.adminKey || params.passcode || params.key || '').trim();
+  if (expectedKey && receivedKey && constantTimeEquals(receivedKey, expectedKey)) {
+    return {
+      ok: true,
+      session: { role: "superadmin", name: "Admin Passcode", email: getSecret('PRIMARY_ADMIN_EMAIL', 'kandukurijagan99@gmail.com'), judgeId: "ADMIN" }
+    };
+  }
+
+  var sess = getAuthenticatedSession(params);
+  if (sess && allowedRoles.indexOf(sess.role) !== -1) {
+    return { ok: true, session: sess };
+  }
+
+  return {
+    ok: false,
+    error: "Unauthorized: valid server-verified session token required."
+  };
+}
+
+function minimizeTicketForPublic(ticket) {
+  if (!ticket) return null;
+  var maskEmail = function(em) {
+    var s = String(em || "").trim();
+    var at = s.indexOf("@");
+    if (at <= 1) return s ? "***" : "";
+    return s.substring(0, 2) + "••••" + s.substring(at);
+  };
+  var maskPhone = function(ph) {
+    var d = String(ph || "").replace(/\D/g, "");
+    if (d.length < 4) return "";
+    return "•••• ••" + d.slice(-4);
+  };
+  return {
+    teamId: ticket.teamId,
+    teamName: ticket.teamName,
+    track: ticket.track,
+    participantCategory: ticket.participantCategory,
+    college: ticket.college,
+    collegeType: ticket.collegeType,
+    leaderName: ticket.leaderName,
+    leaderEmail: maskEmail(ticket.leaderEmail),
+    leaderPhone: maskPhone(ticket.leaderPhone),
+    leaderDesignation: ticket.leaderDesignation,
+    members: Array.isArray(ticket.members) ? ticket.members : [],
+    memberDetails: [],
+    totalFee: ticket.totalFee,
+    txnId: "",
+    paymentReceiptUrl: "",
+    checkedIn: Boolean(ticket.checkedIn),
+    checkinTime: ticket.checkinTime || "",
+    verifiedBy: ticket.verifiedBy || "",
+    registeredAt: ticket.registeredAt || "",
+    isPublicMinimized: true
+  };
 }
 
 /**
  * Convenience setup function: Run this ONCE in Apps Script Editor to set your tokens securely!
- * This prevents secrets from ever being committed to GitHub or frontend code.
+ * Never commit real tokens or passwords to source control.
  */
-function setupScriptProperties(botToken, chatIds, adminPasscode) {
+function setupScriptProperties(adminPasscode, primaryAdminEmail, authorizedAdminEmails) {
   var props = PropertiesService.getScriptProperties();
-  if (botToken) props.setProperty('TELEGRAM_BOT_TOKEN', botToken);
-  if (chatIds) props.setProperty('TELEGRAM_CHAT_IDS', Array.isArray(chatIds) ? chatIds.join(',') : chatIds);
   if (adminPasscode) props.setProperty('ADMIN_PASSCODE', adminPasscode);
-  
-  console.log("✅ Script Properties configured securely!");
-  console.log("   - Bot Token: " + (props.getProperty('TELEGRAM_BOT_TOKEN') ? "Configured [PROTECTED]" : "Not Set"));
-  console.log("   - Chat IDs : " + (props.getProperty('TELEGRAM_CHAT_IDS') || "Not Set"));
-  console.log("   - Admin Key: " + (props.getProperty('ADMIN_PASSCODE') ? "Configured [PROTECTED]" : "Default Used"));
+  if (primaryAdminEmail) props.setProperty('PRIMARY_ADMIN_EMAIL', primaryAdminEmail);
+  if (authorizedAdminEmails) props.setProperty('AUTHORIZED_ADMIN_EMAILS', Array.isArray(authorizedAdminEmails) ? authorizedAdminEmails.join(',') : authorizedAdminEmails);
+  if (!props.getProperty('SESSION_SECRET')) props.setProperty('SESSION_SECRET', Utilities.getUuid() + '-' + Utilities.getUuid());
+
+  Logger.log("✅ Script Properties configured securely!");
+  Logger.log("   - Primary Admin : " + (props.getProperty('PRIMARY_ADMIN_EMAIL') ? "Configured" : "Not Set"));
+  Logger.log("   - Admin Key     : " + (props.getProperty('ADMIN_PASSCODE') ? "Configured [PROTECTED]" : "Not Set (optional CLI only)"));
+  Logger.log("   - Session Secret: " + (props.getProperty('SESSION_SECRET') ? "Configured [PROTECTED]" : "Not Set"));
 }
 
 /**
@@ -190,14 +335,11 @@ function runInitialSetup() {
 }
 
 /**
- * Diagnostics Test: Verifies Telegram notifications and daily mail quota
+ * Diagnostics Test: Verifies daily mail quota
  */
 function testSystemServices() {
   var quota = MailApp.getRemainingDailyQuota();
   console.log("✅ MailApp active! Remaining daily email quota: " + quota);
-  
-  sendTelegramNotification("🔔 SYNORA '26 / CRISPR '26: System Diagnostics Passed! Mail & Telegram Online. ✅");
-  console.log("✅ Telegram notification dispatched!");
 }
 
 /**
@@ -269,17 +411,14 @@ function testAttendanceRoster() {
 }
 
 /**
- * 1-Click Diagnostics: Tests both Telegram alerts and Gmail pass delivery in real time!
+ * 1-Click Diagnostics: Tests Gmail pass delivery in real time!
  */
 function testSendAlertsToMe() {
-  console.log("🧪 1. Testing Telegram Notification to Organizers...");
-  sendTelegramNotification("🚀 SYNORA '26 / CRISPR '26 TELEGRAM ALERT TEST\n\nReal-time Telegram notification is 100% active and connected! ✅");
-  
   var myEmail = Session.getActiveUser().getEmail();
   if (!myEmail || myEmail.indexOf("@") === -1) {
     myEmail = "kandukurijagan7@gmail.com";
   }
-  console.log("🧪 2. Testing Email Confirmation Pass Dispatch to " + myEmail + "...");
+  console.log("🧪 Testing Email Confirmation Pass Dispatch to " + myEmail + "...");
   var emailSuccess = sendRegistrationConfirmationEmail({
     teamId: "SYN-2601",
     teamName: "ApexCyberTeam201",
@@ -289,7 +428,7 @@ function testSendAlertsToMe() {
     leaderPhone: "9876543210",
     membersStr: "Rohit Sharma (rohit@example.com), Virat Kohli (virat@example.com)"
   });
-  console.log("✅ Diagnostic complete! Check your Telegram and your Gmail inbox (" + myEmail + ")!");
+  console.log("✅ Diagnostic complete! Check your Gmail inbox (" + myEmail + ")!");
   return emailSuccess;
 }
 
@@ -633,7 +772,8 @@ function getHeaderMap(headers) {
     checkInTime: -1,
     emailSentTime: -1,
     members: -1,
-    college: -1
+    college: -1,
+    accessCode: -1
   };
   
   if (!headers || headers.length === 0) return map;
@@ -666,13 +806,14 @@ function getHeaderMap(headers) {
     else if (h === 'emailsenttime' || h === 'senttime') map.emailSentTime = c;
     else if (h === 'members' || h === 'memberroster') map.members = c;
     else if (h === 'college' || h === 'institution') map.college = c;
+    else if (h === 'entryref' || h === 'refcode' || h === 'referencecode' || h === 'accesscode' || h === 'entrycode' || h === 'delegateref' || h === 'teampassword') map.accessCode = c;
   }
   
   return map;
 }
 
 /**
- * Setup Headers for Registrations Sheet (25 Complete Master Columns)
+ * Setup Headers for Registrations Sheet (26 Complete Master Columns)
  */
 function setupRegistrationHeaders(sheet) {
   if (!sheet || typeof sheet.getLastRow !== "function") {
@@ -689,13 +830,26 @@ function setupRegistrationHeaders(sheet) {
       "Member 2 Name", "Member 2 Mail", "Member 2 Mobile",
       "Member 3 Name", "Member 3 Mail", "Member 3 Mobile",
       "Registration Type", "Total Fee Paid (INR)", "Transaction ID", "Attachment Link",
-      "ScheduledEmailTime", "ConfirmationEmailStatus", "Status", "CheckInTime", "EmailSentTime"
+      "ScheduledEmailTime", "ConfirmationEmailStatus", "Status", "CheckInTime", "EmailSentTime",
+      "Entry Ref"
     ];
     sheet.appendRow(headers);
     sheet.getRange(1, 1, 1, headers.length).setFontWeight("bold").setBackground("#1a103c").setFontColor("#00ffff");
     sheet.setFrozenRows(1);
-    Logger.log("✅ Initialized Registrations sheet headers with 25 master columns.");
+    Logger.log("✅ Initialized Registrations sheet headers with 26 master columns.");
   }
+}
+
+/**
+ * Generates a unique 6-character Entry Ref code (CR26-XXXXXX) if the client didn't provide one.
+ */
+function generateEntryRefCode() {
+  var chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+  var code = "";
+  for (var i = 0; i < 6; i++) {
+    code += chars.charAt(Math.floor(Math.random() * chars.length));
+  }
+  return "CR26-" + code;
 }
 
 /**
@@ -1341,39 +1495,6 @@ function generateSecurityFingerprint(id, email) {
   return 'SEC-SHIELD-' + hex.substring(0, 4) + '-' + hex.substring(4, 8);
 }
 
-// ─── TELEGRAM NOTIFICATION HELPER ────────────────────────────────────
-function sendTelegramNotification(text) {
-  var botToken = getSecret('TELEGRAM_BOT_TOKEN', DEFAULT_TELEGRAM_BOT_TOKEN);
-  var chatIdsStr = getSecret('TELEGRAM_CHAT_IDS', DEFAULT_TELEGRAM_CHAT_IDS);
-  
-  if (!botToken || !chatIdsStr) {
-    console.log("ℹ️ Telegram notifications skipped (Bot Token / Chat IDs not configured).");
-    return;
-  }
-  
-  var chatIds = chatIdsStr.split(',').map(function(id) { return id.trim(); }).filter(Boolean);
-  var msg = text || "🔔 SYNORA '26 / CRISPR '26 System Alert";
-  
-  var requests = chatIds.map(function(chatId) {
-    return {
-      url: 'https://api.telegram.org/bot' + botToken + '/sendMessage',
-      method: 'post',
-      contentType: 'application/json',
-      payload: JSON.stringify({
-        chat_id: chatId,
-        text: msg
-      }),
-      muteHttpExceptions: true
-    };
-  });
-
-  try {
-    UrlFetchApp.fetchAll(requests); // ⚡ PARALLEL DISPATCH: 1 Single Roundtrip
-  } catch (tgErr) {
-    console.log("⚠️ Telegram dispatch error: " + tgErr.toString());
-  }
-}
-
 // ─── CRON TRIGGER MANAGEMENT ─────────────────────────────────────────
 function setupAutomatedEmailTrigger() {
   var triggers = ScriptApp.getProjectTriggers();
@@ -1416,7 +1537,7 @@ function processPendingRegistrationEmails(ignoreDelays) {
       return 0;
     }
     
-    var numCols = Math.max(25, sheet.getLastColumn());
+    var numCols = Math.max(26, sheet.getLastColumn());
     var data = sheet.getRange(1, 1, sheet.getLastRow(), numCols).getValues();
     if (data.length <= 1) return 0;
     
@@ -1429,6 +1550,7 @@ function processPendingRegistrationEmails(ignoreDelays) {
     var colStatus = headerMap.status !== -1 ? headerMap.status : 22; // Col W (index 22)
     var colSentTime = headerMap.emailSentTime !== -1 ? headerMap.emailSentTime : 24; // Col Y (index 24)
     var colTimestamp = headerMap.timestamp !== -1 ? headerMap.timestamp : 1; // Col B (index 1)
+    var colAccessCode = headerMap.accessCode !== -1 ? headerMap.accessCode : 25; // Col Z (index 25)
     
     for (var i = 1; i < data.length; i++) {
       var row = data[i];
@@ -1521,6 +1643,10 @@ function processPendingRegistrationEmails(ignoreDelays) {
           sheet.getRange(i + 1, colEmailStatus + 1).setValue("Sending");
           
 
+          var rowRefCode = (colAccessCode >= 0 && colAccessCode < row.length && row[colAccessCode])
+            ? row[colAccessCode].toString().trim().toUpperCase()
+            : "";
+
           var emailSent = sendRegistrationConfirmationEmail({
             teamId: teamId,
             teamName: teamName,
@@ -1528,7 +1654,8 @@ function processPendingRegistrationEmails(ignoreDelays) {
             leaderName: leaderName,
             leaderEmail: leaderEmail,
             leaderPhone: leaderPhone,
-            membersStr: membersStr
+            membersStr: membersStr,
+            refCode: rowRefCode
           });
           
           if (emailSent) {
@@ -1546,8 +1673,6 @@ function processPendingRegistrationEmails(ignoreDelays) {
 
             
             processedCount++;
-            
-            sendTelegramNotification("📧 CONFIRMATION EMAIL DELIVERED (To Team Leader Only)\n\nTeam ID: " + teamId + "\nTeam   : " + teamName + "\nLeader : " + leaderName + "\nEmail  : " + leaderEmail + "\nTime   : " + formatISTDateTime(new Date()));
           } else {
             // Revert to Pending if email send failed
             sheet.getRange(i + 1, colEmailStatus + 1).setValue("Pending");
@@ -1584,7 +1709,8 @@ function sendRegistrationConfirmationEmail(details) {
         leaderName: userEmail.split('@')[0] || "Team Leader",
         leaderEmail: userEmail,
         leaderPhone: "9876543210",
-        membersStr: "Member 1 (m1@example.com), Member 2 (m2@example.com)"
+        membersStr: "Member 1 (m1@example.com), Member 2 (m2@example.com)",
+        refCode: "CR26-AB12CD"
       };
     }
     
@@ -1723,6 +1849,12 @@ function sendRegistrationConfirmationEmail(details) {
                         <td style="padding: 10px 16px; font-size: 13px; color: #64748b; width: 35%; border-bottom: 1px solid #e2e8f0;">Pass ID</td>
                         <td style="padding: 10px 16px; font-size: 13px; font-weight: 700; color: #0284c7; border-bottom: 1px solid #e2e8f0;">${details.teamId}</td>
                       </tr>
+                      ${details.refCode ? `
+                      <tr>
+                        <td style="padding: 10px 16px; font-size: 13px; color: #64748b; border-bottom: 1px solid #e2e8f0;">Entry Ref</td>
+                        <td style="padding: 10px 16px; font-size: 13px; font-weight: 600; color: #334155; font-family: monospace; letter-spacing: 0.5px; border-bottom: 1px solid #e2e8f0;">${details.refCode}</td>
+                      </tr>
+                      ` : ''}
                       <tr>
                         <td style="padding: 10px 16px; font-size: 13px; color: #64748b; border-bottom: 1px solid #e2e8f0;">Team Name</td>
                         <td style="padding: 10px 16px; font-size: 13px; font-weight: 600; color: #0f172a; border-bottom: 1px solid #e2e8f0;">${details.teamName}</td>
@@ -2437,6 +2569,71 @@ function handleUncheck(ss, params) {
   }
 }
 
+// ─── DELETE TEAM REGISTRATION HANDLER (ADMIN ONLY) ───────────────────────
+function handleDeleteTeam(ss, params) {
+  var lock = LockService.getScriptLock();
+  try {
+    lock.waitLock(15000);
+  } catch (e) {
+    return createJsonResponse({ status: "error", message: "Server busy, try again." });
+  }
+
+  try {
+    params = params || {};
+    ss = getSpreadsheet(ss);
+    if (!ss) return createJsonResponse({ status: "error", message: "Google Sheet not accessible." });
+
+    var query = String(params.teamId || params.id || "").trim().toUpperCase();
+    if (!query) return createJsonResponse({ status: "error", message: "Team ID is required." });
+
+    var removedRegRows = 0;
+    var removedAttRows = 0;
+
+    var meta = findRegistrationSheetAndColumnMap(ss);
+    var regSheet = (meta && meta.sheet) ? meta.sheet : ss.getSheetByName(CONFIG.REGISTRATIONS_SHEET);
+    if (regSheet && regSheet.getLastRow() > 1) {
+      var regData = regSheet.getDataRange().getValues();
+      var hMap = getHeaderMap(regData[0]);
+      var colId = hMap.teamId !== -1 ? hMap.teamId : 0;
+      for (var r = regData.length - 1; r >= 1; r--) {
+        var tid = String(regData[r][colId] || "").trim().toUpperCase();
+        var pid = hMap.passId !== -1 ? String(regData[r][hMap.passId] || "").trim().toUpperCase() : "";
+        if (tid === query || pid === query) {
+          regSheet.deleteRow(r + 1);
+          removedRegRows++;
+        }
+      }
+    }
+
+    var attSheet = ss.getSheetByName(CONFIG.ATTENDANCE_SHEET);
+    if (attSheet && attSheet.getLastRow() > 1) {
+      var attData = attSheet.getDataRange().getValues();
+      for (var j = attData.length - 1; j >= 1; j--) {
+        var attId = String(attData[j][1] || attData[j][0] || "").trim().toUpperCase();
+        if (attId === query) {
+          attSheet.deleteRow(j + 1);
+          removedAttRows++;
+        }
+      }
+    }
+
+    try {
+      CacheService.getScriptCache().removeAll(["cache_attendance_v2", "cache_stats_v2"]);
+    } catch (cErr) {}
+
+    return createJsonResponse({
+      status: "success",
+      removedRegRows: removedRegRows,
+      removedAttRows: removedAttRows,
+      message: removedRegRows > 0
+        ? "Deleted team " + query + " from Google Sheets."
+        : "Team " + query + " was not present in Google Sheets."
+    });
+  } finally {
+    lock.releaseLock();
+  }
+}
+
 // ─── GET ATTENDANCE LIST HANDLER ─────────────────────────────────────────
 function getAttendanceList(ss) {
   ss = getSpreadsheet(ss);
@@ -2495,7 +2692,7 @@ function getScriptLockWithRetry(maxWaitMs) {
 }
 
 // ─── JURY EVALUATION HANDLERS ─────────────────────────────────────────
-function handleSubmitEvaluation(ss, params, callback) {
+function handleSubmitEvaluation(ss, params, callback, authSession) {
   var lock = getScriptLockWithRetry(30000);
   if (!lock) {
     return createJsonResponse({ status: "busy", message: "Server busy processing simultaneous submissions. Queued for auto-retry." }, callback);
@@ -2510,6 +2707,8 @@ function handleSubmitEvaluation(ss, params, callback) {
   var track = "";
   var inno = 0, tech = 0, exec = 0, defn = 0;
   var quickTags = "", feedback = "";
+  var round = "Round 1";
+  var leaderName = "", leaderEmail = "";
 
   try {
     params = params || {};
@@ -2521,28 +2720,49 @@ function handleSubmitEvaluation(ss, params, callback) {
 
     setupEvaluationHeaders(evalSheet);
 
-    var timestamp = params.evaluatedAt || formatISTDateTime(new Date());
+    var timestamp = formatISTDateTime(new Date());
     teamId = String(params.teamId || params.id || "").trim().toUpperCase();
     teamName = String(params.teamName || "").trim();
     var college = String(params.college || "").trim();
     track = String(params.track || "").trim();
-    var leaderName = String(params.leaderName || "").trim();
-    judgeId = String(params.judgeId || "").trim();
-    judgeName = String(params.judgeName || "").trim();
-    var round = String(params.round || "Round 1").trim();
+    leaderName = String(params.leaderName || "").trim();
+    // Derive judge identity strictly from the verified server session (prevents impersonation)
+    if (authSession && authSession.role === "judge") {
+      judgeId = String(authSession.judgeId || "").trim();
+      judgeName = String(authSession.name || judgeId).trim();
+    } else if (authSession && (authSession.role === "superadmin" || authSession.role === "admin")) {
+      judgeId = String(params.judgeId || authSession.judgeId || "ADMIN").trim();
+      judgeName = String(params.judgeName || authSession.name || "Admin").trim();
+    } else {
+      return createJsonResponse({ status: "unauthorized", message: "Verified judge session required." }, callback);
+    }
+    if (!judgeId) {
+      return createJsonResponse({ status: "unauthorized", message: "Judge identity missing from session." }, callback);
+    }
+
+    round = String(params.round || "Round 1").trim();
     if (round !== "Round 1" && round !== "Round 2" && round !== "Round 3") {
       round = "Round 1";
     }
-    var leaderEmail = String(params.leaderEmail || params.leaderMail || params.email || "").trim();
+    leaderEmail = String(params.leaderEmail || params.leaderMail || params.email || "").trim();
 
-    inno = parseFloat(params.innovationScore || params.innovation || 0) || 0;
-    tech = parseFloat(params.technicalScore || params.technical || 0) || 0;
-    exec = parseFloat(params.executionScore || params.execution || 0) || 0;
-    defn = parseFloat(params.defenseScore || params.defense || 0) || 0;
-    totalScoreVal = parseFloat(params.totalScore || (inno + tech + exec + defn)) || (inno + tech + exec + defn);
+    inno = parseFloat(params.innovationScore || params.innovation || 0);
+    tech = parseFloat(params.technicalScore || params.technical || 0);
+    exec = parseFloat(params.executionScore || params.execution || 0);
+    defn = parseFloat(params.defenseScore || params.defense || 0);
+    if (
+      isNaN(inno) || inno < 0 || inno > 25 ||
+      isNaN(tech) || tech < 0 || tech > 25 ||
+      isNaN(exec) || exec < 0 || exec > 25 ||
+      isNaN(defn) || defn < 0 || defn > 25
+    ) {
+      return createJsonResponse({ status: "error", message: "Scores must be numeric values between 0 and 25 per criterion." }, callback);
+    }
+    // Recompute total server-side (never trust client totalScore)
+    totalScoreVal = Math.round((inno + tech + exec + defn) * 100) / 100;
 
-    quickTags = String(params.quickTags || "").trim();
-    feedback = String(params.feedback || "").trim();
+    quickTags = String(params.quickTags || "").trim().slice(0, 200);
+    feedback = String(params.feedback || "").trim().slice(0, 1000);
 
     if (!teamId) {
       return createJsonResponse({ status: "error", message: "Missing teamId for evaluation." }, callback);
@@ -2613,26 +2833,6 @@ function handleSubmitEvaluation(ss, params, callback) {
     lock.releaseLock();
   }
 
-  // Telegram alert dispatched OUTSIDE lock so network latency doesn't block other judges
-  try {
-    sendTelegramNotification(
-      "⚖️ JURY EVALUATION RECORDED (" + round + ")\n\n" +
-      "Round : " + round + "\n" +
-      "Team  : " + (teamName || teamId) + " [" + teamId + "]\n" +
-      "Leader: " + (leaderName || "N/A") + (leaderEmail ? " (" + leaderEmail + ")" : "") + "\n" +
-      "Judge : " + (judgeName || judgeId) + "\n" +
-      "Track : " + track + "\n" +
-      "Score : " + totalScoreVal + " / 100\n" +
-      "• Innovation : " + inno + "/25\n" +
-      "• Tech Depth : " + tech + "/25\n" +
-      "• Execution  : " + exec + "/25\n" +
-      "• Defense    : " + defn + "/25\n" +
-      (quickTags ? ("Tags  : " + quickTags + "\n") : "") +
-      (feedback ? ("Notes : \"" + feedback.substring(0, 100) + "\"\n") : "") +
-      "Time  : " + formatISTDateTime(new Date())
-    );
-  } catch (tgErr) {}
-
   return createJsonResponse({
     status: "success",
     message: "Score (" + totalScoreVal + "/100 for " + round + ") successfully synchronized with CRISPR '26 jury sheet!",
@@ -2646,16 +2846,31 @@ function handleSubmitEvaluation(ss, params, callback) {
   }, callback);
 }
 
-function handleGetEvaluations(ss, params, callback) {
+function handleGetEvaluations(ss, params, callback, authSession) {
   try {
     params = params || {};
+    var isAdminReader = authSession && (authSession.role === "superadmin" || authSession.role === "admin" || authSession.role === "coordinator" || authSession.role === "verifier");
+    var isJudgeReader = authSession && authSession.role === "judge";
+
+    if (!isAdminReader && !isJudgeReader) {
+      return createJsonResponse({ status: "unauthorized", message: "Authentication required to read evaluations." }, callback);
+    }
+
+    var filterResultsForRole = function(respObj) {
+      if (isAdminReader) return respObj;
+      var ownJudgeId = String(authSession.judgeId || "").trim().toUpperCase();
+      var ownRows = (respObj.data || []).filter(function(r) {
+        return String(r.judgeId || "").trim().toUpperCase() === ownJudgeId;
+      });
+      return { status: "success", data: ownRows, total: ownRows.length };
+    };
 
     // ⚡ ULTRA-FAST CLOUD RAM CACHE (<15ms)
     try {
       if (params.forceRefresh !== "true") {
         var cachedEvals = CacheService.getScriptCache().get("cache_evaluations_v2");
         if (cachedEvals) {
-          return createJsonResponse(JSON.parse(cachedEvals), callback);
+          return createJsonResponse(filterResultsForRole(JSON.parse(cachedEvals)), callback);
         }
       }
     } catch (cReadErr) {}
@@ -2717,43 +2932,56 @@ function handleGetEvaluations(ss, params, callback) {
       CacheService.getScriptCache().put("cache_evaluations_v2", JSON.stringify(fullResp), 60); // 1-minute TTL
     } catch (cPutErr) {}
 
-    return createJsonResponse(fullResp, callback);
+    return createJsonResponse(filterResultsForRole(fullResp), callback);
   } catch (err) {
-    return createJsonResponse({ status: "error", message: err.toString() }, callback);
+    Logger.log("❌ handleGetEvaluations error: " + err.toString());
+    return createJsonResponse({ status: "error", message: "Failed to load evaluations." }, callback);
   }
 }
 
 // ─── MAIN ADMIN & EVALUATOR DATABASE HANDLERS ─────────────────────────
 function validateMasterAdmin(userId, password) {
-  var expectedUser = getSecret('ADMIN_USERNAME', CONFIG.ADMIN_USERNAME || 'kandukurijagan');
-  var expectedPass = getSecret('ADMIN_PASSWORD', CONFIG.ADMIN_PASSWORD || '192472374@jagan');
-  
-  if (!userId || !password) return false;
-  return String(userId).trim().toLowerCase() === String(expectedUser).trim().toLowerCase() &&
-         String(password).trim() === String(expectedPass).trim();
+  var expectedUser = getSecret('ADMIN_USERNAME', '');
+  var expectedPass = getSecret('ADMIN_PASSWORD', '');
+
+  if (!expectedUser || !expectedPass || !userId || !password) return false;
+  return constantTimeEquals(String(userId).trim().toLowerCase(), String(expectedUser).trim().toLowerCase()) &&
+         constantTimeEquals(String(password).trim(), String(expectedPass).trim());
 }
 
 function handleAdminLogin(ss, params, callback) {
   params = params || {};
   var userId = String(params.userId || params.username || params.user || "").trim();
-  var password = String(params.password || params.pass || "").trim();
+  var password = String(params.password || params.pass || params.adminKey || "").trim();
 
-  if (!validateMasterAdmin(userId, password)) {
+  var configuredPasscode = getSecret('ADMIN_PASSCODE', '');
+  var passcodeValid = Boolean(configuredPasscode && password && constantTimeEquals(password, configuredPasscode));
+  var credentialsValid = validateMasterAdmin(userId, password);
+
+  if (!credentialsValid && !passcodeValid) {
     return createJsonResponse({
-      status: "error",
-      message: "Invalid admin credentials. Please verify your User ID and Password."
+      status: "unauthorized",
+      message: "Invalid admin credentials. Ensure Script Properties are configured."
     }, callback);
   }
 
-  var token = "ADM-" + Utilities.getUuid();
+  var primaryEmail = getSecret('PRIMARY_ADMIN_EMAIL', 'kandukurijagan99@gmail.com');
+  var issued = issueServerSession({
+    role: "superadmin",
+    email: primaryEmail,
+    name: "Chief Organizer & Admin",
+    judgeId: "ADMIN"
+  });
   return createJsonResponse({
     status: "success",
     message: "Admin authentication successful.",
-    token: token,
+    token: issued.token,
+    expiresAt: issued.expiresAt,
     admin: {
-      userId: "kandukurijagan",
-      name: "Kandukuri Jagan",
-      role: "SuperAdmin / Chief Convener",
+      userId: userId || "admin",
+      email: primaryEmail,
+      name: "Chief Organizer & Admin",
+      role: "superadmin",
       authenticatedAt: formatISTDateTime(new Date())
     }
   }, callback);
@@ -2802,7 +3030,7 @@ function handleGetEvaluators(ss, params, callback) {
         role: String(row[2] || "").trim(),
         department: String(row[3] || "").trim(),
         assignedTrack: String(row[4] || "").trim(),
-        pin: String(row[5] || "").trim(),
+        // SECURITY: Never expose evaluator PINs or password hashes in list responses
         status: status,
         avatar: String(row[7] || "⚖️").trim(),
         createdAt: String(row[8] || ""),
@@ -2830,7 +3058,8 @@ function handleGetEvaluators(ss, params, callback) {
       total: evaluators.length
     }, callback);
   } catch (err) {
-    return createJsonResponse({ status: "error", message: err.toString() }, callback);
+    Logger.log("❌ handleGetEvaluators error: " + err.toString());
+    return createJsonResponse({ status: "error", message: "Failed to load evaluators." }, callback);
   }
 }
 
@@ -2844,11 +3073,12 @@ function handleAddEvaluator(ss, params, callback) {
 
   try {
     params = params || {};
+    var authCheck = requireAuthorizedRequest(["superadmin", "admin"], params, null, params);
     var adminUser = String(params.adminUser || params.adminUserId || params.userId || "").trim();
     var adminPass = String(params.adminPassword || params.adminPass || params.password || "").trim();
 
-    if (!validateMasterAdmin(adminUser, adminPass)) {
-      return createJsonResponse({ status: "error", message: "Unauthorized: Invalid admin credentials." }, callback);
+    if (!authCheck.ok && !validateMasterAdmin(adminUser, adminPass)) {
+      return createJsonResponse({ status: "unauthorized", message: "Unauthorized: Invalid admin credentials." }, callback);
     }
 
     ss = getSpreadsheet(ss);
@@ -2874,7 +3104,12 @@ function handleAddEvaluator(ss, params, callback) {
     var role = String(params.role || "Faculty Evaluator").trim();
     var department = String(params.department || "Dept. of Medical Biotechnology").trim();
     var track = String(params.assignedTrack || params.track || "All Tracks / Cross-Domain").trim();
-    var pin = String(params.pin || params.password || "2026").trim();
+    var pin = String(params.pin || params.password || "").trim();
+    if (pin.length < 4) {
+      return createJsonResponse({ status: "error", message: "Evaluator PIN must be at least 4 characters." }, callback);
+    }
+    var pinSalt = Utilities.getUuid().replace(/-/g, "").slice(0, 12);
+    var storedPinHash = hashEvaluatorPin(pin, pinSalt);
     var avatar = String(params.avatar || "⚖️").trim();
     var now = formatISTDateTime(new Date());
 
@@ -2894,7 +3129,7 @@ function handleAddEvaluator(ss, params, callback) {
       role,
       department,
       track,
-      pin,
+      storedPinHash,
       "ACTIVE",
       avatar,
       foundRowIndex > 0 ? (existingData[foundRowIndex - 1][8] || now) : now,
@@ -2912,33 +3147,15 @@ function handleAddEvaluator(ss, params, callback) {
     // ⚡ Invalidate RAM cache so fresh evaluators are reflected instantly
     try { CacheService.getScriptCache().remove("cache_evaluators_v2"); } catch (cErr) {}
 
-    // Telegram notification
-    try {
-      sendTelegramNotification(
-        "👤 JURY EVALUATOR CREATED / UPDATED\n\n" +
-        "Name       : " + name + "\n" +
-        "ID         : " + id + "\n" +
-        "Track      : " + track + "\n" +
-        "PIN        : " + pin + "\n" +
-        "Role       : " + role + "\n" +
-        "Department : " + department + "\n" +
-        "By Admin   : kandukurijagan\n" +
-        "Time       : " + now
-      );
-    } catch (tgErr) {
-      Logger.log("Telegram alert note: " + tgErr.toString());
-    }
-
     return createJsonResponse({
       status: "success",
-      message: "Evaluator " + name + " (" + id + ") successfully saved to Google Sheets database!",
+      message: "Evaluator " + name + " (" + id + ") successfully saved!",
       data: {
         id: id,
         name: name,
         role: role,
         department: department,
         assignedTrack: track,
-        pin: pin,
         status: "ACTIVE",
         avatar: avatar,
         updated: foundRowIndex > 0
@@ -2960,11 +3177,12 @@ function handleDeleteEvaluator(ss, params, callback) {
 
   try {
     params = params || {};
+    var authCheck = requireAuthorizedRequest(["superadmin", "admin"], params, null, params);
     var adminUser = String(params.adminUser || params.adminUserId || params.userId || "").trim();
     var adminPass = String(params.adminPassword || params.adminPass || params.password || "").trim();
 
-    if (!validateMasterAdmin(adminUser, adminPass)) {
-      return createJsonResponse({ status: "error", message: "Unauthorized: Invalid admin credentials." }, callback);
+    if (!authCheck.ok && !validateMasterAdmin(adminUser, adminPass)) {
+      return createJsonResponse({ status: "unauthorized", message: "Unauthorized: Invalid admin credentials." }, callback);
     }
 
     var evaluatorId = String(params.evaluatorId || params.id || "").trim().toUpperCase();
@@ -2998,16 +3216,6 @@ function handleDeleteEvaluator(ss, params, callback) {
 
       // ⚡ Invalidate RAM cache so deletion reflects instantly
       try { CacheService.getScriptCache().remove("cache_evaluators_v2"); } catch (cErr) {}
-
-      try {
-        sendTelegramNotification(
-          "🗑️ JURY EVALUATOR DELETED\n\n" +
-          "ID       : " + evaluatorId + "\n" +
-          "Name     : " + deletedName + "\n" +
-          "By Admin : kandukurijagan\n" +
-          "Time     : " + formatISTDateTime(new Date())
-        );
-      } catch (tgErr) {}
 
       return createJsonResponse({
         status: "success",
@@ -3048,22 +3256,15 @@ function handleVerifyEvaluatorLogin(ss, params, callback) {
 
     var sheet = ss.getSheetByName(CONFIG.EVALUATORS_SHEET || "Evaluators_CRISPR26");
     if (!sheet || sheet.getLastRow() <= 1) {
-      // Fallback check against preset list or admin passcode
-      if (pin === (CONFIG.DEFAULT_ADMIN_PASSCODE || "ORGANIZER_CRISPR26") || pin === "2026") {
-        return createJsonResponse({
-          status: "success",
-          message: "Evaluator verified successfully.",
-          token: "AUTH-" + Utilities.getUuid(),
-          profile: {
-            id: judgeId,
-            name: judgeId,
-            role: "Faculty Evaluator",
-            department: "SIMATS Engineering",
-            assignedTrack: "All Tracks"
-          }
-        }, callback);
-      }
       return createJsonResponse({ status: "error", message: "Evaluators registry not configured in Google Sheets." }, callback);
+    }
+
+    // Rate-limit failed judge login attempts per judgeId
+    var rateKey = "eval_fail_" + sha256Hex(judgeId.toUpperCase());
+    var cache = CacheService.getScriptCache();
+    var failCount = parseInt(cache.get(rateKey) || "0", 10);
+    if (failCount >= 5) {
+      return createJsonResponse({ status: "error", message: "Too many failed attempts. Try again in 10 minutes." }, callback);
     }
 
     var values = sheet.getDataRange().getValues();
@@ -3076,12 +3277,13 @@ function handleVerifyEvaluatorLogin(ss, params, callback) {
 
       if (rId.toUpperCase() === judgeId.toUpperCase() || rName.toLowerCase() === judgeId.toLowerCase()) {
         match = {
+          rowIndex: i + 1,
           id: rId,
           name: rName,
           role: String(row[2] || "Faculty Evaluator").trim(),
           department: String(row[3] || "SIMATS Engineering").trim(),
           assignedTrack: String(row[4] || "All Tracks").trim(),
-          pin: String(row[5] || "").trim(),
+          pinStored: String(row[5] || "").trim(),
           status: String(row[6] || "ACTIVE").trim().toUpperCase(),
           avatar: String(row[7] || "⚖️").trim()
         };
@@ -3090,32 +3292,52 @@ function handleVerifyEvaluatorLogin(ss, params, callback) {
     }
 
     if (!match) {
+      cache.put(rateKey, String(failCount + 1), 600);
       return createJsonResponse({
         status: "error",
-        message: "Faculty profile '" + judgeId + "' not found in the official registry. Please consult Hackathon Admin."
+        message: "Invalid judge credentials."
       }, callback);
     }
 
     if (match.status === "REVOKED") {
       return createJsonResponse({
         status: "error",
-        message: "Access Revoked: The profile for " + match.name + " has been deactivated."
+        message: "Access Revoked: this evaluator profile has been deactivated."
       }, callback);
     }
 
-    // Strict PIN check or Admin Passcode Override
-    if (match.pin !== pin && pin !== (CONFIG.DEFAULT_ADMIN_PASSCODE || "ORGANIZER_CRISPR26")) {
+    var adminPasscode = getSecret('ADMIN_PASSCODE', '');
+    var pinMatched = verifyEvaluatorPinHash(match.pinStored, pin) ||
+                     (adminPasscode && constantTimeEquals(pin, adminPasscode));
+
+    if (!pinMatched) {
+      cache.put(rateKey, String(failCount + 1), 600);
       return createJsonResponse({
         status: "error",
-        message: "Incorrect Access PIN entered for " + match.name + "."
+        message: "Invalid judge credentials."
       }, callback);
     }
 
-    var token = "AUTH-" + Utilities.getUuid();
+    cache.remove(rateKey);
+    // Seamlessly upgrade legacy plaintext PIN row to salted SHA-256 hash on login
+    if (match.pinStored.indexOf("sha256$") !== 0 && verifyEvaluatorPinHash(match.pinStored, pin)) {
+      var upgradeSalt = Utilities.getUuid().replace(/-/g, "").slice(0, 12);
+      sheet.getRange(match.rowIndex, 6).setValue(hashEvaluatorPin(pin, upgradeSalt));
+    }
+
+    var issued = issueServerSession({
+      role: "judge",
+      email: "",
+      name: match.name,
+      judgeId: match.id,
+      assignedTrack: match.assignedTrack
+    });
+
     return createJsonResponse({
       status: "success",
       message: "Welcome, " + match.name + "! Faculty credentials verified successfully.",
-      token: token,
+      token: issued.token,
+      expiresAt: issued.expiresAt,
       profile: {
         id: match.id,
         name: match.name,
@@ -3127,26 +3349,33 @@ function handleVerifyEvaluatorLogin(ss, params, callback) {
     }, callback);
 
   } catch (err) {
-    return createJsonResponse({ status: "error", message: err.toString() }, callback);
+    Logger.log("❌ handleVerifyEvaluatorLogin error: " + err.toString());
+    return createJsonResponse({ status: "error", message: "Unable to verify evaluator credentials." }, callback);
   }
 }
 
-// ─── ADMIN AUTHORIZED EMAIL & OTP HANDLER ────────────────────────────
-var AUTHORIZED_ADMIN_EMAILS = [
-  "kandukurijagan99@gmail.com",
-  "kandukurijagan7@gmail.com",
-  "kandukurijagan642@gmail.com",
-  "ieshitapan@gmail.com",
-  "ieshita.biotech@saveetha.com",
-  "hod.biotech@saveetha.com",
-  "iet.chennai@ietvolunteer.org"
-];
+// ─── ADMIN AUTHORIZED EMAIL & SERVER-SIDE OTP HANDLERS ───────────────
+function getAuthorizedAdminEmails() {
+  var configured = getSecret('AUTHORIZED_ADMIN_EMAILS', '');
+  var primary = getSecret('PRIMARY_ADMIN_EMAIL', 'kandukurijagan99@gmail.com').toLowerCase();
+  var list = [primary];
+  if (configured) {
+    var parts = configured.split(',');
+    for (var i = 0; i < parts.length; i++) {
+      var cleaned = parts[i].trim().toLowerCase();
+      if (cleaned && list.indexOf(cleaned) === -1) list.push(cleaned);
+    }
+  }
+  return list;
+}
 
 function isAuthorizedAdminEmail(email) {
   if (!email) return false;
   var clean = String(email).trim().toLowerCase();
-  for (var i = 0; i < AUTHORIZED_ADMIN_EMAILS.length; i++) {
-    if (clean === AUTHORIZED_ADMIN_EMAILS[i].toLowerCase() || clean.startsWith(AUTHORIZED_ADMIN_EMAILS[i].toLowerCase())) {
+  var allowlist = getAuthorizedAdminEmails();
+  for (var i = 0; i < allowlist.length; i++) {
+    // STRICT EXACT MATCH ONLY (never startsWith)
+    if (clean === allowlist[i]) {
       return true;
     }
   }
@@ -3156,26 +3385,45 @@ function isAuthorizedAdminEmail(email) {
 function handleSendAdminOtp(ss, params, callback) {
   params = params || {};
   var email = String(params.email || "").trim().toLowerCase();
-  var otp = String(params.otp || "").trim();
   var name = String(params.name || "Organizer").trim();
 
   if (!isAuthorizedAdminEmail(email)) {
     return createJsonResponse({
       status: "unauthorized",
-      message: "Access Denied: '" + email + "' is not registered as an authorized organizer."
+      message: "Access Denied: email is not registered as an authorized organizer."
     }, callback);
   }
 
-  if (!otp) {
-    otp = String(Math.floor(100000 + Math.random() * 900000));
+  var cache = CacheService.getScriptCache();
+  var rateKey = "otp_rl_" + sha256Hex(email);
+  var reqCount = parseInt(cache.get(rateKey) || "0", 10);
+  if (reqCount >= 5) {
+    return createJsonResponse({
+      status: "rate_limited",
+      message: "Too many OTP requests. Please wait 15 minutes before trying again."
+    }, callback);
   }
 
+  // ALWAYS generate OTP strictly on the server (ignore any caller-provided otp)
+  var otp = generateSecureNumericOtp(6);
+  var otpSalt = Utilities.getUuid().replace(/-/g, "").slice(0, 12);
+  var otpHash = sha256Hex(otpSalt + ":" + email + ":" + otp);
+  var expiresAt = new Date().getTime() + 5 * 60 * 1000;
+
+  cache.put("otp_store_" + sha256Hex(email), JSON.stringify({
+    salt: otpSalt,
+    hash: otpHash,
+    expiresAt: expiresAt,
+    attempts: 0
+  }), 300);
+  cache.put(rateKey, String(reqCount + 1), 900);
+
   try {
-    var subject = "🔐 CRISPR '26 Organizer Terminal - Security Access Code: " + otp;
+    var subject = "CRISPR '26 Organizer Terminal - Security Access Code";
     var body = "Dear " + name + ",\n\n" +
                "Your One-Time Passcode (OTP) to access the CRISPR '26 / SYNORA '26 Organizer Desk is:\n\n" +
-               "👉  " + otp + "  👈\n\n" +
-               "This code is valid for 5 minutes. If you did not request this login, please notify the Chief Organizer immediately.\n\n" +
+               otp + "\n\n" +
+               "This code is valid for 5 minutes and can only be used once. If you did not request this login, please notify the Chief Organizer immediately.\n\n" +
                "SIMATS Engineering · Department of Medical Biotechnology\nChennai, India.";
 
     MailApp.sendEmail({
@@ -3184,18 +3432,91 @@ function handleSendAdminOtp(ss, params, callback) {
       body: body
     });
 
-    sendTelegramNotification("🔐 ORGANIZER TERMINAL LOGIN OTP\n\nOrganizer: " + name + "\nEmail    : " + email + "\nOTP Code : " + otp + "\nTime     : " + formatISTDateTime(new Date()));
-
     return createJsonResponse({
       status: "success",
-      message: "Security code dispatched to " + email
+      message: "Security code dispatched to authorized email inbox."
     }, callback);
   } catch (mailErr) {
+    Logger.log("❌ handleSendAdminOtp mail error: " + mailErr.toString());
     return createJsonResponse({
       status: "error",
-      message: "Email dispatch note: " + mailErr.toString()
+      message: "Failed to dispatch security code email."
     }, callback);
   }
+}
+
+function handleVerifyAdminOtp(ss, params, callback) {
+  params = params || {};
+  var email = String(params.email || "").trim().toLowerCase();
+  var enteredOtp = String(params.otp || "").replace(/\D/g, "").trim();
+
+  if (!isAuthorizedAdminEmail(email) || enteredOtp.length !== 6) {
+    return createJsonResponse({
+      status: "unauthorized",
+      message: "Invalid verification request."
+    }, callback);
+  }
+
+  var cache = CacheService.getScriptCache();
+  var storeKey = "otp_store_" + sha256Hex(email);
+  var raw = cache.get(storeKey);
+  if (!raw) {
+    return createJsonResponse({
+      status: "error",
+      message: "No active OTP found or code expired. Please request a new code."
+    }, callback);
+  }
+
+  var record = JSON.parse(raw);
+  if (new Date().getTime() > record.expiresAt) {
+    cache.remove(storeKey);
+    return createJsonResponse({
+      status: "error",
+      message: "Security OTP has expired. Please request a new code."
+    }, callback);
+  }
+
+  if ((record.attempts || 0) >= 5) {
+    cache.remove(storeKey);
+    return createJsonResponse({
+      status: "error",
+      message: "Maximum verification attempts exceeded. Please request a new code."
+    }, callback);
+  }
+
+  var expectedHash = sha256Hex(record.salt + ":" + email + ":" + enteredOtp);
+  if (!constantTimeEquals(expectedHash, record.hash)) {
+    record.attempts = (record.attempts || 0) + 1;
+    cache.put(storeKey, JSON.stringify(record), Math.max(10, Math.floor((record.expiresAt - new Date().getTime()) / 1000)));
+    return createJsonResponse({
+      status: "error",
+      message: "Incorrect 6-digit Security Code."
+    }, callback);
+  }
+
+  // Consume OTP immediately to prevent replay/reuse
+  cache.remove(storeKey);
+
+  var primaryEmail = getSecret('PRIMARY_ADMIN_EMAIL', 'kandukurijagan99@gmail.com').toLowerCase();
+  var role = (email === primaryEmail) ? "superadmin" : "coordinator";
+  var issued = issueServerSession({
+    role: role,
+    email: email,
+    name: role === "superadmin" ? "Chief Organizer" : "Authorized Organizer",
+    judgeId: ""
+  });
+
+  return createJsonResponse({
+    status: "success",
+    message: "Verified successfully.",
+    token: issued.token,
+    expiresAt: issued.expiresAt,
+    session: {
+      email: email,
+      role: role,
+      name: issued.session.name
+    }
+  }, callback);
 }
 
 // ─── SAVE RECEIPT TO GOOGLE DRIVE ────────────────────────────────────
@@ -3387,11 +3708,21 @@ function handleRegistration(ss, params) {
     combinedAttachment = receiptDriveUrl + "\n(ID: " + idCardDriveUrl + ")";
   }
 
-  // Read current sheet headers for exact column placement
-  var headers = regSheet.getRange(1, 1, 1, Math.max(25, regSheet.getLastColumn())).getValues()[0];
+  // Read current sheet headers for exact column placement (ensure Col Z "Entry Ref" exists)
+  var headers = regSheet.getRange(1, 1, 1, Math.max(26, regSheet.getLastColumn())).getValues()[0];
   var headerMap = getHeaderMap(headers);
-  var numCols = Math.max(25, headers.length);
+  if (headerMap.accessCode === -1 && !headers[25]) {
+    regSheet.getRange(1, 26).setValue("Entry Ref").setFontWeight("bold");
+    headers[25] = "Entry Ref";
+    headerMap.accessCode = 25;
+  }
+  var numCols = Math.max(26, headers.length);
   var rowData = new Array(numCols).fill("");
+
+  var refCodeVal = String(params.teamPassword || params.refCode || params.accessCode || "").trim().toUpperCase();
+  if (!refCodeVal) {
+    refCodeVal = generateEntryRefCode();
+  }
 
   var teamNameVal = params.teamName || params.leaderName || "CRISPR Team";
   var collegeVal = params.college || (params.collegeType === "internal" ? "SIMATS Engineering" : "Engineering College");
@@ -3435,27 +3766,15 @@ function handleRegistration(ss, params) {
   setCol(headerMap.status, 22, "Registered");                        // Col W: Registered
   setCol(headerMap.checkInTime, 23, "");                             // Col X: Check-in Time
   setCol(headerMap.emailSentTime, 24, "");                           // Col Y: Email Sent Time
+  setCol(headerMap.accessCode, 25, refCodeVal);                      // Col Z: Entry Ref (sent quietly inside confirmation mail)
 
   regSheet.appendRow(rowData);
   Logger.log("✅ Registered Team in Sheet: " + teamId + " (Scheduled for " + formattedScheduledTime + ")");
 
-  // Telegram alert
-  var tgMsg = "🚀 NEW WORKSHOP REGISTRATION\n\n" +
-              "Pass ID   : " + teamId + "\n" +
-              "Team      : " + teamNameVal + "\n" +
-              "College   : " + collegeVal + (isInternalSimats ? " (SIMATS Internal)" : "") + "\n" +
-              "Leader    : " + leaderNameVal + "\n" +
-              "Email     : " + leaderEmailVal + "\n" +
-              "Fee Paid  : " + (isInternalSimats ? "Free / Waived (SIMATS ID Verified)" : ("₹" + totalFeeVal)) + "\n" +
-              (isInternalSimats ? ("SIMATS Reg: " + (params.internalRegNo || "N/A") + "\n") : "") +
-              "Txn ID    : " + (txnVal || "N/A") + "\n" +
-              "Scheduled : " + formattedScheduledTime + " (5-min queue)\n" +
-              "Time      : " + timestamp;
-  sendTelegramNotification(tgMsg);
-
   return createJsonResponse({
     status: "success",
     teamId: teamId,
+    teamPassword: refCodeVal,
     scheduledEmailTime: formattedScheduledTime,
     message: "Registration successful! Record created in Google Sheets. Confirmation pass scheduled for dispatch."
   });
@@ -3469,56 +3788,71 @@ function doGet(e) {
     var query = (params.id || params.teamId || params.email || params.phone || "").trim();
     var callback = params.callback;
     var ss = getSpreadsheet();
+    var STAFF_ROLES = ["superadmin", "admin", "coordinator", "reception", "verifier", "judge"];
+    var CHECKIN_ROLES = ["superadmin", "admin", "coordinator", "reception"];
+    var ADMIN_ROLES = ["superadmin", "admin"];
+    var EVAL_READ_ROLES = ["superadmin", "admin", "coordinator", "verifier", "judge"];
+    var EVAL_WRITE_ROLES = ["superadmin", "admin", "judge"];
 
-    // 1. ACTION: PASS LOOKUP (By Team ID / Email / Phone / QR URL)
+    // 1. ACTION: PASS LOOKUP (Data-minimized unless verified staff)
     if (action === "getticket" || action === "getpass" || action === "ticket") {
       var ticket = findTicketByIdOrEmail(ss, query, params.email);
       if (ticket) {
-        return createJsonResponse({ status: "success", data: ticket }, callback);
+        var staffAuth = requireAuthorizedRequest(STAFF_ROLES, params, e, null);
+        return createJsonResponse({
+          status: "success",
+          data: staffAuth.ok ? ticket : minimizeTicketForPublic(ticket)
+        }, callback);
       } else {
-        return createJsonResponse({ status: "not_found", message: "Pass not found for query: " + query }, callback);
+        return createJsonResponse({ status: "not_found", message: "Pass not found." }, callback);
       }
     }
 
-    // 2. ACTION: 4-STAGE DYNAMIC HTML PASS RENDERER
+    // 2. ACTION: 4-STAGE DYNAMIC HTML PASS RENDERER (Masked public view)
     if (action === "pass" || action === "verify" || (!action && query && !callback)) {
       var matchedData = findTicketByIdOrEmail(ss, query, params.email);
-      if (!matchedData) {
-        matchedData = {
-          teamId: query || "SYN26-SAMPLE",
-          teamName: params.teamName || "Registered Team",
-          college: "SIMATS Engineering",
-          leaderName: "Team Leader",
-          leaderEmail: "••••••@synora.org",
-          leaderPhone: "•••• ••••16",
-          members: [],
-          status: "Registered"
-        };
-      }
+      matchedData = matchedData ? minimizeTicketForPublic(matchedData) : {
+        teamId: query || "SYN26-SAMPLE",
+        teamName: "Registered Team",
+        college: "SIMATS Engineering",
+        leaderName: "Team Leader",
+        leaderEmail: "••••••",
+        leaderPhone: "•••• ••••",
+        members: [],
+        status: "Registered"
+      };
       return HtmlService.createHtmlOutput(renderStateMachinePassHtml(matchedData))
         .setTitle("CRISPR '26 · Entry Pass - " + matchedData.teamName + " [" + matchedData.teamId + "]")
         .setXFrameOptionsMode(HtmlService.XFrameOptionsMode.ALLOWALL)
         .addMetaTag('viewport', 'width=device-width, initial-scale=1.0');
     }
 
-    // 3. ACTION: GET ALL REGISTERED TEAMS (LIVE SYNC)
+    // 3. ACTION: GET ALL REGISTERED TEAMS (Protected: Organizer/Staff)
     if (action === "getallteams" || action === "getteams" || action === "getall" || action === "sync" || action === "all") {
+      var teamAuth = requireAuthorizedRequest(STAFF_ROLES, params, e, null);
+      if (!teamAuth.ok) return createJsonResponse({ status: "unauthorized", message: teamAuth.error }, callback);
       var allTeams = getAllTeamsFromRegistrationSheet(ss);
       return createJsonResponse({ status: "success", data: allTeams, total: allTeams.length }, callback);
     }
 
-    // 4. ACTION: CHECK-IN VIA GET (Direct Webhook)
+    // 4. ACTION: CHECK-IN (Protected: Reception / Coordinator / Admin)
     if (action === "checkin" || action === "markattendance") {
-      return handleCheckIn(ss, params, callback);
+      var checkinAuth = requireAuthorizedRequest(CHECKIN_ROLES, params, e, null);
+      if (!checkinAuth.ok) return createJsonResponse({ status: "unauthorized", message: checkinAuth.error }, callback);
+      return handleCheckIn(ss, Object.assign({}, params, { verifiedBy: checkinAuth.session.name || params.verifiedBy }), callback);
     }
 
-    // 5. ACTION: UNCHECK / UNDO ATTENDANCE
+    // 5. ACTION: UNCHECK / UNDO ATTENDANCE (Protected: Admin only)
     if (action === "uncheck" || action === "unmarkattendance") {
+      var uncheckAuth = requireAuthorizedRequest(ADMIN_ROLES, params, e, null);
+      if (!uncheckAuth.ok) return createJsonResponse({ status: "unauthorized", message: uncheckAuth.error }, callback);
       return handleUncheck(ss, params);
     }
 
-    // 6. ACTION: GET ALL PRESENT TEAMS (ATTENDANCE ROSTER)
+    // 6. ACTION: GET ALL PRESENT TEAMS (Protected: Staff)
     if (action === "getattendance" || action === "getpresentteams") {
+      var attAuth = requireAuthorizedRequest(STAFF_ROLES, params, e, null);
+      if (!attAuth.ok) return createJsonResponse({ status: "unauthorized", message: attAuth.error }, callback);
       try {
         var cachedAtt = CacheService.getScriptCache().get("cache_attendance_v2");
         if (cachedAtt && params.forceRefresh !== "true") {
@@ -3532,8 +3866,10 @@ function doGet(e) {
       return createJsonResponse(attResp, callback);
     }
 
-    // 7. ACTION: DESK STATS
+    // 7. ACTION: DESK STATS (Aggregate counts only; protected for Staff)
     if (action === "getstats") {
+      var statsAuth = requireAuthorizedRequest(STAFF_ROLES, params, e, null);
+      if (!statsAuth.ok) return createJsonResponse({ status: "unauthorized", message: statsAuth.error }, callback);
       try {
         var cachedStats = CacheService.getScriptCache().get("cache_stats_v2");
         if (cachedStats && params.forceRefresh !== "true") {
@@ -3555,8 +3891,10 @@ function doGet(e) {
       return createJsonResponse(statsData, callback);
     }
 
-    // 8. ACTION: PROCESS SCHEDULED EMAILS
+    // 8. ACTION: PROCESS SCHEDULED EMAILS (Protected: Admin only)
     if (action === "processemails" || action === "sendpendingemails" || action === "triggeremails") {
+      var mailQueueAuth = requireAuthorizedRequest(ADMIN_ROLES, params, e, null);
+      if (!mailQueueAuth.ok) return createJsonResponse({ status: "unauthorized", message: mailQueueAuth.error }, callback);
       var processed = processPendingRegistrationEmails();
       return createJsonResponse({
         status: "success",
@@ -3565,27 +3903,38 @@ function doGet(e) {
       }, callback);
     }
 
-    // 9. ACTION: SEND ORGANIZER LOGIN OTP
+    // 9. ACTION: SEND / VERIFY ORGANIZER LOGIN OTP (Server-side CSPRNG & hashed)
     if (action === "sendadminotp" || action === "sendotp" || action === "adminotp") {
       return handleSendAdminOtp(ss, params, callback);
     }
+    if (action === "verifyadminotp" || action === "verifyotp") {
+      return handleVerifyAdminOtp(ss, params, callback);
+    }
 
-    // 10. ACTION: AUTO-REPAIR SHEET COLUMNS
+    // 10. ACTION: AUTO-REPAIR SHEET COLUMNS (Protected: Admin only)
     if (action === "repairsheet" || action === "repair" || action === "fixcolumns") {
+      var repairAuth = requireAuthorizedRequest(ADMIN_ROLES, params, e, null);
+      if (!repairAuth.ok) return createJsonResponse({ status: "unauthorized", message: repairAuth.error }, callback);
       var fixedCount = repairSheetColumnsAndTimestamps();
       return createJsonResponse({ status: "success", message: "Repaired " + fixedCount + " row(s) in Sheet1.", repaired: fixedCount }, callback);
     }
 
-    // 11. ACTION: JURY EVALUATIONS (MARKS ENTRY & RETRIEVAL)
+    // 11. ACTION: JURY EVALUATIONS (Strictly Authenticated & Role-Scoped)
     if (action === "submitevaluation" || action === "submiteval" || action === "score") {
-      return handleSubmitEvaluation(ss, params, callback);
+      var evalWriteAuth = requireAuthorizedRequest(EVAL_WRITE_ROLES, params, e, null);
+      if (!evalWriteAuth.ok) return createJsonResponse({ status: "unauthorized", message: evalWriteAuth.error }, callback);
+      return handleSubmitEvaluation(ss, params, callback, evalWriteAuth.session);
     }
 
     if (action === "getevaluations" || action === "getevals" || action === "scores") {
-      return handleGetEvaluations(ss, params, callback);
+      var evalReadAuth = requireAuthorizedRequest(EVAL_READ_ROLES, params, e, null);
+      if (!evalReadAuth.ok) return createJsonResponse({ status: "unauthorized", message: evalReadAuth.error }, callback);
+      return handleGetEvaluations(ss, params, callback, evalReadAuth.session);
     }
 
     if (action === "recalculaterounds" || action === "recalculatesummary" || action === "recalc") {
+      var recalcAuth = requireAuthorizedRequest(ADMIN_ROLES, params, e, null);
+      if (!recalcAuth.ok) return createJsonResponse({ status: "unauthorized", message: recalcAuth.error }, callback);
       return createJsonResponse(recalculateAllRoundsAndSummary(ss), callback);
     }
 
@@ -3595,14 +3944,20 @@ function doGet(e) {
     }
 
     if (action === "getevaluators" || action === "evaluators" || action === "judges") {
+      var listEvalAuth = requireAuthorizedRequest(ADMIN_ROLES, params, e, null);
+      if (!listEvalAuth.ok) return createJsonResponse({ status: "unauthorized", message: listEvalAuth.error }, callback);
       return handleGetEvaluators(ss, params, callback);
     }
 
     if (action === "addevaluator" || action === "createevaluator" || action === "saveevaluator") {
+      var addEvalAuth = requireAuthorizedRequest(ADMIN_ROLES, params, e, null);
+      if (!addEvalAuth.ok) return createJsonResponse({ status: "unauthorized", message: addEvalAuth.error }, callback);
       return handleAddEvaluator(ss, params, callback);
     }
 
     if (action === "deleteevaluator" || action === "removeevaluator") {
+      var delEvalAuth = requireAuthorizedRequest(ADMIN_ROLES, params, e, null);
+      if (!delEvalAuth.ok) return createJsonResponse({ status: "unauthorized", message: delEvalAuth.error }, callback);
       return handleDeleteEvaluator(ss, params, callback);
     }
 
@@ -3613,16 +3968,15 @@ function doGet(e) {
     Logger.log("ℹ️ doGet executed with health check status.");
     return createJsonResponse({
       status: "active",
-      message: "CRISPR '26 / SYNORA '26 Google Apps Script Attendance & Pass Engine is Live!",
-      spreadsheetUrl: ss ? ss.getUrl() : "Auto-managed"
+      message: "CRISPR '26 / SYNORA '26 Google Apps Script Engine is Live!"
     }, callback);
 
   } catch (error) {
     Logger.log("❌ doGet error: " + error.toString());
     return createJsonResponse({
       status: "error",
-      message: error.toString()
-    }, e ? e.parameter?.callback : null);
+      message: "Internal server error."
+    }, e && e.parameter ? e.parameter.callback : null);
   }
 }
 
@@ -3642,26 +3996,36 @@ function doPost(e) {
     var mergedParams = Object.assign({}, params, postJson || {});
     var action = (mergedParams.action || "").toLowerCase().trim();
     var ss = getSpreadsheet();
+    var STAFF_ROLES = ["superadmin", "admin", "coordinator", "reception", "verifier", "judge"];
+    var CHECKIN_ROLES = ["superadmin", "admin", "coordinator", "reception"];
+    var ADMIN_ROLES = ["superadmin", "admin"];
+    var EVAL_READ_ROLES = ["superadmin", "admin", "coordinator", "verifier", "judge"];
+    var EVAL_WRITE_ROLES = ["superadmin", "admin", "judge"];
 
-    // 1. ACTION: CHECK-IN / MARK ATTENDANCE
-        if (action === "getallteams" || action === "getteams" || action === "getall" || action === "sync" || action === "all") {
+    // 1. PROTECTED READS
+    if (action === "getallteams" || action === "getteams" || action === "getall" || action === "sync" || action === "all") {
+      var teamAuth = requireAuthorizedRequest(STAFF_ROLES, mergedParams, e, postJson);
+      if (!teamAuth.ok) return createJsonResponse({ status: "unauthorized", message: teamAuth.error });
       var allTeams = getAllTeamsFromRegistrationSheet(ss);
       return createJsonResponse({ status: "success", data: allTeams, total: allTeams.length });
     }
 
     if (action === "getattendance" || action === "getpresentteams") {
+      var attAuth = requireAuthorizedRequest(STAFF_ROLES, mergedParams, e, postJson);
+      if (!attAuth.ok) return createJsonResponse({ status: "unauthorized", message: attAuth.error });
       var attendanceData = getAttendanceList(ss);
       return createJsonResponse({ status: "success", data: attendanceData });
     }
 
     if (action === "getstats") {
+      var statsAuth = requireAuthorizedRequest(STAFF_ROLES, mergedParams, e, postJson);
+      if (!statsAuth.ok) return createJsonResponse({ status: "unauthorized", message: statsAuth.error });
       var meta = findRegistrationSheetAndColumnMap(ss);
       var attSheet = getOrCreateSheet(ss, CONFIG.ATTENDANCE_SHEET);
-      // Fallback logic
       var totalTeams = 0, presentTeams = 0;
       if (meta && meta.sheet) totalTeams = Math.max(0, meta.sheet.getLastRow() - 1);
       if (attSheet) presentTeams = Math.max(0, attSheet.getLastRow() - 1);
-      
+
       return createJsonResponse({
         status: "success",
         data: {
@@ -3673,49 +4037,74 @@ function doPost(e) {
       });
     }
 
-if (action === "checkin" || action === "markattendance") {
-      return handleCheckIn(ss, mergedParams);
+    // 2. ATTENDANCE CHECK-IN / UNCHECK
+    if (action === "checkin" || action === "markattendance") {
+      var checkinAuth = requireAuthorizedRequest(CHECKIN_ROLES, mergedParams, e, postJson);
+      if (!checkinAuth.ok) return createJsonResponse({ status: "unauthorized", message: checkinAuth.error });
+      return handleCheckIn(ss, Object.assign({}, mergedParams, { verifiedBy: checkinAuth.session.name || mergedParams.verifiedBy }));
     }
 
-    // 2. ACTION: UNCHECK / UNDO ATTENDANCE
     if (action === "uncheck" || action === "unmarkattendance") {
+      var uncheckAuth = requireAuthorizedRequest(ADMIN_ROLES, mergedParams, e, postJson);
+      if (!uncheckAuth.ok) return createJsonResponse({ status: "unauthorized", message: uncheckAuth.error });
       return handleUncheck(ss, mergedParams);
     }
 
-    // 3. ACTION: SEND PARTICIPATION CERTIFICATES
+    if (action === "deleteteam" || action === "deleteregistration") {
+      var delTeamAuth = requireAuthorizedRequest(ADMIN_ROLES, mergedParams, e, postJson);
+      if (!delTeamAuth.ok) return createJsonResponse({ status: "unauthorized", message: delTeamAuth.error });
+      return handleDeleteTeam(ss, mergedParams);
+    }
+
+    // 3. ACTION: SEND PARTICIPATION CERTIFICATES (Protected: Admin / Verifier)
     if (action === "sendemail") {
-      if (!validateAdminAuth(e, postJson)) {
-        return createJsonResponse({ status: "error", message: "Unauthorized: Invalid passcode." });
+      var mailAuth = requireAuthorizedRequest(["superadmin", "admin", "verifier"], mergedParams, e, postJson);
+      if (!mailAuth.ok && !validateAdminAuth(e, postJson)) {
+        return createJsonResponse({ status: "unauthorized", message: "Unauthorized: valid organizer token required." });
       }
 
-      var email = mergedParams.email;
-      var leaderName = mergedParams.leaderName || "Delegate";
-      var teamName = mergedParams.teamName || "CRISPR Team";
-      var attachmentsData = mergedParams.attachments || [];
-      
+      var email = String(mergedParams.email || "").trim().toLowerCase();
+      var leaderName = String(mergedParams.leaderName || "Delegate").trim();
+      var teamName = String(mergedParams.teamName || "CRISPR Team").trim();
+      var attachmentsData = Array.isArray(mergedParams.attachments) ? mergedParams.attachments : [];
+
+      if (!email || email.indexOf("@") === -1) {
+        return createJsonResponse({ status: "error", message: "Valid recipient email is required." });
+      }
+      if (attachmentsData.length > 10) {
+        return createJsonResponse({ status: "error", message: "Maximum 10 attachments allowed per dispatch." });
+      }
+
+      var allowedMimes = { "application/pdf": true, "image/png": true, "image/jpeg": true };
       var emailAttachments = [];
       for (var i = 0; i < attachmentsData.length; i++) {
         var fileData = attachmentsData[i];
-        var rawB64 = fileData.base64Data || "";
+        var mime = String(fileData.mimeType || "application/pdf").toLowerCase().trim();
+        if (!allowedMimes[mime]) {
+          return createJsonResponse({ status: "error", message: "Unsupported attachment MIME type." });
+        }
+        var rawB64 = String(fileData.base64Data || "");
         if (rawB64.indexOf(",") !== -1) rawB64 = rawB64.split(",")[1];
         rawB64 = rawB64.replace(/\s+/g, '');
-        
+
         if (rawB64.length > 0) {
           var decoded = Utilities.base64Decode(rawB64);
-          var mime = fileData.mimeType || 'application/pdf';
-          var fileName = fileData.name || ('Certificate_' + (i + 1) + '.pdf');
+          if (decoded.length > 5 * 1024 * 1024) {
+            return createJsonResponse({ status: "error", message: "Attachment exceeds 5 MB limit." });
+          }
+          var fileName = String(fileData.name || ('Certificate_' + (i + 1) + '.pdf')).replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 80);
           var blob = Utilities.newBlob(decoded, mime, fileName);
           emailAttachments.push(blob);
         }
       }
-      
+
       var emailSent = false;
       if (emailAttachments.length > 0) {
         var subject = "CRISPR '26 Participation Certificates - Team " + teamName;
         var body = "Dear " + leaderName + ",\n\n" +
                    "Attached are the official participation certificates for CRISPR '26 conducted by SIMATS Engineering.\n\n" +
                    "Best regards,\nDepartment of Medical Biotechnology,\nSIMATS Engineering, Chennai.";
-        
+
         try {
           MailApp.sendEmail({
             to: email,
@@ -3724,40 +4113,50 @@ if (action === "checkin" || action === "markattendance") {
             attachments: emailAttachments
           });
           emailSent = true;
-          
-          sendTelegramNotification("🎓 CERTIFICATES DISPATCHED\n\nTeam  : " + teamName + "\nEmail : " + email + "\nCount : " + emailAttachments.length + " certificates\nTime  : " + formatISTDateTime(new Date()));
         } catch (mailErr) {
-          return createJsonResponse({ status: "error", message: "Email failed: " + mailErr.toString() });
+          Logger.log("❌ sendemail failed: " + mailErr.toString());
+          return createJsonResponse({ status: "error", message: "Failed to dispatch certificate email." });
         }
       }
-      
-      return createJsonResponse({ 
+
+      return createJsonResponse({
         status: emailSent ? "success" : "error",
-        message: emailSent ? "Certificates delivered successfully" : "No certificate attachments provided"
+        message: emailSent ? "Certificates delivered successfully." : "No certificate attachments provided."
       });
     }
-      
-    // 4. ACTION: SEND ORGANIZER LOGIN OTP
+
+    // 4. ACTION: SEND / VERIFY ORGANIZER LOGIN OTP
     if (action === "sendadminotp" || action === "sendotp" || action === "adminotp") {
       return handleSendAdminOtp(ss, mergedParams);
     }
+    if (action === "verifyadminotp" || action === "verifyotp") {
+      return handleVerifyAdminOtp(ss, mergedParams);
+    }
 
-    // 5. ACTION: AUTO-REPAIR SHEET COLUMNS
+    // 5. ACTION: AUTO-REPAIR SHEET COLUMNS (Protected: Admin only)
     if (action === "repairsheet" || action === "repair" || action === "fixcolumns") {
+      var repairAuth = requireAuthorizedRequest(ADMIN_ROLES, mergedParams, e, postJson);
+      if (!repairAuth.ok) return createJsonResponse({ status: "unauthorized", message: repairAuth.error });
       var fixedCount = repairSheetColumnsAndTimestamps();
       return createJsonResponse({ status: "success", message: "Repaired " + fixedCount + " row(s) in Sheet1.", repaired: fixedCount });
     }
 
-    // 6. ACTION: JURY EVALUATIONS (MARKS ENTRY & RETRIEVAL)
+    // 6. ACTION: JURY EVALUATIONS (Strictly Authenticated & Role-Scoped)
     if (action === "submitevaluation" || action === "submiteval" || action === "score") {
-      return handleSubmitEvaluation(ss, mergedParams);
+      var evalWriteAuth = requireAuthorizedRequest(EVAL_WRITE_ROLES, mergedParams, e, postJson);
+      if (!evalWriteAuth.ok) return createJsonResponse({ status: "unauthorized", message: evalWriteAuth.error });
+      return handleSubmitEvaluation(ss, mergedParams, null, evalWriteAuth.session);
     }
 
     if (action === "getevaluations" || action === "getevals" || action === "scores") {
-      return handleGetEvaluations(ss, mergedParams);
+      var evalReadAuth = requireAuthorizedRequest(EVAL_READ_ROLES, mergedParams, e, postJson);
+      if (!evalReadAuth.ok) return createJsonResponse({ status: "unauthorized", message: evalReadAuth.error });
+      return handleGetEvaluations(ss, mergedParams, null, evalReadAuth.session);
     }
 
     if (action === "recalculaterounds" || action === "recalculatesummary" || action === "recalc") {
+      var recalcAuth = requireAuthorizedRequest(ADMIN_ROLES, mergedParams, e, postJson);
+      if (!recalcAuth.ok) return createJsonResponse({ status: "unauthorized", message: recalcAuth.error });
       return createJsonResponse(recalculateAllRoundsAndSummary(ss));
     }
 
@@ -3767,14 +4166,20 @@ if (action === "checkin" || action === "markattendance") {
     }
 
     if (action === "getevaluators" || action === "evaluators" || action === "judges") {
+      var listEvalAuth = requireAuthorizedRequest(ADMIN_ROLES, mergedParams, e, postJson);
+      if (!listEvalAuth.ok) return createJsonResponse({ status: "unauthorized", message: listEvalAuth.error });
       return handleGetEvaluators(ss, mergedParams);
     }
 
     if (action === "addevaluator" || action === "createevaluator" || action === "saveevaluator") {
+      var addEvalAuth = requireAuthorizedRequest(ADMIN_ROLES, mergedParams, e, postJson);
+      if (!addEvalAuth.ok) return createJsonResponse({ status: "unauthorized", message: addEvalAuth.error });
       return handleAddEvaluator(ss, mergedParams);
     }
 
     if (action === "deleteevaluator" || action === "removeevaluator") {
+      var delEvalAuth = requireAuthorizedRequest(ADMIN_ROLES, mergedParams, e, postJson);
+      if (!delEvalAuth.ok) return createJsonResponse({ status: "unauthorized", message: delEvalAuth.error });
       return handleDeleteEvaluator(ss, mergedParams);
     }
 
@@ -3782,7 +4187,7 @@ if (action === "checkin" || action === "markattendance") {
       return handleVerifyEvaluatorLogin(ss, mergedParams);
     }
 
-    // 8. ACTION: NEW REGISTRATION
+    // 8. ACTION: NEW REGISTRATION (Public)
     if (!mergedParams.teamName && !mergedParams.leaderName && !mergedParams.teamLeaderName && !mergedParams.leaderEmail && !mergedParams.action) {
       Logger.log("ℹ️ doPost received empty payload.");
       return createJsonResponse({
@@ -3791,23 +4196,33 @@ if (action === "checkin" || action === "markattendance") {
       });
     }
 
+    if (action && action !== "register") {
+      return createJsonResponse({ status: "error", code: "UNKNOWN_ACTION", message: "Unknown action." });
+    }
+
     return handleRegistration(ss, mergedParams);
 
   } catch (error) {
     Logger.log("❌ doPost error: " + error.toString());
     return createJsonResponse({
       status: "error",
-      message: "Server error: " + error.toString()
+      message: "Internal server error."
     });
   }
 }
 
-// ─── JSON & JSONP RESPONSE BUILDER ───────────────────────────────────
+// ─── JSON & SAFE JSONP RESPONSE BUILDER ──────────────────────────────
 function createJsonResponse(data, callback) {
   if (!data) data = { status: "success", message: "Response OK" };
   var outputText = JSON.stringify(data);
   if (callback) {
-    outputText = callback + "(" + outputText + ")";
+    var cleanCb = String(callback).trim();
+    // Strictly validate JSONP callback identifier to prevent reflected JS injection (SEC-017)
+    if (!/^[a-zA-Z_$][a-zA-Z0-9_$.]{0,60}$/.test(cleanCb)) {
+      return ContentService.createTextOutput(JSON.stringify({ status: "error", message: "Invalid JSONP callback identifier." }))
+        .setMimeType(ContentService.MimeType.JSON);
+    }
+    outputText = cleanCb + "(" + outputText + ");";
     return ContentService.createTextOutput(outputText).setMimeType(ContentService.MimeType.JAVASCRIPT);
   }
   return ContentService.createTextOutput(outputText).setMimeType(ContentService.MimeType.JSON);

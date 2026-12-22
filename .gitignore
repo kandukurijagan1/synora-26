@@ -23,5 +23,13 @@ dist-ssr
 *.sln
 *.sw?
 
+# Environment files
+.env
+.env.*
+!.env.example
+
 # Backup files
 *.bak
+
+# Legacy standalone folder (contains its own node_modules and duplicate template)
+certificate sharing/

@@ -1,10 +1,21 @@
 import { TeamTicket, DeskStats, EmailConfig, RegistrationFormData, RegistrationResponse } from '../types';
 import { EVENT_DETAILS } from '../data/hackathonData';
 import { getOrganizerSessionSync } from '../utils/security';
+import { isSupabaseConfigured } from './supabaseClient';
+import {
+  registerTeamInSupabase,
+  fetchTicketFromSupabase,
+  listTeamsFromSupabase,
+  setCheckinInSupabase,
+  upsertTeamToSupabase,
+  upsertTeamsBatchToSupabase,
+  generateTeamPassword,
+} from './supabaseApi';
 
 const CACHE_KEY = 'synora_tickets_cache';
 const LAST_REGISTERED_KEY = 'synora_last_registered_team';
 const ATTENDANCE_TEAMS_KEY = 'synora_attendance_teams_v5';
+const DELETED_TEAMS_KEY = 'synora_deleted_team_ids_v1';
 const CUSTOM_SCRIPT_URL_KEY = 'synora_custom_script_url';
 
 // High-security zero-knowledge storage encryption key
@@ -357,6 +368,30 @@ export class SynoraApi {
 
     const computedFee = totalFeeVal > 0 ? totalFeeVal : (participantCategory === 'faculty' ? 500 : (collegeType === 'internal' ? 0 : 200));
 
+    const rawReceiptField = String(
+      raw.paymentScreenshotUrl ||
+        raw.payment_screenshot_url ||
+        raw.paymentReceiptUrl ||
+        raw.attachmentLink ||
+        ''
+    ).trim();
+    const isUsableUrlOrPath = (v: string) =>
+      Boolean(v) &&
+      v.toLowerCase() !== 'none' &&
+      !v.toLowerCase().startsWith('upload error') &&
+      !v.toLowerCase().startsWith('id upload error');
+    let parsedReceiptUrl: string | undefined;
+    let parsedIdCardUrl: string | undefined = raw.collegeIdCardUrl || raw.college_id_card_url || undefined;
+    if (isUsableUrlOrPath(rawReceiptField)) {
+      const idMatch = rawReceiptField.match(/\(ID:\s*(https?:\/\/[^)\s]+)\)/i);
+      if (idMatch && !parsedIdCardUrl) parsedIdCardUrl = idMatch[1];
+      const firstLine = rawReceiptField.split(/\r?\n/)[0].trim();
+      if (isUsableUrlOrPath(firstLine)) {
+        if (!parsedIdCardUrl && /^id-cards\//i.test(firstLine)) parsedIdCardUrl = firstLine;
+        else parsedReceiptUrl = firstLine;
+      }
+    }
+
     return {
       teamId,
       teamName: raw.teamName || 'Registered Team',
@@ -381,9 +416,25 @@ export class SynoraApi {
       participantCategory,
       totalFee: computedFee,
       txnId: raw.txnId || raw.externalTxnId || '',
-      paymentScreenshotBase64: raw.paymentScreenshotBase64 || '',
+      paymentScreenshotBase64: raw.paymentScreenshotBase64 || raw.payment_screenshot_base64 || '',
+      paymentScreenshotUrl: parsedReceiptUrl,
+      collegeIdCardBase64: raw.collegeIdCardBase64 || raw.college_id_card_base64 || undefined,
+      collegeIdCardUrl: parsedIdCardUrl,
       verifiedBy: raw.verifiedBy || '',
-      certificateStatus: raw.certificateStatus || (raw.checkedIn ? 'eligible' : 'pending')
+      certificateStatus: raw.certificateStatus || (raw.checkedIn ? 'eligible' : 'pending'),
+      certificateEmailedAt: raw.certificateEmailedAt || raw.certificate_emailed_at || undefined,
+      problemStatement: raw.problemStatement || raw.problem_statement || undefined,
+      problemStatementCode: raw.problemStatementCode || raw.problem_statement_code || undefined,
+      problemStatementLocked: Boolean(raw.problemStatementLocked || raw.problem_statement_locked),
+      teamPassword: raw.teamPassword || raw.team_password || undefined,
+      submissionRepoUrl: raw.submissionRepoUrl || raw.submission_repo_url || undefined,
+      submissionDemoUrl: raw.submissionDemoUrl || raw.submission_demo_url || undefined,
+      submissionDeckUrl: raw.submissionDeckUrl || raw.submission_deck_url || undefined,
+      submissionSummary: raw.submissionSummary || raw.submission_summary || undefined,
+      submissionTechStack: raw.submissionTechStack || raw.submission_tech_stack || undefined,
+      submittedAt: raw.submittedAt || raw.submitted_at || undefined,
+      submissionEditUnlocked: Boolean(raw.submissionEditUnlocked || raw.submission_edit_unlocked),
+      registrationEditUnlocked: Boolean(raw.registrationEditUnlocked || raw.registration_edit_unlocked),
     };
   }
 
@@ -432,40 +483,86 @@ export class SynoraApi {
    * This prevents phantom/stale teams from accumulating in local storage.
    */
   public static async syncWithGoogleSheet(): Promise<{ success: boolean; count: number; teams: TeamTicket[]; message: string }> {
+    const authToken = getOrganizerSessionSync()?.token || '';
     const params = new URLSearchParams({
       action: 'getallteams',
-      adminKey: getOrganizerSessionSync()?.token || ''
+      sessionToken: authToken,
+      adminKey: authToken
     });
 
-    try {
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 12000);
-      const res = await fetch(`${this.getScriptUrl()}?${params.toString()}`, {
-        method: 'GET',
-        signal: controller.signal
-      });
-      clearTimeout(timeoutId);
-      const json = await res.json();
-      
-      if (json && json.status === 'success' && Array.isArray(json.data) && json.data.length > 0) {
-        const validTeams = json.data.map((raw: any) => this.normalizeTicket(raw));
-        const sheetMap = new Map<string, TeamTicket>();
-        validTeams.forEach((t: TeamTicket) => {
-          sheetMap.set(t.teamId.toUpperCase(), t);
-        });
-
-        const authoritative = Array.from(sheetMap.values());
-        localStorage.setItem(ATTENDANCE_TEAMS_KEY, encryptPayload(authoritative));
-        authoritative.forEach((t) => this.saveTicketToCache(t));
-        return {
-          success: true,
-          count: authoritative.length,
-          teams: authoritative,
-          message: `Synchronized ${authoritative.length} live records from Google Sheets!`
-        };
+    const fetchSupabase = async (): Promise<TeamTicket[]> => {
+      if (!isSupabaseConfigured) return [];
+      try {
+        return await listTeamsFromSupabase();
+      } catch {
+        return [];
       }
-    } catch (err) {
-      console.warn("Failed to sync live teams:", err);
+    };
+
+    const fetchSheet = async (): Promise<TeamTicket[]> => {
+      try {
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort(), 12000);
+        const res = await fetch(`${this.getScriptUrl()}?${params.toString()}`, {
+          method: 'GET',
+          signal: controller.signal
+        });
+        clearTimeout(timeoutId);
+        const json = await res.json();
+        if (json && json.status === 'success' && Array.isArray(json.data)) {
+          return json.data.map((raw: any) => this.normalizeTicket(raw));
+        }
+      } catch (err) {
+        console.warn('Failed to sync Google Sheet teams:', err);
+      }
+      return [];
+    };
+
+    const [sbTeams, sheetTeams] = await Promise.all([fetchSupabase(), fetchSheet()]);
+
+    if (sbTeams.length > 0 || sheetTeams.length > 0) {
+      const mergedMap = new Map<string, TeamTicket>();
+
+      const deletedIds = this.getDeletedTeamIds();
+
+      // 1. Seed with all Google Sheet teams so legacy registrations are never lost
+      //    (skipping any team ID explicitly deleted by Admin)
+      sheetTeams.forEach((t) => {
+        const key = t.teamId.toUpperCase();
+        if (!deletedIds.has(key)) mergedMap.set(key, t);
+      });
+
+      // 2. Overlay Supabase records (authoritative live check-in, PS lock, and certificates)
+      const sbIds = new Set<string>();
+      sbTeams.forEach((raw) => {
+        const t = this.normalizeTicket(raw);
+        const key = t.teamId.toUpperCase();
+        if (deletedIds.has(key)) return;
+        sbIds.add(key);
+        const existing = mergedMap.get(key);
+        mergedMap.set(key, existing ? { ...existing, ...t, checkedIn: Boolean(t.checkedIn || existing.checkedIn) } : t);
+      });
+
+      // 3. Background batch backfill any Google Sheet-only teams into Supabase (1 request)
+      if (isSupabaseConfigured && sheetTeams.length > 0) {
+        const missingFromSupabase = sheetTeams.filter((t) => {
+          const key = t.teamId.toUpperCase();
+          return !sbIds.has(key) && !deletedIds.has(key);
+        });
+        if (missingFromSupabase.length > 0) {
+          upsertTeamsBatchToSupabase(missingFromSupabase).catch(() => {});
+        }
+      }
+
+      const authoritative = Array.from(mergedMap.values());
+      localStorage.setItem(ATTENDANCE_TEAMS_KEY, encryptPayload(authoritative));
+      authoritative.forEach((t) => this.saveTicketToCache(t));
+      return {
+        success: true,
+        count: authoritative.length,
+        teams: authoritative,
+        message: `Synchronized ${authoritative.length} live records (Supabase + Google Sheets)!`
+      };
     }
 
     const fallbackList = this.getAllTeams();
@@ -517,6 +614,7 @@ export class SynoraApi {
         member2Name: ticket.memberDetails?.[1]?.name || ticket.members?.[1] || '',
         member3Name: ticket.memberDetails?.[2]?.name || ticket.members?.[2] || '',
         organizerName: organizerName || 'Desk Coordinator',
+        sessionToken: getOrganizerSessionSync()?.token || '',
         adminKey: getOrganizerSessionSync()?.token || ''
       });
       const res = await fetch(this.getScriptUrl(), { 
@@ -578,6 +676,9 @@ export class SynoraApi {
         this.saveTicketToCache(foundTicket);
 
         // BACKGROUND: Fire backend sync without blocking UI
+        if (isSupabaseConfigured) {
+          upsertTeamToSupabase(foundTicket).catch(() => {});
+        }
         this.syncCheckInToAppsScript(foundTicket, organizerName).catch((err) =>
           console.warn('Background check-in sync failed (will reconcile on next Sync Live):', err)
         );
@@ -601,6 +702,9 @@ export class SynoraApi {
     teams[targetIdx].checkinTime = now;
     teams[targetIdx].verifiedBy = organizerName;
     teams[targetIdx].certificateStatus = 'eligible';
+    if (isSupabaseConfigured) {
+      upsertTeamToSupabase(teams[targetIdx]).catch(() => {});
+    }
 
     const updated = teams[targetIdx];
     localStorage.setItem(ATTENDANCE_TEAMS_KEY, encryptPayload(teams));
@@ -641,10 +745,15 @@ export class SynoraApi {
       this.saveTicketToCache(teams[targetIdx]);
 
       // BACKGROUND: Fire backend uncheck without blocking UI
+      if (isSupabaseConfigured) {
+        setCheckinInSupabase(updated.teamId, false).catch(() => {});
+      }
+      const authToken = getOrganizerSessionSync()?.token || '';
       const params = new URLSearchParams({
         action: 'uncheck',
         teamId: updated.teamId,
-        adminKey: getOrganizerSessionSync()?.token || ''
+        sessionToken: authToken,
+        adminKey: authToken
       });
       fetch(this.getScriptUrl(), { 
         method: 'POST',
@@ -751,10 +860,12 @@ export class SynoraApi {
     const syncResults = await Promise.all(
       targetTeams.map(async (t) => {
         try {
+          const authToken = getOrganizerSessionSync()?.token || '';
           const params = new URLSearchParams({
             action: 'uncheck',
             teamId: t.teamId,
-            adminKey: getOrganizerSessionSync()?.token || ''
+            sessionToken: authToken,
+            adminKey: authToken
           });
           const res = await fetch(this.getScriptUrl(), { 
             method: 'POST',
@@ -1061,10 +1172,12 @@ export class SynoraApi {
     }
 
     const totalParticipants = Math.max(1, membersArr.length + 1);
+    const teamPassword = generateTeamPassword();
 
     // 1. Build backend request payload
     const params = new URLSearchParams();
     params.append('action', 'register');
+    params.append('teamPassword', teamPassword);
     params.append('teamName', formData.teamName.trim());
     params.append('track', formData.track.trim());
     params.append('college', formData.college.trim());
@@ -1142,8 +1255,24 @@ export class SynoraApi {
       };
     }
 
-    // 3. Backend was successful, construct ticket using backend's authoritative teamId
-    const secureId = backendResponse.teamId || generateSecureTeamId();
+    // 3. Backend was successful; require authoritative teamId from server to prevent duplicate ID drift
+    const secureId = backendResponse.teamId ? String(backendResponse.teamId).trim().toUpperCase() : '';
+    if (!secureId) {
+      return {
+        success: false,
+        message: 'Server did not return an authoritative Pass ID. Please retry or contact the desk.'
+      };
+    }
+    const finalPassword = backendResponse.teamPassword || teamPassword;
+
+    if (isSupabaseConfigured) {
+      try {
+        await Promise.race([
+          registerTeamInSupabase(secureId, formData, finalPassword),
+          new Promise((resolve) => setTimeout(resolve, 6000)),
+        ]);
+      } catch {}
+    }
 
     const confirmedTicket: TeamTicket = {
       teamId: secureId,
@@ -1168,6 +1297,7 @@ export class SynoraApi {
       collegeIdCardBase64: formData.collegeIdCardBase64,
       collegeIdCardName: formData.collegeIdCardName,
       certificateStatus: 'pending',
+      teamPassword: finalPassword,
       securityHash: generateSecurityFingerprint(secureId, formData.leaderEmail.trim())
     };
 
@@ -1177,105 +1307,173 @@ export class SynoraApi {
     return {
       success: true,
       teamId: secureId,
+      teamPassword: finalPassword,
       ticket: confirmedTicket,
       message: backendResponse.message || 'Registration confirmed!'
     };
+  }
+
+  private static inFlightTicketLookups = new Map<
+    string,
+    Promise<{ ticket: TeamTicket | null; networkError: boolean; source: 'cache' | 'qr' | 'supabase' | 'apps_script' | 'none' }>
+  >();
+
+  /**
+   * Fetch digital entry pass with structured error/source status so the UI can distinguish
+   * "not found" from "network/server busy — retry". Uses in-flight dedup, 0ms cache,
+   * fast multi-field Supabase lookup, and clean Apps Script fallback with DOM cleanup.
+   */
+  public static async getTicketWithStatus(
+    query: string,
+    verifyEmail?: string
+  ): Promise<{ ticket: TeamTicket | null; networkError: boolean; source: 'cache' | 'qr' | 'supabase' | 'apps_script' | 'none' }> {
+    const cleanQuery = query.trim();
+    const cleanVerify = (verifyEmail || '').trim();
+    if (!cleanQuery) return { ticket: null, networkError: false, source: 'none' };
+
+    // 1. Check local cache first for 0ms retrieval
+    const cached = this.getCachedTicket(cleanQuery, cleanVerify);
+    if (cached) {
+      return { ticket: cached, networkError: false, source: 'cache' };
+    }
+
+    // 2. Try reconstruct from QR payload if query is a JSON/URL payload
+    const reconstructed = reconstructTicketFromQr(cleanQuery);
+    if (reconstructed) {
+      return { ticket: reconstructed, networkError: false, source: 'qr' };
+    }
+
+    // Deduplicate rapid repeated lookups for the exact same query
+    const dedupKey = `${cleanQuery.toLowerCase()}::${cleanVerify.toLowerCase()}`;
+    const existingInFlight = this.inFlightTicketLookups.get(dedupKey);
+    if (existingInFlight) return existingInFlight;
+
+    const promise = (async (): Promise<{
+      ticket: TeamTicket | null;
+      networkError: boolean;
+      source: 'cache' | 'qr' | 'supabase' | 'apps_script' | 'none';
+    }> => {
+      let supabaseFailed = false;
+      let appsScriptFailed = false;
+
+      // 3. Primary backend: Supabase (multi-field, slim columns, timeout + 1 retry)
+      if (isSupabaseConfigured) {
+        try {
+          const sbTicket = await fetchTicketFromSupabase(cleanQuery);
+          if (sbTicket) {
+            const normalized = this.normalizeTicket(sbTicket, cleanVerify);
+            this.saveTicketToCache(normalized);
+            return { ticket: normalized, networkError: false, source: 'supabase' };
+          }
+        } catch {
+          supabaseFailed = true;
+        }
+      }
+
+      // 4. Secondary fallback: Google Apps Script (only if Supabase missed or errored)
+      let url = `${this.getScriptUrl()}?action=getTicket&id=${encodeURIComponent(cleanQuery)}`;
+      if (cleanVerify) {
+        url += `&email=${encodeURIComponent(cleanVerify)}`;
+      }
+
+      const fetchPromise = (async () => {
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort(), 4500);
+        try {
+          const res = await fetch(url, { method: 'GET', signal: controller.signal });
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          const json = await res.json();
+          if (json && json.status === 'success' && json.data) {
+            const normalized = this.normalizeTicket(json.data, cleanVerify);
+            this.saveTicketToCache(normalized);
+            return { ticket: normalized, failed: false };
+          }
+          return { ticket: null, failed: false };
+        } catch {
+          return { ticket: null, failed: true };
+        } finally {
+          clearTimeout(timeoutId);
+        }
+      })();
+
+      const jsonpPromise = new Promise<{ ticket: TeamTicket | null; failed: boolean }>((resolve) => {
+        const callbackName = 'synora_get_' + Date.now() + '_' + Math.floor(Math.random() * 10000);
+        let isDone = false;
+        let scriptEl: HTMLScriptElement | null = null;
+
+        const finish = (ticket: TeamTicket | null, failed: boolean) => {
+          if (isDone) return;
+          isDone = true;
+          clearTimeout(timer);
+          try {
+            delete (window as unknown as Record<string, unknown>)[callbackName];
+          } catch {}
+          if (scriptEl && scriptEl.parentNode) {
+            scriptEl.parentNode.removeChild(scriptEl);
+          }
+          resolve({ ticket, failed });
+        };
+
+        const timer = setTimeout(() => finish(null, true), 5000);
+
+        (window as unknown as Record<string, (resp: { status: string; data?: any }) => void>)[callbackName] = (resp) => {
+          if (resp && resp.status === 'success' && resp.data) {
+            const normalized = this.normalizeTicket(resp.data, cleanVerify);
+            this.saveTicketToCache(normalized);
+            finish(normalized, false);
+          } else {
+            finish(null, false);
+          }
+        };
+
+        try {
+          scriptEl = document.createElement('script');
+          scriptEl.src = `${url}&callback=${callbackName}&_t=${Date.now()}`;
+          scriptEl.onerror = () => finish(null, true);
+          document.body.appendChild(scriptEl);
+        } catch {
+          finish(null, true);
+        }
+      });
+
+      const first = await Promise.race([fetchPromise, jsonpPromise]);
+      if (first.ticket) {
+        return { ticket: first.ticket, networkError: false, source: 'apps_script' };
+      }
+
+      const [fRes, jRes] = await Promise.all([fetchPromise, jsonpPromise]);
+      const finalTicket = fRes.ticket || jRes.ticket;
+      if (finalTicket) {
+        return { ticket: finalTicket, networkError: false, source: 'apps_script' };
+      }
+      appsScriptFailed = fRes.failed && jRes.failed;
+
+      const offlineFallback = this.getCachedTicket(cleanQuery, cleanVerify);
+      if (offlineFallback) {
+        return { ticket: offlineFallback, networkError: false, source: 'cache' };
+      }
+
+      return {
+        ticket: null,
+        networkError: supabaseFailed && (appsScriptFailed || !navigator.onLine),
+        source: 'none',
+      };
+    })();
+
+    this.inFlightTicketLookups.set(dedupKey, promise);
+    try {
+      return await promise;
+    } finally {
+      this.inFlightTicketLookups.delete(dedupKey);
+    }
   }
 
   /**
    * Fetch digital entry pass data with dual-factor verification (Fast-Path Cache + Timeout Guard)
    */
   public static async getTicket(query: string, verifyEmail?: string): Promise<TeamTicket | null> {
-    const cleanQuery = query.trim();
-    const cleanVerify = (verifyEmail || '').trim();
-    if (!cleanQuery) return null;
-
-    // 1. Check local cache first for 0ms retrieval
-    const cached = this.getCachedTicket(cleanQuery, cleanVerify);
-    if (cached) {
-      return cached;
-    }
-
-    // 2. Try reconstruct from QR payload if query is a JSON/URL payload
-    const reconstructed = reconstructTicketFromQr(cleanQuery);
-    if (reconstructed) {
-      return reconstructed;
-    }
-
-    let url = `${this.getScriptUrl()}?action=getTicket&id=${encodeURIComponent(cleanQuery)}`;
-    if (cleanVerify) {
-      url += `&email=${encodeURIComponent(cleanVerify)}`;
-    }
-
-    // 1. Concurrent Fetch
-    const fetchPromise = (async () => {
-      try {
-        const controller = new AbortController();
-        const timeoutId = setTimeout(() => controller.abort(), 5000);
-        const res = await fetch(url, { method: 'GET', signal: controller.signal });
-        clearTimeout(timeoutId);
-        const json = await res.json();
-        if (json && json.status === 'success' && json.data) {
-          const normalized = this.normalizeTicket(json.data, cleanVerify);
-          this.saveTicketToCache(normalized);
-          return normalized;
-        }
-      } catch {}
-      return null;
-    })();
-
-    // 2. Concurrent JSONP (Bypasses CORS instantly)
-    const jsonpPromise = new Promise<TeamTicket | null>((resolve) => {
-      const callbackName = 'synora_get_' + Date.now() + '_' + Math.floor(Math.random() * 1000);
-      let isDone = false;
-
-      const timer = setTimeout(() => {
-        if (!isDone) {
-          isDone = true;
-          delete (window as unknown as Record<string, unknown>)[callbackName];
-          resolve(this.getCachedTicket(cleanQuery, cleanVerify));
-        }
-      }, 5500);
-
-      (window as unknown as Record<string, (resp: { status: string; data?: any }) => void>)[callbackName] = (resp) => {
-        if (!isDone) {
-          isDone = true;
-          clearTimeout(timer);
-          if (resp && resp.status === 'success' && resp.data) {
-            const normalized = this.normalizeTicket(resp.data, cleanVerify);
-            this.saveTicketToCache(normalized);
-            resolve(normalized);
-          } else {
-            resolve(this.getCachedTicket(cleanQuery, cleanVerify));
-          }
-          delete (window as unknown as Record<string, unknown>)[callbackName];
-        }
-      };
-
-      try {
-        const script = document.createElement('script');
-        script.src = `${url}&callback=${callbackName}&_t=${Date.now()}`;
-        script.onerror = () => {
-          if (!isDone) {
-            isDone = true;
-            clearTimeout(timer);
-            delete (window as unknown as Record<string, unknown>)[callbackName];
-            resolve(this.getCachedTicket(cleanQuery, cleanVerify));
-          }
-        };
-        document.body.appendChild(script);
-      } catch {
-        resolve(this.getCachedTicket(cleanQuery, cleanVerify));
-      }
-    });
-
-    try {
-      const result = await Promise.race([fetchPromise, jsonpPromise]);
-      if (result) return result;
-      return (await fetchPromise) || (await jsonpPromise) || this.getCachedTicket(cleanQuery, cleanVerify);
-    } catch {
-      return this.getCachedTicket(cleanQuery, cleanVerify);
-    }
+    const res = await this.getTicketWithStatus(query, verifyEmail);
+    return res.ticket;
   }
 
   /**
@@ -1286,6 +1484,7 @@ export class SynoraApi {
     try {
       const params = new URLSearchParams({
         action: 'getstats',
+        sessionToken: adminKey,
         adminKey: adminKey
       });
       const res = await fetch(`${this.getScriptUrl()}?${params.toString()}`, {
@@ -1313,6 +1512,7 @@ export class SynoraApi {
     try {
       const params = new URLSearchParams({
         action: 'getEmailSettings',
+        sessionToken: adminKey,
         adminKey: adminKey
       });
       const res = await fetch(this.getScriptUrl(), {
@@ -1342,6 +1542,7 @@ export class SynoraApi {
       const params = new URLSearchParams({
         action: 'setEmailSettings',
         enabled: enabled.toString(),
+        sessionToken: adminKey,
         adminKey: adminKey
       });
       const res = await fetch(this.getScriptUrl(), {
@@ -1370,6 +1571,7 @@ export class SynoraApi {
         teamId: clean,
         teamName: clean,
         email: clean,
+        sessionToken: adminKey,
         adminKey: adminKey
       });
       const res = await fetch(this.getScriptUrl(), {
@@ -1404,6 +1606,118 @@ export class SynoraApi {
   }
 
   /**
+   * Organizer Admin: Send generated certificate attachments to team leader via Apps Script MailApp
+   */
+  public static async sendTeamCertificatesEmail(payload: {
+    adminKey: string;
+    email: string;
+    leaderName: string;
+    teamName: string;
+    attachments: Array<{ name: string; mimeType: string; base64Data: string }>;
+  }): Promise<{ success: boolean; message: string }> {
+    try {
+      const res = await fetch(this.getScriptUrl(), {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify({
+          action: 'sendemail',
+          sessionToken: payload.adminKey,
+          adminKey: payload.adminKey,
+          email: payload.email.trim(),
+          leaderName: payload.leaderName.trim(),
+          teamName: payload.teamName.trim(),
+          attachments: payload.attachments,
+        }),
+      });
+      const data = await res.json();
+      return {
+        success: data && data.status === 'success',
+        message: data?.message || 'Certificates dispatched via email.',
+      };
+    } catch {
+      return { success: false, message: 'Network error sending certificate email.' };
+    }
+  }
+
+  public static getDeletedTeamIds(): Set<string> {
+    try {
+      const raw = localStorage.getItem(DELETED_TEAMS_KEY);
+      const list = raw ? JSON.parse(raw) : [];
+      return new Set(
+        Array.isArray(list) ? list.map((id) => String(id || '').trim().toUpperCase()).filter(Boolean) : []
+      );
+    } catch {
+      return new Set();
+    }
+  }
+
+  public static removeTicketFromCache(teamId: string): void {
+    const cleanId = teamId.trim().toUpperCase();
+    if (!cleanId) return;
+    try {
+      const deleted = this.getDeletedTeamIds();
+      deleted.add(cleanId);
+      localStorage.setItem(DELETED_TEAMS_KEY, JSON.stringify(Array.from(deleted)));
+    } catch {}
+
+    try {
+      const remaining = this.getAllTeams().filter((t) => t.teamId.toUpperCase() !== cleanId);
+      localStorage.setItem(ATTENDANCE_TEAMS_KEY, encryptPayload(remaining));
+    } catch {}
+
+    try {
+      const rawCache = localStorage.getItem(CACHE_KEY);
+      if (rawCache) {
+        const map = decryptPayload<Record<string, TeamTicket>>(rawCache, {});
+        let changed = false;
+        for (const k of Object.keys(map)) {
+          if (k.toUpperCase() === cleanId || map[k]?.teamId?.toUpperCase() === cleanId) {
+            delete map[k];
+            changed = true;
+          }
+        }
+        if (changed) localStorage.setItem(CACHE_KEY, encryptPayload(map));
+      }
+    } catch {}
+
+    try {
+      const lastRaw = localStorage.getItem(LAST_REGISTERED_KEY);
+      if (lastRaw) {
+        const last = decryptPayload<TeamTicket | null>(lastRaw, null);
+        if (last?.teamId?.toUpperCase() === cleanId) {
+          localStorage.removeItem(LAST_REGISTERED_KEY);
+        }
+      }
+    } catch {}
+  }
+
+  public static async deleteTeamFromSheet(
+    teamId: string,
+    adminKey: string
+  ): Promise<{ success: boolean; message: string }> {
+    try {
+      const params = new URLSearchParams({
+        action: 'deleteteam',
+        teamId: teamId.trim().toUpperCase(),
+        sessionToken: adminKey,
+        adminKey,
+      });
+      const res = await fetch(this.getScriptUrl(), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: params.toString(),
+      });
+      const data = await res.json();
+      return {
+        success: Boolean(data && data.status === 'success'),
+        message: data?.message || 'Unable to delete row from Google Sheet.',
+      };
+    } catch {
+      return { success: false, message: 'Could not reach Google Sheet endpoint.' };
+    }
+  }
+
+  /**
    * Organizer Admin: Send entry pass confirmation email to team
    */
   public static async sendTeamEmail(adminKey: string, target: string): Promise<{ success: boolean; message: string }> {
@@ -1413,6 +1727,7 @@ export class SynoraApi {
         action: 'sendemail',
         teamId: clean,
         email: clean,
+        sessionToken: adminKey,
         adminKey: adminKey
       });
       const res = await fetch(this.getScriptUrl(), {

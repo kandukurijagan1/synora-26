@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, Suspense, lazy } from 'react';
 import { CanvasBackground } from './components/home/CanvasBackground';
 import { CustomCursor } from './components/home/CustomCursor';
 import { Navbar } from './components/layout/Navbar';
@@ -14,27 +14,117 @@ import { FacultyOrganizers } from './components/home/FacultyOrganizers';
 import { ContactSection } from './components/home/ContactSection';
 import { TermsModal } from './components/home/TermsModal';
 import { Footer } from './components/layout/Footer';
-import { DigitalPassView } from './components/pass/DigitalPassView';
-import { OrganizerPortal } from './components/organizer/OrganizerPortal';
-import { Ticket } from 'lucide-react';
+import { LiveAnnouncementBanner } from './components/home/LiveAnnouncementBanner';
+import { ErrorBoundary } from './components/common/ErrorBoundary';
+import { Ticket, Loader2 } from 'lucide-react';
 import { soundFX } from './utils/audio';
+import { fetchEventConfig } from './services/platformService';
+
+// Route-level code splitting keeps the landing page fast for 500+ concurrent visitors
+const DigitalPassView = lazy(() =>
+  import('./components/pass/DigitalPassView').then((m) => ({ default: m.DigitalPassView }))
+);
+const OrganizerPortal = lazy(() =>
+  import('./components/organizer/OrganizerPortal').then((m) => ({ default: m.OrganizerPortal }))
+);
+const TeamPortalView = lazy(() =>
+  import('./components/team/TeamPortalView').then((m) => ({ default: m.TeamPortalView }))
+);
+const StageLeaderboardView = lazy(() =>
+  import('./components/stage/StageLeaderboardView').then((m) => ({
+    default: m.StageLeaderboardView,
+  }))
+);
+
+type ActiveView = 'home' | 'pass' | 'organizer' | 'team' | 'stage';
+
+const ViewFallback: React.FC = () => (
+  <div className="min-h-screen flex items-center justify-center bg-slate-950/90 text-cyan-300">
+    <div className="flex items-center gap-3 text-sm font-semibold">
+      <Loader2 className="w-5 h-5 animate-spin" />
+      <span>Loading portal module...</span>
+    </div>
+  </div>
+);
 
 export const App: React.FC = () => {
-  const [activeView, setActiveView] = useState<'home' | 'pass' | 'organizer'>('home');
+  const [activeView, setActiveView] = useState<ActiveView>('home');
   const [isTermsOpen, setIsTermsOpen] = useState(false);
-  const [selectedPassId, setSelectedPassId] = useState<string>('SYN26-XC9Y-P362');
+  const [selectedPassId, setSelectedPassId] = useState<string>('');
   const [selectedPassEmail, setSelectedPassEmail] = useState<string>('');
+  const [teamPortalEnabled, setTeamPortalEnabled] = useState<boolean>(false);
 
   useEffect(() => {
-    // Detect URL params or hash for deep linking
+    let active = true;
+    const syncPortalFlag = (force = false) => {
+      void fetchEventConfig(force).then((cfg) => {
+        if (active) setTeamPortalEnabled(Boolean(cfg.teamPortalEnabled));
+      });
+    };
+    syncPortalFlag(true);
+
+    const onConfigUpdated = (e: Event) => {
+      const detail = (e as CustomEvent<{ teamPortalEnabled?: boolean }>).detail;
+      if (detail && typeof detail.teamPortalEnabled === 'boolean') {
+        setTeamPortalEnabled(detail.teamPortalEnabled);
+      } else {
+        syncPortalFlag(true);
+      }
+    };
+    const onVisibility = () => {
+      if (!document.hidden) syncPortalFlag(false);
+    };
+
+    window.addEventListener('synora-event-config-updated', onConfigUpdated);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      active = false;
+      window.removeEventListener('synora-event-config-updated', onConfigUpdated);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, []);
+
+  useEffect(() => {
     const handleUrlRoute = () => {
       const path = window.location.pathname.toLowerCase();
       const hash = window.location.hash.toLowerCase();
       const search = window.location.search.toLowerCase();
 
-      if (path.includes('organizer') || hash === '#organizer' || search.includes('organizer') || search.includes('admin')) {
+      // Handle return from Supabase Google OAuth (PKCE ?code= or legacy implicit #access_token=)
+      try {
+        const oauthReturn = sessionStorage.getItem('synora_oauth_return_view');
+        if (oauthReturn && (hash.includes('access_token=') || search.includes('code='))) {
+          sessionStorage.removeItem('synora_oauth_return_view');
+          if (oauthReturn === 'team') {
+            setActiveView('team');
+            return;
+          }
+          if (oauthReturn === 'organizer') {
+            setActiveView('organizer');
+            return;
+          }
+          if (oauthReturn === 'register') {
+            setActiveView('home');
+            setTimeout(() => {
+              document.getElementById('register')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            }, 250);
+            return;
+          }
+        }
+      } catch {}
+
+      if (path.includes('stage') || hash.startsWith('#stage') || search.includes('stage=')) {
+        setActiveView('stage');
+      } else if (path.includes('organizer') || hash.startsWith('#organizer') || search.includes('organizer') || search.includes('admin')) {
         setActiveView('organizer');
-      } else if (path.includes('pass') || hash === '#pass' || search.includes('id=') || search.includes('pass=')) {
+      } else if (path.includes('team') || hash.startsWith('#team') || search.includes('team=')) {
+        setActiveView('team');
+      } else if (search.includes('register=')) {
+        setActiveView('home');
+        setTimeout(() => {
+          document.getElementById('register')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }, 250);
+      } else if (path.includes('pass') || hash.startsWith('#pass') || search.includes('id=') || search.includes('pass=')) {
         setActiveView('pass');
       } else {
         setActiveView('home');
@@ -51,7 +141,7 @@ export const App: React.FC = () => {
     };
   }, []);
 
-  const navigateToView = (view: 'home' | 'pass' | 'organizer') => {
+  const navigateToView = (view: ActiveView) => {
     soundFX.playClick();
     setActiveView(view);
     if (view === 'home') {
@@ -77,26 +167,29 @@ export const App: React.FC = () => {
     }
   };
 
+  const hideChrome = activeView === 'organizer' || activeView === 'stage';
+
   return (
     <div className="relative min-h-screen bg-transparent text-white selection:bg-orange-500 selection:text-black">
-      {/* 3D Particle Constellation Canvas */}
-      <CanvasBackground />
+      {activeView !== 'stage' && <CanvasBackground />}
+      {activeView !== 'stage' && <CustomCursor />}
 
-      {/* Cyber Neon Cursor Follower */}
-      <CustomCursor />
-
-      {/* Top Sticky Navigation (Rendered on Home & Pass views) */}
-      {activeView !== 'organizer' && (
+      {!hideChrome && (
         <Navbar
           onOpenPass={() => navigateToView('pass')}
+          onOpenTeam={teamPortalEnabled ? () => navigateToView('team') : undefined}
           onOpenOrganizer={() => navigateToView('organizer')}
           activeView={activeView}
           onNavigateHome={() => navigateToView('home')}
         />
       )}
 
-      {/* Main Content Router */}
       <main>
+        {activeView === 'home' && (
+          <div className="max-w-6xl mx-auto px-4 pt-24">
+            <LiveAnnouncementBanner />
+          </div>
+        )}
         {activeView === 'home' && (
           <>
             <Hero
@@ -122,31 +215,41 @@ export const App: React.FC = () => {
           </>
         )}
 
-        {activeView === 'pass' && (
-          <DigitalPassView
-            onBack={() => navigateToView('home')}
-            onOpenOrganizer={() => navigateToView('organizer')}
-            initialQuery={selectedPassId}
-            initialEmail={selectedPassEmail}
-          />
-        )}
+        <ErrorBoundary fallbackTitle="Portal Module Error">
+          <Suspense fallback={<ViewFallback />}>
+            {activeView === 'team' && (
+              <TeamPortalView onBackHome={() => navigateToView('home')} />
+            )}
 
-        {activeView === 'organizer' && (
-          <OrganizerPortal
-            onBackToHome={() => navigateToView('home')}
-            onOpenPass={(teamId) => {
-              setSelectedPassId(teamId);
-              navigateToView('pass');
-            }}
-          />
-        )}
+            {activeView === 'stage' && (
+              <StageLeaderboardView onBackHome={() => navigateToView('home')} />
+            )}
+
+            {activeView === 'pass' && (
+              <DigitalPassView
+                onBack={() => navigateToView('home')}
+                onOpenOrganizer={() => navigateToView('organizer')}
+                initialQuery={selectedPassId}
+                initialEmail={selectedPassEmail}
+              />
+            )}
+
+            {activeView === 'organizer' && (
+              <OrganizerPortal
+                onBackToHome={() => navigateToView('home')}
+                onOpenPass={(teamId) => {
+                  setSelectedPassId(teamId);
+                  navigateToView('pass');
+                }}
+              />
+            )}
+          </Suspense>
+        </ErrorBoundary>
       </main>
 
-      {/* Shared Terms Modal */}
       <TermsModal isOpen={isTermsOpen} onClose={() => setIsTermsOpen(false)} />
 
-      {/* Site Footer (Rendered on Home & Pass views) */}
-      {activeView !== 'organizer' && (
+      {!hideChrome && (
         <Footer
           onOpenTerms={() => setIsTermsOpen(true)}
           onOpenPass={() => navigateToView('pass')}
@@ -154,7 +257,6 @@ export const App: React.FC = () => {
         />
       )}
 
-      {/* Mobile Floating Pass Action Pill */}
       {activeView === 'home' && (
         <div className="sm:hidden fixed bottom-4 right-4 z-40">
           <button

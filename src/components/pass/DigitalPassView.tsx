@@ -7,8 +7,6 @@ import {
   Loader2,
   ShieldCheck,
   Lock,
-  Eye,
-  EyeOff,
   KeyRound,
   Mail,
   Calendar,
@@ -30,8 +28,8 @@ import confetti from 'canvas-confetti';
 import { Html5QrcodeScanner } from 'html5-qrcode';
 import { SynoraApi, maskEmail, maskPhone, generateSelfContainedQrPayload, reconstructTicketFromQr, extractTeamIdFromQr } from '../../services/api';
 import { TeamTicket } from '../../types';
-import { EVENT_DETAILS } from '../../data/hackathonData';
 import { soundFX } from '../../utils/audio';
+import { getGoogleCalendarUrl, downloadIcsWithReminders } from '../../utils/calendarHelper';
 
 interface DigitalPassViewProps {
   onBack: () => void;
@@ -52,7 +50,6 @@ export const DigitalPassView: React.FC<DigitalPassViewProps> = ({
   const [ticket, setTicket] = useState<TeamTicket | null>(null);
   const [passQrDataUrl, setPassQrDataUrl] = useState<string>('');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [showMaskedPii, setShowMaskedPii] = useState(true);
 
   // Card Flip State (Front vs Back)
   const [isFlipped, setIsFlipped] = useState(false);
@@ -74,24 +71,6 @@ export const DigitalPassView: React.FC<DigitalPassViewProps> = ({
 
   // Copied state
   const [copiedId, setCopiedId] = useState(false);
-
-  // Sample fallback data for instant demo (mirrored from Google Sheet)
-  const sampleTicket: TeamTicket = {
-    teamId: 'SYN26-XC9Y-P362',
-    teamName: 'gybhun',
-    college: 'srm',
-    leaderName: 'yuhnjlkm',
-    leaderEmail: 'gybuhnj@hyujik.com',
-    leaderPhone: '7987575758',
-    track: 'CRISPR Gene Editing Technologies',
-    members: ['gyuhnij'],
-    memberDetails: [
-      { name: 'gyuhnij', phone: '9878988799', email: 'tgybhun@bhnj.com', role: 'Member 2' }
-    ],
-    authVerified: true,
-    isMasked: false,
-    securityHash: 'SEC-SHIELD-XC9Y-P362'
-  };
 
   useEffect(() => {
     if (lockoutTimer > 0) {
@@ -185,8 +164,9 @@ export const DigitalPassView: React.FC<DigitalPassViewProps> = ({
     setErrorMsg(null);
 
     try {
-      // 1. Try fetching or reconstructing from cache/payload
-      let data = await SynoraApi.getTicket(cleanId || cleanEmail, cleanEmail);
+      // 1. Try fast multi-tier lookup (cache -> QR payload -> Supabase multi-field w/ retry -> Apps Script)
+      const lookup = await SynoraApi.getTicketWithStatus(cleanId || cleanEmail, cleanEmail);
+      let data = lookup.ticket;
       if (!data && rawId) {
         data = reconstructTicketFromQr(rawId);
       }
@@ -196,11 +176,11 @@ export const DigitalPassView: React.FC<DigitalPassViewProps> = ({
         setFailedAttempts(0);
         soundFX.playSuccess();
         triggerPassConfetti();
-      } else if (cleanId.toUpperCase() === sampleTicket.teamId || (cleanEmail && cleanEmail.toLowerCase() === sampleTicket.leaderEmail.toLowerCase())) {
-        setTicket(sampleTicket);
-        setFailedAttempts(0);
-        soundFX.playSuccess();
-        triggerPassConfetti();
+      } else if (lookup.networkError) {
+        // Never punish a genuine delegate with security lockout during a transient network drop
+        setErrorMsg(
+          'Server is busy or your network dropped briefly. Please tap "Fetch Pass" again — your registration is safe.'
+        );
       } else {
         const nextFails = failedAttempts + 1;
         setFailedAttempts(nextFails);
@@ -209,16 +189,12 @@ export const DigitalPassView: React.FC<DigitalPassViewProps> = ({
           setErrorMsg('⚠️ Security Alert: Too many failed verification attempts. Rate limiting engaged for 60 seconds.');
         } else {
           setErrorMsg(
-            `No matching registration found for "${cleanId || cleanEmail}". Verify your 8-character ID and Leader Email.`
+            `No matching registration found for "${cleanId || cleanEmail}". Try your Pass ID (SYN26-XXXX-XXXX), Team Name, Leader Email, or 10-digit Phone.`
           );
         }
       }
     } catch {
-      if (cleanId.toUpperCase() === sampleTicket.teamId) {
-        setTicket(sampleTicket);
-      } else {
-        setErrorMsg('Unable to connect to the verification server. Please check your network connection.');
-      }
+      setErrorMsg('Unable to connect to the verification server. Please check your network connection.');
     } finally {
       setLoading(false);
     }
@@ -226,12 +202,15 @@ export const DigitalPassView: React.FC<DigitalPassViewProps> = ({
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
-    const passId = params.get('id') || params.get('pass') || params.get('team') || initialQuery || 'SYN26-XC9Y-P362';
-    const emailParam = params.get('email') || params.get('verify') || initialEmail || '';
+    const passId = (params.get('id') || params.get('pass') || params.get('team') || initialQuery || '').trim();
+    const emailParam = (params.get('email') || params.get('verify') || initialEmail || '').trim();
 
-    setTeamIdInput(passId);
+    if (passId) setTeamIdInput(passId);
     if (emailParam) setEmailInput(emailParam);
-    loadPass(passId, emailParam);
+    // Only auto-fetch when an explicit Pass ID or post-registration handoff is provided
+    if (passId && passId !== '1') {
+      void loadPass(passId, emailParam);
+    }
   }, []);
 
   const triggerPassConfetti = () => {
@@ -265,44 +244,13 @@ export const DigitalPassView: React.FC<DigitalPassViewProps> = ({
     setTilt({ rotateX: 0, rotateY: 0, glareX: 50, glareY: 50 });
   };
 
-  // Add to Google Calendar Link
-  const getGoogleCalendarUrl = () => {
-    const title = encodeURIComponent("CRISPR Gene Editing Technologies Workshop '26");
-    const dates = "20261120T033000Z/20261120T113000Z";
-    const details = encodeURIComponent(
-      `Workshop on CRISPR Gene Editing Technologies\nSponsored by IET (Institute of Engineering and Technology)\nVenue: RB Seminar Hall, SIMATS Engineering, Chennai\nRegistration ID: ${ticket?.teamId || 'SYN26-XXXX'}`
-    );
-    const location = encodeURIComponent(EVENT_DETAILS.venue);
-    return `https://calendar.google.com/calendar/render?action=TEMPLATE&text=${title}&dates=${dates}&details=${details}&location=${location}`;
-  };
+  // Add to Google Calendar Link (with Day-Before + 6 AM reminder support)
+  const getPassGoogleCalendarUrl = () => getGoogleCalendarUrl(ticket?.teamId);
 
-  // Download .ics Calendar File
+  // Download .ics Calendar File with Day-Before & 6:00 AM VALARM reminders
   const downloadIcsCalendar = () => {
     soundFX.playClick();
-    const icsData = [
-      'BEGIN:VCALENDAR',
-      'VERSION:2.0',
-      'PRODID:-//SIMATS Engineering//CRISPR Workshop 2026//EN',
-      'BEGIN:VEVENT',
-      'UID:' + (ticket?.teamId || 'SYN26') + '@saveetha.ac.in',
-      'DTSTAMP:20260929T000000Z',
-      'DTSTART:20261120T033000Z',
-      'DTEND:20261120T113000Z',
-      'SUMMARY:CRISPR Gene Editing Technologies Workshop (Sponsored by IET)',
-      'DESCRIPTION:Department of Medical Biotechnology, SIMATS Engineering. Pass ID: ' + (ticket?.teamId || ''),
-      'LOCATION:RB Seminar Hall\\, SIMATS Engineering\\, Chennai',
-      'STATUS:CONFIRMED',
-      'END:VEVENT',
-      'END:VCALENDAR'
-    ].join('\r\n');
-
-    const blob = new Blob([icsData], { type: 'text/calendar;charset=utf-8' });
-    const link = document.createElement('a');
-    link.href = window.URL.createObjectURL(blob);
-    link.setAttribute('download', `CRISPR_Workshop_SIMATS_${ticket?.teamId || 'Pass'}.ics`);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
+    downloadIcsWithReminders(ticket?.teamId);
   };
 
   // Generate & Download Shareable Social Media Attending Card (PNG)
@@ -726,7 +674,7 @@ export const DigitalPassView: React.FC<DigitalPassViewProps> = ({
                     type="text"
                     value={teamIdInput}
                     onChange={(e) => setTeamIdInput(e.target.value)}
-                    placeholder="e.g. SYN26-XC9Y-P362"
+                    placeholder="e.g. SYN26-XXXX-XXXX"
                     disabled={lockoutTimer > 0}
                     className="w-full bg-white/5 border border-white/10 rounded-xl pl-10 pr-4 py-2.5 text-sm text-white placeholder-gray-500 focus:outline-none focus:border-orange-400 uppercase font-mono"
                   />
@@ -907,22 +855,15 @@ export const DigitalPassView: React.FC<DigitalPassViewProps> = ({
                           <span className="text-xs font-bold text-gray-300">
                             Primary Delegate: <strong className="text-white">{ticket.leaderName}</strong>
                           </span>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              soundFX.playClick();
-                              setShowMaskedPii((prev) => !prev);
-                            }}
-                            className="inline-flex items-center gap-1 text-[11px] text-orange-400 hover:text-orange-300 font-medium cursor-pointer"
-                          >
-                            {showMaskedPii ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-                            <span>{showMaskedPii ? 'Unmask Details' : 'Mask Details'}</span>
-                          </button>
+                          <span className="inline-flex items-center gap-1 text-[10px] text-emerald-300/90 font-medium">
+                            <Lock className="w-3 h-3" />
+                            <span>Privacy Protected</span>
+                          </span>
                         </div>
 
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs text-gray-400 font-mono">
-                          <div>Email: <span className="text-gray-200">{showMaskedPii ? maskEmail(ticket.leaderEmail) : ticket.leaderEmail}</span></div>
-                          <div>Phone: <span className="text-gray-200">{showMaskedPii ? maskPhone(ticket.leaderPhone) : ticket.leaderPhone}</span></div>
+                          <div>Email: <span className="text-gray-200">{maskEmail(ticket.leaderEmail)}</span></div>
+                          <div>Phone: <span className="text-gray-200">{maskPhone(ticket.leaderPhone)}</span></div>
                         </div>
 
                         {ticket.members && (Array.isArray(ticket.members) ? ticket.members.length > 0 : Boolean(ticket.members)) && (
@@ -1022,15 +963,36 @@ export const DigitalPassView: React.FC<DigitalPassViewProps> = ({
                 </div>
               )}
 
-              {/* Pass Action Toolbar */}
+              {/* Pass Action Toolbar (Google Calendar & Reminders FIRST) */}
               <div className="mt-8 pt-6 border-t border-white/10 flex flex-wrap items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center gap-2">
+                  <a
+                    href={getPassGoogleCalendarUrl()}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="px-4 py-2.5 rounded-xl font-bold text-xs bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-400 text-black shadow-[0_0_20px_rgba(245,158,11,0.3)] transition flex items-center gap-2 cursor-pointer"
+                  >
+                    <Calendar className="w-4 h-4" />
+                    <span>Google Cal</span>
+                  </a>
+
+                  <button
+                    type="button"
+                    onClick={downloadIcsCalendar}
+                    className="px-3.5 py-2.5 rounded-xl font-semibold text-xs bg-orange-500/15 hover:bg-orange-500/25 text-orange-200 border border-orange-400/40 transition flex items-center gap-1.5 cursor-pointer"
+                    title="Includes automatic Day-Before + 6:00 AM event-day reminders"
+                  >
+                    <span>.ICS (Day Before + 6 AM Alert)</span>
+                  </button>
+                </div>
+
                 <div className="flex flex-wrap items-center gap-2.5">
                   <button
                     type="button"
                     onClick={downloadPDF}
-                    className="px-4 py-2.5 rounded-xl font-bold text-xs bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-400 text-black shadow-[0_0_20px_rgba(245,158,11,0.3)] transition flex items-center gap-2 cursor-pointer"
+                    className="px-4 py-2.5 rounded-xl font-bold text-xs bg-white/10 hover:bg-white/15 text-white border border-white/15 transition flex items-center gap-2 cursor-pointer"
                   >
-                    <Download className="w-4 h-4" />
+                    <Download className="w-4 h-4 text-amber-400" />
                     <span>Download A6 PDF Badge</span>
                   </button>
 
@@ -1041,26 +1003,6 @@ export const DigitalPassView: React.FC<DigitalPassViewProps> = ({
                   >
                     <Share2 className="w-4 h-4 text-red-300" />
                     <span>Share Attending Card (PNG)</span>
-                  </button>
-                </div>
-
-                <div className="flex items-center gap-2">
-                  <a
-                    href={getGoogleCalendarUrl()}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="px-3.5 py-2.5 rounded-xl font-semibold text-xs bg-white/5 hover:bg-white/10 text-gray-300 border border-white/10 transition flex items-center gap-1.5 cursor-pointer"
-                  >
-                    <Calendar className="w-3.5 h-3.5 text-orange-400" />
-                    <span>Google Cal</span>
-                  </a>
-
-                  <button
-                    type="button"
-                    onClick={downloadIcsCalendar}
-                    className="px-3.5 py-2.5 rounded-xl font-semibold text-xs bg-white/5 hover:bg-white/10 text-gray-300 border border-white/10 transition flex items-center gap-1.5 cursor-pointer"
-                  >
-                    <span>.ICS Calendar</span>
                   </button>
                 </div>
               </div>

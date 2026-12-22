@@ -1,17 +1,19 @@
 import React, { useState, useEffect } from 'react';
-import { Menu, X, Ticket, ShieldCheck } from 'lucide-react';
+import { Menu, X, Ticket, ShieldCheck, Users } from 'lucide-react';
 import { EVENT_DETAILS } from '../../data/hackathonData';
 import { soundFX } from '../../utils/audio';
 
 interface NavbarProps {
   onOpenPass: () => void;
+  onOpenTeam?: () => void;
   onOpenOrganizer?: () => void;
-  activeView: 'home' | 'pass' | 'organizer';
+  activeView: 'home' | 'pass' | 'organizer' | 'team' | 'stage';
   onNavigateHome: () => void;
 }
 
 export const Navbar: React.FC<NavbarProps> = ({
   onOpenPass,
+  onOpenTeam,
   onOpenOrganizer,
   activeView,
   onNavigateHome
@@ -138,6 +140,25 @@ export const Navbar: React.FC<NavbarProps> = ({
               </button>
             )}
 
+            {onOpenTeam && (
+              <button
+                type="button"
+                onClick={() => {
+                  soundFX.playClick();
+                  onOpenTeam();
+                }}
+                className={`px-3 py-2 rounded-full text-xs font-semibold transition flex items-center gap-1.5 cursor-pointer ${
+                  activeView === 'team'
+                    ? 'bg-cyan-500 text-slate-950 font-bold'
+                    : 'bg-white/[0.04] hover:bg-white/[0.08] text-cyan-300 border border-cyan-500/30'
+                }`}
+                title="Team Portal: Problem Statement & Certificates"
+              >
+                <Users className="w-3.5 h-3.5 text-cyan-400" />
+                <span>Team Portal</span>
+              </button>
+            )}
+
             <button
               type="button"
               onClick={() => {
@@ -173,6 +194,25 @@ export const Navbar: React.FC<NavbarProps> = ({
                 title="Organizer Desk"
               >
                 <ShieldCheck className="w-4 h-4 text-red-400" />
+              </button>
+            )}
+
+            {onOpenTeam && (
+              <button
+                type="button"
+                onClick={() => {
+                  soundFX.playClick();
+                  onOpenTeam();
+                }}
+                className={`px-3 py-2 rounded-full text-xs font-semibold transition flex items-center gap-1.5 cursor-pointer ${
+                  activeView === 'team'
+                    ? 'bg-cyan-500 text-slate-950 font-bold'
+                    : 'bg-white/[0.04] hover:bg-white/[0.08] text-cyan-300 border border-cyan-500/30'
+                }`}
+                title="Team Portal: Problem Statement & Certificates"
+              >
+                <Users className="w-3.5 h-3.5 text-cyan-400" />
+                <span>Team Portal</span>
               </button>
             )}
 
@@ -226,6 +266,21 @@ export const Navbar: React.FC<NavbarProps> = ({
                 >
                   <ShieldCheck className="w-4 h-4 text-red-400" />
                   <span>Organizer & Attendance Desk Login</span>
+                </button>
+              )}
+
+              {onOpenTeam && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    soundFX.playClick();
+                    setMobileMenuOpen(false);
+                    onOpenTeam();
+                  }}
+                  className="w-full py-2.5 rounded-xl text-xs font-bold bg-cyan-950/40 text-cyan-300 border border-cyan-500/30 flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <Users className="w-3.5 h-3.5" />
+                  <span>Team Portal (Problem Statement & Certificates)</span>
                 </button>
               )}
 

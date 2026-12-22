@@ -1,0 +1,196 @@
+// Supabase Edge Function: Secure Registration Document Upload (Private `receipts` Bucket)
+// Allows newly registered pending teams to upload a payment receipt or college ID card
+// into the PRIVATE `receipts` bucket without making the bucket public or exposing overwrites.
+//
+// Security controls:
+//   - Verifies caller owns the pending team via bcrypt `verify_team_upload_secret` RPC (service_role only)
+//   - Strict teamId regex, docType allowlist, MIME allowlist, and decoded magic-byte sniffing
+//   - Request content-length cap & base64 length cap before decoding (anti-DoS)
+//   - Atomic DB update (`checked_in = false` AND target URL column IS NULL) with orphan cleanup on race loss
+//   - `upsert: false` and randomized non-predictable filenames
+//
+// Deploy:
+//   supabase functions deploy upload-registration-doc --no-verify-jwt
+
+import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.49.1';
+
+const corsHeaders = {
+  'Access-Control-Allow-Origin': Deno.env.get('ALLOWED_ORIGIN') || '*',
+  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
+  'Access-Control-Allow-Methods': 'POST, OPTIONS',
+};
+
+const ALLOWED_DOC_TYPES = new Set(['receipt', 'id_card']);
+const ALLOWED_MIME_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'application/pdf']);
+const TEAM_ID_PATTERN = /^[A-Z0-9-]{4,32}$/;
+const MAX_BYTES = 5 * 1024 * 1024; // 5 MB decoded
+const MAX_REQUEST_BYTES = 8 * 1024 * 1024; // 8 MB raw JSON/base64 envelope
+
+function getAdminKey(): string {
+  const secretKeysRaw = Deno.env.get('SUPABASE_SECRET_KEYS');
+  if (secretKeysRaw) {
+    try {
+      const parsed = JSON.parse(secretKeysRaw) as Record<string, string>;
+      if (parsed.default) return parsed.default;
+    } catch {}
+  }
+  return Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') || '';
+}
+
+function sanitizeFileName(name: string): string {
+  return String(name || 'document.bin')
+    .replace(/\.\./g, '')
+    .replace(/[^a-zA-Z0-9._-]/g, '_')
+    .slice(0, 72) || 'document.bin';
+}
+
+function matchesMagicBytes(bytes: Uint8Array, mimeType: string): boolean {
+  if (bytes.length < 12) return false;
+  if (mimeType === 'image/png') {
+    return bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47;
+  }
+  if (mimeType === 'image/jpeg') {
+    return bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
+  }
+  if (mimeType === 'image/webp') {
+    const riff = bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46;
+    const webp = bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50;
+    return riff && webp;
+  }
+  if (mimeType === 'application/pdf') {
+    return bytes[0] === 0x25 && bytes[1] === 0x50 && bytes[2] === 0x44 && bytes[3] === 0x46 && bytes[4] === 0x2d;
+  }
+  return false;
+}
+
+function jsonResponse(body: Record<string, unknown>, status: number): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+  });
+}
+
+Deno.serve(async (req: Request) => {
+  if (req.method === 'OPTIONS') {
+    return new Response('ok', { headers: corsHeaders });
+  }
+  if (req.method !== 'POST') {
+    return jsonResponse({ ok: false, message: 'Method not allowed.' }, 405);
+  }
+
+  try {
+    const supabaseUrl = Deno.env.get('SUPABASE_URL') || '';
+    const adminKey = getAdminKey();
+    if (!supabaseUrl || !adminKey) {
+      return jsonResponse({ ok: false, message: 'Storage upload service not configured.' }, 500);
+    }
+
+    const contentLength = Number(req.headers.get('content-length') || '0');
+    if (contentLength > MAX_REQUEST_BYTES) {
+      return jsonResponse({ ok: false, message: 'Upload payload exceeds maximum allowed size.' }, 413);
+    }
+
+    const body = await req.json();
+    const teamId = String(body?.teamId || '').trim().toUpperCase();
+    const teamPassword = String(body?.teamPassword || '').trim();
+    const docType = String(body?.docType || '').trim().toLowerCase();
+    const mimeType = String(body?.mimeType || '').trim().toLowerCase();
+    const fileName = sanitizeFileName(String(body?.fileName || 'doc'));
+    const rawB64 = String(body?.base64Data || '').includes(',')
+      ? String(body.base64Data).split(',')[1]
+      : String(body?.base64Data || '');
+    const cleanB64 = rawB64.replace(/\s+/g, '');
+
+    if (!TEAM_ID_PATTERN.test(teamId) || !teamPassword || !ALLOWED_DOC_TYPES.has(docType) || !ALLOWED_MIME_TYPES.has(mimeType) || !cleanB64) {
+      return jsonResponse({ ok: false, message: 'Invalid upload request.' }, 400);
+    }
+
+    const estimatedMaxB64 = Math.ceil((MAX_BYTES * 4) / 3) + 4;
+    if (cleanB64.length > estimatedMaxB64) {
+      return jsonResponse({ ok: false, message: 'File exceeds 5 MB limit.' }, 413);
+    }
+
+    const binaryStr = atob(cleanB64);
+    if (binaryStr.length <= 0 || binaryStr.length > MAX_BYTES) {
+      return jsonResponse({ ok: false, message: 'File must be between 1 byte and 5 MB.' }, 400);
+    }
+
+    const bytes = new Uint8Array(binaryStr.length);
+    for (let i = 0; i < binaryStr.length; i++) {
+      bytes[i] = binaryStr.charCodeAt(i);
+    }
+
+    if (!matchesMagicBytes(bytes, mimeType)) {
+      return jsonResponse({ ok: false, message: 'Uploaded file signature does not match declared MIME type.' }, 400);
+    }
+
+    const adminClient = createClient(supabaseUrl, adminKey, {
+      auth: { persistSession: false, autoRefreshToken: false },
+    });
+
+    // Verify caller owns the pending team via bcrypt hash (prevents first-write hijacking)
+    const { data: verified, error: verifyErr } = await adminClient.rpc('verify_team_upload_secret', {
+      p_team_id: teamId,
+      p_team_password: teamPassword,
+    });
+    if (verifyErr || verified !== true) {
+      return jsonResponse({ ok: false, message: 'Unauthorized: invalid team verification secret.' }, 403);
+    }
+
+    const { data: teamRow, error: teamErr } = await adminClient
+      .from('teams')
+      .select('team_id, checked_in, payment_screenshot_url, college_id_card_url')
+      .eq('team_id', teamId)
+      .maybeSingle();
+
+    if (teamErr || !teamRow) {
+      return jsonResponse({ ok: false, message: 'Pending team registration not found.' }, 404);
+    }
+    if (teamRow.checked_in) {
+      return jsonResponse({ ok: false, message: 'Uploads are locked after check-in.' }, 409);
+    }
+    const targetCol = docType === 'receipt' ? 'payment_screenshot_url' : 'college_id_card_url';
+    if (teamRow[targetCol]) {
+      return jsonResponse({ ok: false, message: 'Document already uploaded for this team.' }, 409);
+    }
+
+    const folder = docType === 'receipt' ? 'receipts' : 'id-cards';
+    const path = `${folder}/${teamId}/${Date.now()}_${crypto.randomUUID().slice(0, 8)}_${fileName}`;
+
+    const { error: uploadErr } = await adminClient.storage.from('receipts').upload(path, bytes, {
+      contentType: mimeType,
+      upsert: false,
+      cacheControl: '3600',
+    });
+
+    if (uploadErr) {
+      console.error('upload-registration-doc storage error:', uploadErr.message);
+      return jsonResponse({ ok: false, message: 'Storage rejected the uploaded file.' }, 502);
+    }
+
+    const updatePayload =
+      docType === 'receipt'
+        ? { payment_screenshot_url: path, payment_screenshot_base64: null }
+        : { college_id_card_url: path, college_id_card_base64: null, college_id_card_name: fileName };
+
+    // Atomic conditional update prevents concurrent race overwrites; clean up orphan on loss/error
+    const { data: updatedRow, error: updateErr } = await adminClient
+      .from('teams')
+      .update(updatePayload)
+      .eq('team_id', teamId)
+      .eq('checked_in', false)
+      .is(targetCol, null)
+      .select('team_id')
+      .maybeSingle();
+
+    if (updateErr || !updatedRow) {
+      await adminClient.storage.from('receipts').remove([path]).catch(() => {});
+      return jsonResponse({ ok: false, message: 'Upload conflicted with an existing document or check-in state.' }, 409);
+    }
+
+    return jsonResponse({ ok: true, path }, 200);
+  } catch (err) {
+    console.error('upload-registration-doc error:', err);
+    return jsonResponse({ ok: false, message: 'Internal error processing upload.' }, 500);
+  }
+});

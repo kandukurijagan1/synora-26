@@ -44,21 +44,52 @@ import {
   HelpCircle,
   RotateCcw,
   FlipHorizontal,
-  Upload
+  Upload,
+  FileText,
+  GitBranch,
+  Globe
 } from 'lucide-react';
+import { JudgingLeaderboard } from './JudgingLeaderboard';
+import { RegistrationsHub } from './RegistrationsHub';
+import { SubmissionsHub, hasProjectSubmission } from './SubmissionsHub';
+import { AccessManager } from './AccessManager';
+import { CertificateHub } from './CertificateHub';
+import { OrganizerAnalyticsHub } from './OrganizerAnalyticsHub';
+import { EventConfigManager } from './EventConfigManager';
+import {
+  isPrimaryAdmin,
+  PRIMARY_ADMIN_EMAIL,
+  subscribeToTeamsRealtime,
+  flushOfflineCheckinQueue,
+  syncAccessListToLocalSecurity,
+  grantAccess,
+  revokeAccess,
+  AccessRole,
+  unlockProblemStatement,
+  setTeamRegistrationEditAccess,
+  deleteTeamRegistrationInSupabase,
+  fetchTeamProofsFromSupabase,
+  searchTeamsInSupabase,
+} from '../../services/supabaseApi';
+import {
+  signInWithSupabaseGoogleOAuth,
+  signOutSupabaseAuth,
+} from '../../services/platformService';
+import { supabase, isSupabaseConfigured } from '../../services/supabaseClient';
+import { getSignedStorageUrl, StorageBucket } from '../../services/storageService';
 import { Html5Qrcode } from 'html5-qrcode';
 import confetti from 'canvas-confetti';
 import { SynoraApi, extractTeamIdFromQr, reconstructTicketFromQr } from '../../services/api';
 import { decodeQrFromImageFile } from '../../utils/qrDecoder';
 import { GOOGLE_APPS_SCRIPT_SOURCE } from '../../data/appsScriptSource';
 import {
-  authenticateAuthorizedEmail,
   sendOtpToAuthorizedEmail,
   verifyEmailOtp,
   checkEmailAuthorization,
   getAllAuthorizedOrganizers,
   addAuthorizedOrganizer,
   removeAuthorizedOrganizer,
+  restoreSupabaseOrganizerSession,
   validateActiveSession,
   terminateSession,
   getLockoutStatus,
@@ -111,22 +142,12 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
   
   // Login Modes: 'google' (OAuth - Primary) | 'otp' (Gmail Code)
   const [loginMode, setLoginMode] = useState<'google' | 'otp'>('google');
-  const [emailInput, setEmailInput] = useState('kandukurijagan99@gmail.com');
+  const [emailInput, setEmailInput] = useState('');
   const [detectedOrganizer, setDetectedOrganizer] = useState<AuthorizedOrganizer | null>(null);
   const [authError, setAuthError] = useState<string | null>(null);
   const [isAuthenticating, setIsAuthenticating] = useState(false);
   const [lockoutTimer, setLockoutTimer] = useState(0);
   const [sessionTimeRemaining, setSessionTimeRemaining] = useState<string>('--:--');
-
-  // Google OAuth State
-  const [googleClientId, setGoogleClientId] = useState(() => {
-    const saved = localStorage.getItem('crispr26_google_client_id');
-    if (saved && !saved.includes('sample-cr26')) return saved;
-    return '902168382803-6gof845v72ku6k4lp4mecsgr3l1uc3s0.apps.googleusercontent.com';
-  });
-  const [isGoogleConfigOpen, setIsGoogleConfigOpen] = useState(false);
-  const [googleConfigInput, setGoogleConfigInput] = useState(googleClientId);
-  const googleBtnContainerRef = useRef<HTMLDivElement>(null);
 
   // Real Gmail Code Dispatch State
   const [otpInput, setOtpInput] = useState('');
@@ -143,7 +164,7 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
   const [authorizedOrganizersList, setAuthorizedOrganizersList] = useState<AuthorizedOrganizer[]>([]);
   const [newOrgEmail, setNewOrgEmail] = useState('');
   const [newOrgName, setNewOrgName] = useState('');
-  const [newOrgRole, setNewOrgRole] = useState<'superadmin' | 'coordinator' | 'reception' | 'verifier'>('coordinator');
+  const [newOrgRole, setNewOrgRole] = useState<'superadmin' | 'coordinator' | 'reception' | 'verifier' | 'judge'>('coordinator');
   const [newOrgDept, setNewOrgDept] = useState('SIMATS Biotechnology');
 
   // Activity & Audit Log State
@@ -153,11 +174,83 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
   // Live Attendance Data
   const [teams, setTeams] = useState<TeamTicket[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
-  const [activeTab, setActiveTab] = useState<'all' | 'present' | 'pending' | 'student' | 'faculty'>('all');
+  const [activeTab, setActiveTab] = useState<'all' | 'registrations' | 'present' | 'pending' | 'student' | 'faculty' | 'submissions' | 'judging' | 'certificates' | 'analytics' | 'access' | 'setup'>('all');
+
+  useEffect(() => {
+    syncAccessListToLocalSecurity().then(() => {
+      setAuthorizedOrganizersList(getAllAuthorizedOrganizers());
+    });
+
+    const unsub = subscribeToTeamsRealtime((updatedTicket) => {
+      setTeams((prev) => {
+        const idx = prev.findIndex((t) => t.teamId === updatedTicket.teamId);
+        if (idx >= 0) {
+          const next = [...prev];
+          const merged = { ...next[idx], ...updatedTicket };
+          next[idx] = merged;
+          SynoraApi.saveToAttendanceRoster(merged);
+          return next;
+        }
+        SynoraApi.saveToAttendanceRoster(updatedTicket);
+        return [updatedTicket, ...prev];
+      });
+    });
+
+    const handleOnline = () => {
+      flushOfflineCheckinQueue().catch(() => {});
+    };
+    window.addEventListener('online', handleOnline);
+    flushOfflineCheckinQueue().catch(() => {});
+
+    return () => {
+      unsub();
+      window.removeEventListener('online', handleOnline);
+    };
+  }, []);
   const [selectedTeam, setSelectedTeam] = useState<TeamTicket | null>(null);
+  const [focusEvalTeamId, setFocusEvalTeamId] = useState<string | null>(null);
   const [isDetailModalOpen, setIsDetailModalOpen] = useState(false);
+  const [busyDetailAction, setBusyDetailAction] = useState(false);
+  const [detailFeedback, setDetailFeedback] = useState<string | null>(null);
+  const [teamToDelete, setTeamToDelete] = useState<TeamTicket | null>(null);
+  const [isDeletingTeam, setIsDeletingTeam] = useState(false);
+  const [openingDocLabel, setOpeningDocLabel] = useState<string | null>(null);
+  const [privateDocPreview, setPrivateDocPreview] = useState<{ label: string; url: string; isPdf: boolean } | null>(null);
+  const [loadingTeamProofs, setLoadingTeamProofs] = useState(false);
   const [isReceiptModalOpen, setIsReceiptModalOpen] = useState(false);
   const [isAppsScriptModalOpen, setIsAppsScriptModalOpen] = useState(false);
+
+  // Lazy-fetch legacy base64 proofs & Drive/Storage URLs when opening Team Details modal
+  useEffect(() => {
+    if (!isDetailModalOpen || !selectedTeam?.teamId) return;
+    const activeId = selectedTeam.teamId;
+    let cancelled = false;
+    setLoadingTeamProofs(true);
+    void fetchTeamProofsFromSupabase(activeId)
+      .then((proofs) => {
+        if (cancelled || !proofs) return;
+        setSelectedTeam((prev) => {
+          if (!prev || prev.teamId !== activeId) return prev;
+          return {
+            ...prev,
+            paymentScreenshotUrl: proofs.paymentScreenshotUrl || prev.paymentScreenshotUrl,
+            paymentScreenshotBase64: proofs.paymentScreenshotBase64 || prev.paymentScreenshotBase64,
+            collegeIdCardUrl: proofs.collegeIdCardUrl || prev.collegeIdCardUrl,
+            collegeIdCardBase64: proofs.collegeIdCardBase64 || prev.collegeIdCardBase64,
+            memberDetails:
+              proofs.memberDetails && proofs.memberDetails.length > 0
+                ? proofs.memberDetails
+                : prev.memberDetails,
+          };
+        });
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingTeamProofs(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isDetailModalOpen, selectedTeam?.teamId]);
 
   // Google Sheet Live Sync & API Config State
   const [isSyncing, setIsSyncing] = useState(false);
@@ -182,9 +275,14 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
   const [isKioskMode, setIsKioskMode] = useState(true); // Continuous rapid scanner mode enabled by default
   const [sessionScanHistory, setSessionScanHistory] = useState<Array<{ teamId: string; teamName: string; time: string; timestamp: number }>>([]);
   const [collegeFilter, setCollegeFilter] = useState<'all' | 'internal' | 'external'>('all');
-  const [sortBy, setSortBy] = useState<'registeredAt' | 'teamName' | 'teamId' | 'checkinTime' | 'totalFee'>('registeredAt');
+  const [sortBy, setSortBy] = useState<'registeredAt' | 'teamName' | 'teamId' | 'college' | 'checkinTime' | 'totalFee'>('registeredAt');
   const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('desc');
+  const [visibleRowLimit, setVisibleRowLimit] = useState(75);
   const searchInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    setVisibleRowLimit(75);
+  }, [activeTab, collegeFilter, searchQuery, sortBy, sortOrder]);
 
   // QR Scanner State
   const [isScannerOpen, setIsScannerOpen] = useState(false);
@@ -213,7 +311,9 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
     isOrganizersModalOpen ||
     isAuditLogModalOpen ||
     isApiConfigOpen ||
-    isShortcutsModalOpen;
+    isShortcutsModalOpen ||
+    Boolean(teamToDelete) ||
+    Boolean(privateDocPreview);
 
   useEffect(() => {
     if (isAnyModalOpen) {
@@ -227,6 +327,9 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
 
   // Initialize and validate session on mount
   useEffect(() => {
+    try {
+      localStorage.removeItem('crispr26_google_client_id');
+    } catch {}
     void (async () => {
       // Check lockout status
       const lock = getLockoutStatus();
@@ -237,13 +340,45 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
       // Verify signed active session
       const validSession = await validateActiveSession();
       if (validSession) {
+        if (window.location.search.includes('organizer=') || window.location.search.includes('code=') || window.location.hash.includes('access_token=')) {
+          window.history.replaceState({}, '', `${window.location.pathname}#organizer`);
+        }
         setSession(validSession);
         setIsAuthenticated(true);
         setOrganizerName(validSession.name);
+        void handleSyncSheet(false);
       }
     })();
 
+    let authSub: { unsubscribe: () => void } | undefined;
+    if (isSupabaseConfigured && supabase) {
+      const { data } = supabase.auth.onAuthStateChange((event, authSession) => {
+        if (event === 'SIGNED_IN' && authSession?.user?.email) {
+          void restoreSupabaseOrganizerSession().then((sbSession) => {
+            if (sbSession) {
+              if (window.location.search.includes('organizer=') || window.location.search.includes('code=') || window.location.hash.includes('access_token=')) {
+                window.history.replaceState({}, '', `${window.location.pathname}#organizer`);
+              }
+              setSession(sbSession);
+              setIsAuthenticated(true);
+              setOrganizerName(sbSession.name);
+              setAuthError(null);
+              void handleSyncSheet(false);
+            } else {
+              setAuthError(
+                `Access Denied: Google Account "${authSession.user.email}" is not in the approved organizers list.`
+              );
+            }
+          });
+        }
+      });
+      authSub = data?.subscription;
+    }
+
     loadAttendanceData();
+    return () => {
+      authSub?.unsubscribe();
+    };
   }, []);
 
   // Lockout countdown timer
@@ -601,8 +736,8 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
       if (showNotification) {
         if (res.success) {
           soundFX.playSuccess();
-          setSyncFeedback(`✅ Synchronized ${res.count} teams from Google Sheets!`);
-          logAuditEvent('SYNC_SHEET', `Synchronized ${res.count} teams with Google Sheet`, 'SUCCESS', session?.name || organizerName, session?.roleTitle || 'Organizer');
+          setSyncFeedback(`✅ ${res.message}`);
+          logAuditEvent('SYNC_SHEET', res.message, 'SUCCESS', session?.name || organizerName, session?.roleTitle || 'Organizer');
         } else {
           setSyncFeedback(`ℹ️ ${res.message}`);
         }
@@ -662,161 +797,6 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
     }
   }, [emailInput]);
 
-  // Google Credential Verification Handler (Called by Google Identity Services)
-  const handleGoogleVerifiedCredential = async (credential: string) => {
-    setIsAuthenticating(true);
-    setAuthError(null);
-
-    try {
-      const base64Url = credential.split('.')[1];
-      const base64 = base64Url.replace(/-/g, '+').replace(/_/g, '/');
-      const jsonPayload = decodeURIComponent(
-        atob(base64)
-          .split('')
-          .map((c) => '%' + ('00' + c.charCodeAt(0).toString(16)).slice(-2))
-          .join('')
-      );
-      const googleUser = JSON.parse(jsonPayload);
-      const verifiedEmail = googleUser.email?.trim().toLowerCase();
-
-      if (!verifiedEmail) {
-        setAuthError('Could not verify email from Google account response.');
-        return;
-      }
-
-      const match = checkEmailAuthorization(verifiedEmail);
-      if (!match) {
-        setAuthError(`🚫 Access Denied: Google Account "${verifiedEmail}" is not listed in the approved organizers list.`);
-        return;
-      }
-
-      const res = await authenticateAuthorizedEmail(verifiedEmail);
-      if (res.success && res.session) {
-        soundFX.playSuccess();
-        try {
-          confetti({ particleCount: 80, spread: 70, origin: { y: 0.6 } });
-        } catch {}
-        setSession(res.session);
-        setIsAuthenticated(true);
-        setOrganizerName(res.session.name);
-        void handleSyncSheet(false);
-      } else {
-        setAuthError(res.error || 'Authentication error.');
-      }
-    } catch (err) {
-      console.error('Google token decode error:', err);
-      setAuthError('Failed to parse Google login response.');
-    } finally {
-      setIsAuthenticating(false);
-    }
-  };
-
-  // Trigger Google OAuth Popup
-  const handleGoogleOAuthPopup = () => {
-    setIsAuthenticating(true);
-    setAuthError(null);
-
-    const win = window as any;
-    if (win.google && win.google.accounts) {
-      // 1. Try OAuth2 token client popup
-      if (win.google.accounts.oauth2) {
-        try {
-          const tokenClient = win.google.accounts.oauth2.initTokenClient({
-            client_id: googleClientId,
-            scope: 'email profile openid',
-            callback: async (resp: any) => {
-              if (resp && resp.access_token) {
-                try {
-                  const uRes = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
-                    headers: { Authorization: `Bearer ${resp.access_token}` }
-                  });
-                  const uData = await uRes.json();
-                  const verifiedEmail = uData.email?.trim().toLowerCase();
-                  if (verifiedEmail) {
-                    const match = checkEmailAuthorization(verifiedEmail);
-                    if (match) {
-                      const res = await authenticateAuthorizedEmail(verifiedEmail);
-                      if (res.success && res.session) {
-                        soundFX.playSuccess();
-                        try {
-                          confetti({ particleCount: 80, spread: 70, origin: { y: 0.6 } });
-                        } catch {}
-                        setSession(res.session);
-                        setIsAuthenticated(true);
-                        setOrganizerName(res.session.name);
-                        void handleSyncSheet(false);
-                      }
-                    } else {
-                      setAuthError(`🚫 Access Denied: Google Account "${verifiedEmail}" is not listed in the approved organizers list.`);
-                    }
-                  }
-                } catch (e) {
-                  setAuthError('Could not fetch user profile from Google.');
-                } finally {
-                  setIsAuthenticating(false);
-                }
-              } else {
-                setIsAuthenticating(false);
-              }
-            },
-            error_callback: (err: any) => {
-              console.error('Google OAuth error:', err);
-              setIsAuthenticating(false);
-              setAuthError('Google sign-in popup was closed. You can also sign in via Email Login Code.');
-            }
-          });
-          tokenClient.requestAccessToken({ prompt: 'select_account' });
-          return;
-        } catch (err) {
-          console.warn('OAuth tokenClient error:', err);
-        }
-      }
-
-      // 2. Try Google Identity Services One-Tap prompt
-      if (win.google.accounts.id) {
-        try {
-          win.google.accounts.id.prompt();
-          setIsAuthenticating(false);
-          return;
-        } catch (e) {}
-      }
-    }
-
-    // Fallback if Google GIS popup is unavailable in local sandbox
-    setIsAuthenticating(false);
-    setLoginMode('otp');
-    setAuthError('Please verify using a 6-digit Login Code sent to your Gmail inbox.');
-  };
-
-  // Google Identity Services (GIS) Listener & Button Renderer
-  useEffect(() => {
-    const win = window as any;
-    if (win.google && win.google.accounts && win.google.accounts.id) {
-      try {
-        win.google.accounts.id.initialize({
-          client_id: googleClientId,
-          auto_select: false,
-          callback: (response: any) => {
-            if (response && response.credential) {
-              void handleGoogleVerifiedCredential(response.credential);
-            }
-          }
-        });
-
-        if (googleBtnContainerRef.current) {
-          googleBtnContainerRef.current.innerHTML = '';
-          win.google.accounts.id.renderButton(googleBtnContainerRef.current, {
-            theme: 'filled_blue',
-            size: 'large',
-            shape: 'pill',
-            width: 280,
-            text: 'continue_with'
-          });
-        }
-      } catch {}
-    }
-  }, [googleClientId, isAuthenticated, loginMode]);
-
   const refreshHumanChallenge = async () => {
     try {
       const ch = await generateAntiAgentChallenge();
@@ -852,6 +832,7 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
       setIsHumanVerified(true);
     }
 
+    await syncAccessListToLocalSecurity();
     const authCheck = checkEmailAuthorization(cleanEmail);
     if (!authCheck) {
       soundFX.playClick();
@@ -896,7 +877,7 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
     setIsAuthenticating(true);
 
     try {
-      const res = await verifyEmailOtp(emailInput.trim(), otpInput.trim());
+      const res = await verifyEmailOtp(emailInput.trim(), otpInput.trim(), SynoraApi.getScriptUrl());
       if (res.success && res.session) {
         soundFX.playSuccess();
         try {
@@ -919,23 +900,154 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
     }
   };
 
-  // Save Google Client ID
-  const handleSaveGoogleClientId = (e: React.FormEvent) => {
-    e.preventDefault();
-    const clean = googleConfigInput.trim();
-    if (clean) {
-      localStorage.setItem('crispr26_google_client_id', clean);
-      setGoogleClientId(clean);
-      setIsGoogleConfigOpen(false);
-      soundFX.playSuccess();
+  // Chief Organizer Access Check (Strictly restricted to kandukurijagan99@gmail.com only)
+  const isStrictOwner =
+    isPrimaryAdmin(session?.email) || isPrimaryAdmin(organizerName);
+
+  const handleUnlockSelectedTeamPS = async (teamId: string) => {
+    setBusyDetailAction(true);
+    setDetailFeedback(null);
+    const res = await unlockProblemStatement(session?.email || organizerName, teamId);
+    setBusyDetailAction(false);
+    setDetailFeedback(res.message);
+    if (res.ok) {
+      setTeams((prev) =>
+        prev.map((item) =>
+          item.teamId === teamId ? { ...item, problemStatementLocked: false } : item
+        )
+      );
+      setSelectedTeam((prev) =>
+        prev && prev.teamId === teamId ? { ...prev, problemStatementLocked: false } : prev
+      );
     }
   };
 
-  // Chief Organizer Access Check (Strictly restricted to kandukurijagan99@gmail.com only)
-  const isChiefAdmin = session?.email?.toLowerCase().trim() === 'kandukurijagan99@gmail.com';
+  const handleToggleRegistrationEditAccess = async (team: TeamTicket) => {
+    const nextUnlocked = !Boolean(team.registrationEditUnlocked);
+    setBusyDetailAction(true);
+    setDetailFeedback(null);
+    const res = await setTeamRegistrationEditAccess(team.teamId, nextUnlocked);
+    setBusyDetailAction(false);
+    setDetailFeedback(res.message);
+    if (res.ok) {
+      setTeams((prev) =>
+        prev.map((item) =>
+          item.teamId === team.teamId ? { ...item, registrationEditUnlocked: nextUnlocked } : item
+        )
+      );
+      setSelectedTeam((prev) =>
+        prev && prev.teamId === team.teamId ? { ...prev, registrationEditUnlocked: nextUnlocked } : prev
+      );
+    }
+  };
+
+  const handleOpenPrivateDoc = async (bucket: StorageBucket, rawPathOrUrl: string, label: string) => {
+    const clean = (rawPathOrUrl || '').trim();
+    if (!clean) return;
+    setDetailFeedback(null);
+
+    // Already a full external URL (e.g., Google Drive link) — open directly
+    if (/^https?:\/\//i.test(clean)) {
+      window.open(clean, '_blank', 'noopener,noreferrer');
+      return;
+    }
+
+    setOpeningDocLabel(label);
+    try {
+      const signed = await getSignedStorageUrl(bucket, clean, 300);
+      if (!signed.ok || !signed.url) {
+        setDetailFeedback(
+          `Could not open ${label}: ${signed.message || 'Please run migration 009_staff_read_receipts.sql in Supabase SQL Editor and ensure you are signed in as Admin.'}`
+        );
+        return;
+      }
+      const isPdf = /\.pdf(\?|$)/i.test(clean);
+      setPrivateDocPreview({ label, url: signed.url, isPdf });
+    } finally {
+      setOpeningDocLabel(null);
+    }
+  };
+
+  const handleConfirmDeleteTeam = async () => {
+    if (!teamToDelete) return;
+    const target = teamToDelete;
+    setIsDeletingTeam(true);
+    setSyncFeedback(null);
+
+    const sbRes = await deleteTeamRegistrationInSupabase({
+      teamId: target.teamId,
+      teamName: target.teamName,
+      paymentScreenshotUrl: target.paymentScreenshotUrl,
+      collegeIdCardUrl: target.collegeIdCardUrl,
+    });
+
+    if (!sbRes.ok) {
+      setIsDeletingTeam(false);
+      setDetailFeedback(sbRes.message);
+      setSyncFeedback(`❌ Delete failed: ${sbRes.message}`);
+      setTimeout(() => setSyncFeedback(null), 5000);
+      return;
+    }
+
+    // Remove from local caches & blocklist so Sheet sync cannot resurrect it
+    SynoraApi.removeTicketFromCache(target.teamId);
+
+    // Best-effort Google Sheet row deletion (succeeds once updated Code.gs is redeployed)
+    let sheetNote = '';
+    if (session?.token) {
+      const sheetRes = await SynoraApi.deleteTeamFromSheet(target.teamId, session.token);
+      if (sheetRes.success) {
+        sheetNote = ' (Also removed from Google Sheets.)';
+      } else {
+        sheetNote = ' (Removed from Supabase & portal; remove the row in Google Sheets manually if Apps Script is not redeployed yet.)';
+      }
+    } else {
+      sheetNote = ' (Removed from Supabase & portal; remove the row in Google Sheets manually if still listed.)';
+    }
+
+    setTeams((prev) => prev.filter((item) => item.teamId.toUpperCase() !== target.teamId.toUpperCase()));
+    setSelectedTeamIds((prev) => prev.filter((id) => id.toUpperCase() !== target.teamId.toUpperCase()));
+    if (selectedTeam && selectedTeam.teamId.toUpperCase() === target.teamId.toUpperCase()) {
+      setIsDetailModalOpen(false);
+      setSelectedTeam(null);
+    }
+    setTeamToDelete(null);
+    setIsDeletingTeam(false);
+    logAuditEvent(
+      'TEAM_DELETED',
+      `Permanently deleted registration "${target.teamName}" (${target.teamId})`,
+      'ALERT',
+      session?.name || organizerName,
+      session?.roleTitle || 'Admin'
+    );
+    setSyncFeedback(`🗑️ Deleted "${target.teamName}" (${target.teamId}).${sheetNote}`);
+    setTimeout(() => setSyncFeedback(null), 6500);
+  };
+
+  const isChiefAdmin =
+    session?.email?.toLowerCase().trim() === PRIMARY_ADMIN_EMAIL ||
+    isPrimaryAdmin(organizerName) ||
+    organizerName.toLowerCase().includes('kandukuri jagan');
+
+  // Role-Based Access Control (RBAC)
+  const effectiveRole = isChiefAdmin ? 'superadmin' : session?.role || 'coordinator';
+  const isFullAdmin = effectiveRole === 'superadmin';
+  const isJudge = effectiveRole === 'judge';
+  const canViewAttendance = isFullAdmin || effectiveRole === 'coordinator' || effectiveRole === 'reception';
+  const canViewJudging = isFullAdmin || effectiveRole === 'coordinator' || effectiveRole === 'verifier' || isJudge;
+  const canEditJudging = isFullAdmin || isJudge;
+  const canViewCertificates = isFullAdmin || effectiveRole === 'verifier';
+  const canBulkMailCertificates = isFullAdmin;
+  const canViewAnalytics = isFullAdmin || effectiveRole === 'coordinator';
+
+  useEffect(() => {
+    if ((effectiveRole === 'verifier' || isJudge) && !canViewAttendance && activeTab === 'all') {
+      setActiveTab('judging');
+    }
+  }, [effectiveRole, isJudge, canViewAttendance]);
 
   // Add Authorized Organizer (Restricted to kandukurijagan99@gmail.com only)
-  const handleAddNewOrganizer = (e: React.FormEvent) => {
+  const handleAddNewOrganizer = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!isChiefAdmin) {
       alert('Access Restricted: Only the Chief Organizer (kandukurijagan99@gmail.com) has permission to add new organizer accounts.');
@@ -943,18 +1055,35 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
     }
     if (!newOrgEmail.trim() || !newOrgName.trim()) return;
 
+    const cleanEmail = newOrgEmail.trim().toLowerCase();
+    const sbRoleMap: Record<typeof newOrgRole, AccessRole> = {
+      superadmin: 'admin',
+      coordinator: 'coordinator',
+      reception: 'reception',
+      verifier: 'verifier',
+      judge: 'judge',
+    };
+
+    const res = await grantAccess(PRIMARY_ADMIN_EMAIL, cleanEmail, sbRoleMap[newOrgRole]);
+    if (!res.ok) {
+      alert(`Failed to save to Supabase: ${res.message}`);
+      return;
+    }
+
     soundFX.playSuccess();
     addAuthorizedOrganizer({
-      email: newOrgEmail.trim().toLowerCase(),
+      email: cleanEmail,
       name: newOrgName.trim(),
       role: newOrgRole,
       roleTitle:
         newOrgRole === 'superadmin'
           ? 'Faculty Admin & Lead'
           : newOrgRole === 'coordinator'
-          ? 'Event Coordinator'
+          ? 'Student Event Coordinator'
           : newOrgRole === 'reception'
-          ? 'Reception Desk'
+          ? 'Reception & QR Desk'
+          : newOrgRole === 'judge'
+          ? 'Event Jury & Judge'
           : 'Certificate Verifier',
       department: newOrgDept.trim() || 'SIMATS Engineering'
     });
@@ -965,12 +1094,17 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
   };
 
   // Remove Authorized Organizer (Restricted to kandukurijagan99@gmail.com only)
-  const handleRemoveOrganizer = (email: string) => {
+  const handleRemoveOrganizer = async (email: string) => {
     if (!isChiefAdmin) {
       alert('Access Restricted: Only the Chief Organizer (kandukurijagan99@gmail.com) has permission to remove organizer accounts.');
       return;
     }
     soundFX.playClick();
+    const res = await revokeAccess(PRIMARY_ADMIN_EMAIL, email);
+    if (!res.ok) {
+      alert(`Failed to remove from Supabase: ${res.message}`);
+      return;
+    }
     removeAuthorizedOrganizer(email);
     setAuthorizedOrganizersList((prev) => prev.filter((o) => o.email.toLowerCase() !== email.toLowerCase()));
   };
@@ -978,6 +1112,7 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
   const handleLockScreen = (reason = 'Desk locked') => {
     soundFX.playClick();
     terminateSession(reason);
+    void signOutSupabaseAuth();
     setIsAuthenticated(false);
     setSession(null);
     setAuthError('🔒 Desk locked. Please log in to resume.');
@@ -986,6 +1121,7 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
   const handleLogout = () => {
     soundFX.playClick();
     terminateSession('Organizer clicked logout');
+    void signOutSupabaseAuth();
     setIsAuthenticated(false);
     setSession(null);
     setAuthError(null);
@@ -1149,12 +1285,9 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
     }
   };
 
-  const handleScanImageFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-
+  const scanQrImageFile = async (file: File) => {
     soundFX.playClick();
-    setScanFeedback('🔍 Analyzing QR image file (7-pass decoder)...');
+    setScanFeedback('🔍 Analyzing QR image (7-pass decoder)...');
 
     try {
       const decodedResult = await decodeQrFromImageFile(file);
@@ -1165,7 +1298,41 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
       }
     } catch (err: any) {
       console.error('Error reading QR image:', err);
-      setScanFeedback(err?.message || '⚠️ No valid QR code detected in the selected image.');
+      setScanFeedback(err?.message || '⚠️ No valid QR code detected in the image.');
+    }
+  };
+
+  useEffect(() => {
+    if (!isScannerOpen) return;
+
+    const handlePaste = async (e: ClipboardEvent) => {
+      const items = e.clipboardData?.items;
+      if (!items) return;
+
+      for (let i = 0; i < items.length; i++) {
+        const item = items[i];
+        if (item.type.startsWith('image/')) {
+          const blob = item.getAsFile();
+          if (blob) {
+            e.preventDefault();
+            const pastedFile = new File([blob], 'pasted-qr.png', { type: item.type || 'image/png' });
+            await scanQrImageFile(pastedFile);
+            return;
+          }
+        }
+      }
+    };
+
+    window.addEventListener('paste', handlePaste);
+    return () => window.removeEventListener('paste', handlePaste);
+  }, [isScannerOpen]);
+
+  const handleScanImageFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    try {
+      await scanQrImageFile(file);
     } finally {
       if (fileInputRef.current) {
         fileInputRef.current.value = '';
@@ -1174,6 +1341,38 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
   };
 
   // Quick Manual Check-in / ID Lookup
+  const handleLiveDbSearch = async (rawQuery: string) => {
+    const clean = rawQuery.trim();
+    if (!clean) return;
+    setIsSearchingLive(true);
+    setSyncFeedback(`Searching live Supabase database for "${clean}"...`);
+    try {
+      const found = await searchTeamsInSupabase(clean, 30);
+      if (found.length > 0) {
+        setTeams((prev) => {
+          const map = new Map<string, TeamTicket>();
+          prev.forEach((t) => map.set(t.teamId.toUpperCase(), t));
+          found.forEach((t) => {
+            const key = t.teamId.toUpperCase();
+            const existing = map.get(key);
+            map.set(key, existing ? { ...existing, ...t, checkedIn: Boolean(t.checkedIn || existing.checkedIn) } : t);
+          });
+          return Array.from(map.values());
+        });
+        setActiveTab('all');
+        setCollegeFilter('all');
+        setSyncFeedback(`Found ${found.length} matching team(s) in live database.`);
+        soundFX.playSuccess();
+      } else {
+        setSyncFeedback(`No team matched "${clean}" in live database. Try partial name, phone, or Pass ID.`);
+      }
+    } catch {
+      setSyncFeedback('Live database search timed out — please retry in a moment.');
+    } finally {
+      setIsSearchingLive(false);
+    }
+  };
+
   const handleQuickLookup = async (queryText: string) => {
     const cleanId = extractTeamIdFromQr(queryText).trim();
     if (!cleanId) return;
@@ -1182,17 +1381,44 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
     setIsSearchingLive(true);
 
     try {
-      const all = SynoraApi.getAllTeams();
-      let hit: TeamTicket | null | undefined = all.find(
-        (t) =>
-          t.teamId.toUpperCase() === cleanId.toUpperCase() ||
-          t.leaderEmail.toLowerCase() === cleanId.toLowerCase() ||
-          t.teamName.toLowerCase() === cleanId.toLowerCase() ||
-          (t.leaderPhone && t.leaderPhone.replace(/\D/g, '') === cleanId.replace(/\D/g, ''))
-      );
+      const qLower = cleanId.toLowerCase();
+      const qCompact = cleanId.toUpperCase().replace(/[^A-Z0-9]/g, '');
+      const qDigits = cleanId.replace(/\D/g, '');
+      const qPhoneTail = qDigits.length >= 6 ? qDigits.slice(-10) : '';
+
+      // Search merged React state first (includes Supabase-only + Google Sheet teams), then local cache
+      const pool = teams.length > 0 ? teams : SynoraApi.getAllTeams();
+      let hit: TeamTicket | null | undefined = pool.find((t) => {
+        const tIdCompact = (t.teamId || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+        const tPhoneDigits = (t.leaderPhone || '').replace(/\D/g, '');
+        const tPhoneTail = tPhoneDigits.length >= 6 ? tPhoneDigits.slice(-10) : '';
+        return (
+          tIdCompact === qCompact ||
+          (t.leaderEmail || '').toLowerCase() === qLower ||
+          (t.teamName || '').toLowerCase() === qLower ||
+          (qPhoneTail !== '' && tPhoneTail !== '' && tPhoneTail === qPhoneTail)
+        );
+      });
 
       if (!hit) {
         hit = await SynoraApi.getTicket(cleanId);
+      }
+      if (!hit) {
+        const liveMatches = await searchTeamsInSupabase(cleanId, 5);
+        if (liveMatches.length === 1) {
+          hit = liveMatches[0];
+        } else if (liveMatches.length > 1) {
+          setTeams((prev) => {
+            const map = new Map<string, TeamTicket>();
+            prev.forEach((t) => map.set(t.teamId.toUpperCase(), t));
+            liveMatches.forEach((t) => map.set(t.teamId.toUpperCase(), t));
+            return Array.from(map.values());
+          });
+          setActiveTab('all');
+          setCollegeFilter('all');
+          setSyncFeedback(`Found ${liveMatches.length} teams matching "${cleanId}". Select the exact row below.`);
+          return;
+        }
       }
 
       if (hit) {
@@ -1205,10 +1431,11 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
           confetti({ particleCount: 80, spread: 60, origin: { y: 0.5 } });
         } catch {}
       } else {
-        alert(`Team / Pass ID "${cleanId}" not found in registered list.`);
+        setSyncFeedback(`No exact match for "${cleanId}". Try clearing filters or checking spelling.`);
       }
     } catch (e) {
       console.error('Quick lookup error:', e);
+      setSyncFeedback('Lookup experienced a network hiccup — please try again.');
     } finally {
       setIsSearchingLive(false);
     }
@@ -1283,57 +1510,89 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
     return acc + 1 + coDelegates;
   }, 0);
 
-  // Filtered & Sorted Teams List
-  const filteredTeams = teams
-    .filter((t) => {
-      // Tab filter
-      if (activeTab === 'present' && !t.checkedIn) return false;
-      if (activeTab === 'pending' && t.checkedIn) return false;
-      if (activeTab === 'student' && t.participantCategory === 'faculty') return false;
-      if (activeTab === 'faculty' && t.participantCategory !== 'faculty') return false;
+  const isInternalSimats = (t: TeamTicket): boolean =>
+    t.collegeType === 'internal' ||
+    (t.college || '').toLowerCase().includes('simats') ||
+    (t.college || '').toLowerCase().includes('saveetha') ||
+    Boolean(t.internalRegNo && t.internalRegNo.trim());
 
-      // College type filter
-      if (collegeFilter === 'internal' && t.collegeType !== 'internal') return false;
-      if (collegeFilter === 'external' && t.collegeType === 'internal') return false;
+  // Filtered & Sorted Teams List (memoized for instant 60fps typing even at 500–2,000+ teams)
+  const filteredTeams = React.useMemo(() => {
+    const rawQ = searchQuery.toLowerCase().trim();
+    const compactQ = rawQ.replace(/[^a-z0-9]/g, '');
+    const extractedId = rawQ ? extractTeamIdFromQr(searchQuery).toLowerCase().trim() : '';
+    const extractedCompact = extractedId.replace(/[^a-z0-9]/g, '');
+    const cleanDigits = rawQ.replace(/\D/g, '');
+    const phoneTail = cleanDigits.length >= 4 ? cleanDigits.slice(-10) : '';
 
-      // Search query filter
-      if (!searchQuery.trim()) return true;
-      const q = searchQuery.toLowerCase().trim();
-      const extractedId = extractTeamIdFromQr(searchQuery).toLowerCase().trim();
-      const cleanQ = q.replace(/\D/g, '');
+    return teams
+      .filter((t) => {
+        // Tab filter
+        if (activeTab === 'present' && !t.checkedIn) return false;
+        if (activeTab === 'pending' && t.checkedIn) return false;
+        if (activeTab === 'student' && t.participantCategory === 'faculty') return false;
+        if (activeTab === 'faculty' && t.participantCategory !== 'faculty') return false;
 
-      const nameMatch = t.teamName.toLowerCase().includes(q) || t.leaderName.toLowerCase().includes(q);
-      const idMatch = t.teamId.toLowerCase().includes(q) || (extractedId && t.teamId.toLowerCase().includes(extractedId));
-      const emailMatch = t.leaderEmail.toLowerCase().includes(q);
-      const collegeMatch = t.college.toLowerCase().includes(q);
-      const phoneMatch = cleanQ.length > 3 && t.leaderPhone?.replace(/\D/g, '').includes(cleanQ);
+        // College type filter
+        if (collegeFilter === 'internal' && !isInternalSimats(t)) return false;
+        if (collegeFilter === 'external' && isInternalSimats(t)) return false;
 
-      const memberMatch =
-        Array.isArray(t.memberDetails) &&
-        t.memberDetails.some(
-          (m) =>
-            m.name.toLowerCase().includes(q) ||
-            (m.email && m.email.toLowerCase().includes(q)) ||
-            (cleanQ.length > 3 && m.phone?.replace(/\D/g, '').includes(cleanQ))
-        );
+        // Search query filter
+        if (!rawQ) return true;
 
-      return nameMatch || idMatch || emailMatch || collegeMatch || phoneMatch || memberMatch;
-    })
-    .sort((a, b) => {
-      let comparison = 0;
-      if (sortBy === 'teamName') {
-        comparison = a.teamName.localeCompare(b.teamName);
-      } else if (sortBy === 'teamId') {
-        comparison = a.teamId.localeCompare(b.teamId);
-      } else if (sortBy === 'checkinTime') {
-        comparison = (a.checkinTime || '').localeCompare(b.checkinTime || '');
-      } else if (sortBy === 'totalFee') {
-        comparison = (a.totalFee || 0) - (b.totalFee || 0);
-      } else {
-        comparison = (a.registeredAt || '').localeCompare(b.registeredAt || '');
-      }
-      return sortOrder === 'asc' ? comparison : -comparison;
-    });
+        const nameMatch =
+          (t.teamName || '').toLowerCase().includes(rawQ) ||
+          (t.leaderName || '').toLowerCase().includes(rawQ);
+        const tIdLower = (t.teamId || '').toLowerCase();
+        const tIdCompact = tIdLower.replace(/[^a-z0-9]/g, '');
+        const idMatch =
+          tIdLower.includes(rawQ) ||
+          (compactQ.length >= 4 && tIdCompact.includes(compactQ)) ||
+          (extractedCompact.length >= 4 && tIdCompact.includes(extractedCompact));
+        const emailMatch = (t.leaderEmail || '').toLowerCase().includes(rawQ);
+        const collegeMatch = (t.college || '').toLowerCase().includes(rawQ);
+        const extraMatch =
+          (t.problemStatement || '').toLowerCase().includes(rawQ) ||
+          (t.txnId || '').toLowerCase().includes(rawQ) ||
+          (t.internalRegNo || '').toLowerCase().includes(rawQ);
+        const phoneMatch =
+          phoneTail !== '' &&
+          (t.leaderPhone || '').replace(/\D/g, '').includes(phoneTail);
+
+        const memberMatch =
+          Array.isArray(t.memberDetails) &&
+          t.memberDetails.some(
+            (m) =>
+              (m.name || '').toLowerCase().includes(rawQ) ||
+              (m.email && m.email.toLowerCase().includes(rawQ)) ||
+              (phoneTail !== '' && (m.phone || '').replace(/\D/g, '').includes(phoneTail))
+          );
+
+        return nameMatch || idMatch || emailMatch || collegeMatch || extraMatch || phoneMatch || memberMatch;
+      })
+      .sort((a, b) => {
+        let comparison = 0;
+        if (sortBy === 'teamName') {
+          comparison = (a.teamName || '').localeCompare(b.teamName || '');
+        } else if (sortBy === 'teamId') {
+          comparison = (a.teamId || '').localeCompare(b.teamId || '');
+        } else if (sortBy === 'college') {
+          comparison = (a.college || '').localeCompare(b.college || '');
+        } else if (sortBy === 'checkinTime') {
+          comparison = (a.checkinTime || '').localeCompare(b.checkinTime || '');
+        } else if (sortBy === 'totalFee') {
+          comparison = (a.totalFee || 0) - (b.totalFee || 0);
+        } else {
+          comparison = (a.registeredAt || '').localeCompare(b.registeredAt || '');
+        }
+        return sortOrder === 'asc' ? comparison : -comparison;
+      });
+  }, [teams, activeTab, collegeFilter, searchQuery, sortBy, sortOrder]);
+
+  const visibleTeams = React.useMemo(
+    () => filteredTeams.slice(0, visibleRowLimit),
+    [filteredTeams, visibleRowLimit]
+  );
 
   return (
     <div className="min-h-screen bg-gradient-to-br from-[#2c0606] via-[#450a0a] to-[#1a0303] text-stone-100 pt-16 pb-16 px-4 sm:px-6 lg:px-8 relative z-10">
@@ -1411,15 +1670,19 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
                       Sign in with your approved organizer Google account.
                     </p>
 
-                    {/* Google Identity Services Render Container */}
-                    <div className="flex justify-center">
-                      <div ref={googleBtnContainerRef} className="min-h-[44px]"></div>
-                    </div>
-
-                    {/* One-Click Google Login Button */}
+                    {/* Single Supabase PKCE Google OAuth Button (issues verified JWT session) */}
                     <button
                       type="button"
-                      onClick={handleGoogleOAuthPopup}
+                      onClick={() => {
+                        setIsAuthenticating(true);
+                        setAuthError(null);
+                        void signInWithSupabaseGoogleOAuth().then((res) => {
+                          if (!res.ok) {
+                            setIsAuthenticating(false);
+                            setAuthError(res.message || 'Could not start Google Sign-In.');
+                          }
+                        });
+                      }}
                       disabled={lockoutTimer > 0 || isAuthenticating}
                       className="w-full py-3.5 px-4 rounded-2xl font-bold text-sm bg-white hover:bg-stone-100 text-stone-900 shadow-[0_4px_25px_rgba(255,255,255,0.15)] disabled:opacity-50 transition cursor-pointer flex items-center justify-center gap-3 border border-white/80 active:scale-[0.99]"
                     >
@@ -1443,41 +1706,8 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
                       <span>Approved Organizers Only</span>
                     </div>
                     <p className="text-[11px] text-stone-400 leading-relaxed">
-                      Only authorized coordinators (<code className="text-orange-300">kandukurijagan99@gmail.com</code>, <code className="text-red-300">ieshitapan@gmail.com</code>, etc.) will be granted access.
+                      Only authorized coordinators registered in the organizer directory will be granted access.
                     </p>
-                  </div>
-
-                  {/* Google OAuth Client Settings */}
-                  <div className="text-center pt-1">
-                    <button
-                      type="button"
-                      onClick={() => setIsGoogleConfigOpen(!isGoogleConfigOpen)}
-                      className="text-[11px] text-stone-400 hover:text-orange-400 transition cursor-pointer flex items-center justify-center gap-1 mx-auto"
-                    >
-                      <Settings className="w-3 h-3" />
-                      <span>Google OAuth Settings</span>
-                    </button>
-
-                    {isGoogleConfigOpen && (
-                      <form onSubmit={handleSaveGoogleClientId} className="mt-2 p-3 rounded-xl bg-stone-950/60 border border-stone-700/60 space-y-2 text-left">
-                        <label className="text-[10px] uppercase font-mono text-stone-400 block">
-                          Google Cloud OAuth Client ID:
-                        </label>
-                        <input
-                          type="text"
-                          value={googleConfigInput}
-                          onChange={(e) => setGoogleConfigInput(e.target.value)}
-                          placeholder="xxxx.apps.googleusercontent.com"
-                          className="w-full px-3 py-1.5 rounded-lg bg-stone-900 border border-stone-700 text-white font-mono text-xs focus:outline-none focus:border-orange-400"
-                        />
-                        <button
-                          type="submit"
-                          className="w-full py-1.5 rounded-lg bg-orange-600 hover:bg-orange-500 text-white font-bold text-xs transition"
-                        >
-                          Save Client ID
-                        </button>
-                      </form>
-                    )}
                   </div>
                 </div>
               )}
@@ -1718,19 +1948,21 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
               </div>
 
               <div className="flex flex-wrap items-center gap-2 w-full lg:w-auto">
-                {/* Scan Participant QR Button */}
-                <button
-                  type="button"
-                  onClick={() => void startCameraScanner()}
-                  className="px-4 py-2 rounded-xl text-xs font-bold bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-400 hover:to-orange-400 text-stone-950 shadow-[0_0_15px_rgba(245,158,11,0.3)] flex items-center gap-1.5 transition cursor-pointer"
-                  title="Scan Participant QR Pass [Ctrl+Q]"
-                >
-                  <Camera className="w-4 h-4" />
-                  <span>Scan Pass</span>
-                  <kbd className="hidden sm:inline-block px-1.5 py-0.2 rounded bg-black/20 text-[10px] font-mono font-normal">
-                    Ctrl+Q
-                  </kbd>
-                </button>
+                {/* Scan Participant QR Button (Attendance Desk Roles) */}
+                {canViewAttendance && (
+                  <button
+                    type="button"
+                    onClick={() => void startCameraScanner()}
+                    className="px-4 py-2 rounded-xl text-xs font-bold bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-400 hover:to-orange-400 text-stone-950 shadow-[0_0_15px_rgba(245,158,11,0.3)] flex items-center gap-1.5 transition cursor-pointer"
+                    title="Scan Participant QR Pass [Ctrl+Q]"
+                  >
+                    <Camera className="w-4 h-4" />
+                    <span>Scan Pass</span>
+                    <kbd className="hidden sm:inline-block px-1.5 py-0.2 rounded bg-black/20 text-[10px] font-mono font-normal">
+                      Ctrl+Q
+                    </kbd>
+                  </button>
+                )}
 
                 {/* Sync Sheet */}
                 <button
@@ -1764,42 +1996,46 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
                   </select>
                 </div>
 
-                {/* Export CSV */}
-                <button
-                  type="button"
-                  onClick={() => {
-                    logAuditEvent('EXPORT_CSV', `Exported attendance sheet CSV (${teams.length} teams)`, 'SUCCESS', session?.name || organizerName, session?.roleTitle || 'Organizer');
-                    handleExportCsv();
-                  }}
-                  className="px-3 py-2 rounded-xl text-xs font-semibold bg-stone-800 hover:bg-stone-700 text-stone-200 border border-stone-700 flex items-center gap-1.5 transition cursor-pointer"
-                  title="Export Attendance Sheet to CSV [Ctrl+E]"
-                >
-                  <Download className="w-3.5 h-3.5 text-orange-400" />
-                  <span>CSV</span>
-                </button>
+                {/* Export CSV (Admin Only) */}
+                {isFullAdmin && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      logAuditEvent('EXPORT_CSV', `Exported attendance sheet CSV (${teams.length} teams)`, 'SUCCESS', session?.name || organizerName, session?.roleTitle || 'Organizer');
+                      handleExportCsv();
+                    }}
+                    className="px-3 py-2 rounded-xl text-xs font-semibold bg-stone-800 hover:bg-stone-700 text-stone-200 border border-stone-700 flex items-center gap-1.5 transition cursor-pointer"
+                    title="Export Attendance Sheet to CSV [Ctrl+E]"
+                  >
+                    <Download className="w-3.5 h-3.5 text-orange-400" />
+                    <span>CSV</span>
+                  </button>
+                )}
 
-                {/* Copy Certificate Emails */}
-                <button
-                  type="button"
-                  onClick={() => {
-                    logAuditEvent('COPY_EMAILS', `Copied ${presentTeamsList.length} present delegate email addresses`, 'SUCCESS', session?.name || organizerName, session?.roleTitle || 'Organizer');
-                    handleCopyCertificateEmails();
-                  }}
-                  className="px-3 py-2 rounded-xl text-xs font-semibold bg-stone-800 hover:bg-stone-700 text-stone-200 border border-stone-700 flex items-center gap-1.5 transition cursor-pointer"
-                  title="Copy Present Participant Emails for Certificate Dispatch [Ctrl+M]"
-                >
-                  {copiedMails ? (
-                    <>
-                      <Check className="w-3.5 h-3.5 text-amber-400" />
-                      <span className="text-amber-400 font-bold">Copied!</span>
-                    </>
-                  ) : (
-                    <>
-                      <Copy className="w-3.5 h-3.5 text-red-400" />
-                      <span>Cert Mails</span>
-                    </>
-                  )}
-                </button>
+                {/* Copy Certificate Emails (Admin Only) */}
+                {isFullAdmin && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      logAuditEvent('COPY_EMAILS', `Copied ${presentTeamsList.length} present delegate email addresses`, 'SUCCESS', session?.name || organizerName, session?.roleTitle || 'Organizer');
+                      handleCopyCertificateEmails();
+                    }}
+                    className="px-3 py-2 rounded-xl text-xs font-semibold bg-stone-800 hover:bg-stone-700 text-stone-200 border border-stone-700 flex items-center gap-1.5 transition cursor-pointer"
+                    title="Copy Present Participant Emails for Certificate Dispatch [Ctrl+M]"
+                  >
+                    {copiedMails ? (
+                      <>
+                        <Check className="w-3.5 h-3.5 text-amber-400" />
+                        <span className="text-amber-400 font-bold">Copied!</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3.5 h-3.5 text-red-400" />
+                        <span>Cert Mails</span>
+                      </>
+                    )}
+                  </button>
+                )}
 
                 {/* Sound Mute/Unmute Toggle */}
                 <button
@@ -1855,28 +2091,32 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
                   </button>
                 )}
 
-                {/* API Settings */}
-                <button
-                  type="button"
-                  onClick={() => {
-                    setApiConfigUrl(SynoraApi.getScriptUrl());
-                    setIsApiConfigOpen(true);
-                  }}
-                  className="p-2 rounded-xl bg-stone-800 hover:bg-stone-700 text-stone-300 border border-stone-700 transition cursor-pointer"
-                  title="Configure Google Apps Script URL"
-                >
-                  <Settings className="w-4 h-4" />
-                </button>
+                {/* API Settings (Admin Only) */}
+                {isFullAdmin && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setApiConfigUrl(SynoraApi.getScriptUrl());
+                      setIsApiConfigOpen(true);
+                    }}
+                    className="p-2 rounded-xl bg-stone-800 hover:bg-stone-700 text-stone-300 border border-stone-700 transition cursor-pointer"
+                    title="Configure Google Apps Script URL"
+                  >
+                    <Settings className="w-4 h-4" />
+                  </button>
+                )}
 
-                {/* Activity Logs */}
-                <button
-                  type="button"
-                  onClick={handleOpenAuditLogs}
-                  className="p-2 rounded-xl bg-stone-800 hover:bg-stone-700 text-orange-300 border border-stone-700 transition cursor-pointer"
-                  title="View Recent Activity Log"
-                >
-                  <History className="w-4 h-4" />
-                </button>
+                {/* Activity Logs (Admin Only) */}
+                {isFullAdmin && (
+                  <button
+                    type="button"
+                    onClick={handleOpenAuditLogs}
+                    className="p-2 rounded-xl bg-stone-800 hover:bg-stone-700 text-orange-300 border border-stone-700 transition cursor-pointer"
+                    title="View Recent Activity Log"
+                  >
+                    <History className="w-4 h-4" />
+                  </button>
+                )}
 
                 {/* Lock Screen */}
                 <button
@@ -1917,7 +2157,8 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
               </div>
             )}
 
-            {/* KPI Summary Cards */}
+            {/* KPI Summary Cards (Hidden for Judges) */}
+            {!isJudge && (
             <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
               <div className="p-4 rounded-2xl bg-stone-900/80 backdrop-blur-md border border-stone-700/60 shadow-lg">
                 <div className="flex items-center justify-between text-xs text-stone-400 mb-1">
@@ -1963,8 +2204,10 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
                 <div className="text-[11px] text-red-300/80 mt-0.5">Verified attendees</div>
               </div>
             </div>
+            )}
 
-            {/* Quick Search & Filter Controls */}
+            {/* Quick Search & Filter Controls (Hidden for Judges) */}
+            {!isJudge && (
             <div className="p-4 rounded-2xl bg-stone-900/80 backdrop-blur-xl border border-stone-700/60 space-y-3 shadow-lg">
               <div className="flex flex-col md:flex-row items-center justify-between gap-3">
                 
@@ -2017,65 +2260,169 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
 
                 {/* Primary Category Filter Tabs */}
                 <div className="flex flex-wrap items-center gap-1.5 w-full md:w-auto">
-                  <button
-                    type="button"
-                    onClick={() => { setActiveTab('all'); soundFX.playClick(); }}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer ${
-                      activeTab === 'all'
-                        ? 'bg-red-500/20 text-red-300 border border-red-500/40'
-                        : 'bg-stone-800/80 text-stone-400 hover:text-white border border-stone-700'
-                    }`}
-                  >
-                    All ({totalRegisteredTeams})
-                  </button>
+                  {canViewAttendance && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => { setActiveTab('all'); soundFX.playClick(); }}
+                        className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer ${
+                          activeTab === 'all'
+                            ? 'bg-red-500/20 text-red-300 border border-red-500/40'
+                            : 'bg-stone-800/80 text-stone-400 hover:text-white border border-stone-700'
+                        }`}
+                      >
+                        All ({totalRegisteredTeams})
+                      </button>
 
-                  <button
-                    type="button"
-                    onClick={() => { setActiveTab('present'); soundFX.playClick(); }}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer ${
-                      activeTab === 'present'
-                        ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
-                        : 'bg-stone-800/80 text-stone-400 hover:text-white border border-stone-700'
-                    }`}
-                  >
-                    Present ({presentTeamsCount})
-                  </button>
+                      <button
+                        type="button"
+                        onClick={() => { setActiveTab('registrations'); soundFX.playClick(); }}
+                        className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer ${
+                          activeTab === 'registrations'
+                            ? 'bg-cyan-500/20 text-cyan-200 border border-cyan-400/50'
+                            : 'bg-stone-800/80 text-stone-400 hover:text-white border border-stone-700'
+                        }`}
+                      >
+                        📋 Registrations ({totalRegisteredTeams})
+                      </button>
 
-                  <button
-                    type="button"
-                    onClick={() => { setActiveTab('pending'); soundFX.playClick(); }}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer ${
-                      activeTab === 'pending'
-                        ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
-                        : 'bg-stone-800/80 text-stone-400 hover:text-white border border-stone-700'
-                    }`}
-                  >
-                    Pending ({pendingTeamsCount})
-                  </button>
+                      <button
+                        type="button"
+                        onClick={() => { setActiveTab('present'); soundFX.playClick(); }}
+                        className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer ${
+                          activeTab === 'present'
+                            ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
+                            : 'bg-stone-800/80 text-stone-400 hover:text-white border border-stone-700'
+                        }`}
+                      >
+                        Present ({presentTeamsCount})
+                      </button>
 
-                  <button
-                    type="button"
-                    onClick={() => { setActiveTab('student'); soundFX.playClick(); }}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer ${
-                      activeTab === 'student'
-                        ? 'bg-orange-500/20 text-orange-300 border border-orange-500/40'
-                        : 'bg-stone-800/80 text-stone-400 hover:text-white border border-stone-700'
-                    }`}
-                  >
-                    Students
-                  </button>
+                      <button
+                        type="button"
+                        onClick={() => { setActiveTab('pending'); soundFX.playClick(); }}
+                        className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer ${
+                          activeTab === 'pending'
+                            ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
+                            : 'bg-stone-800/80 text-stone-400 hover:text-white border border-stone-700'
+                        }`}
+                      >
+                        Pending ({pendingTeamsCount})
+                      </button>
+                    </>
+                  )}
 
-                  <button
-                    type="button"
-                    onClick={() => { setActiveTab('faculty'); soundFX.playClick(); }}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer ${
-                      activeTab === 'faculty'
-                        ? 'bg-red-500/20 text-red-300 border border-red-500/40'
-                        : 'bg-stone-800/80 text-stone-400 hover:text-white border border-stone-700'
-                    }`}
-                  >
-                    Faculty
-                  </button>
+                  {(isFullAdmin || effectiveRole === 'coordinator') && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => { setActiveTab('student'); soundFX.playClick(); }}
+                        className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer ${
+                          activeTab === 'student'
+                            ? 'bg-orange-500/20 text-orange-300 border border-orange-500/40'
+                            : 'bg-stone-800/80 text-stone-400 hover:text-white border border-stone-700'
+                        }`}
+                      >
+                        Students
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => { setActiveTab('faculty'); soundFX.playClick(); }}
+                        className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer ${
+                          activeTab === 'faculty'
+                            ? 'bg-red-500/20 text-red-300 border border-red-500/40'
+                            : 'bg-stone-800/80 text-stone-400 hover:text-white border border-stone-700'
+                        }`}
+                      >
+                        Faculty
+                      </button>
+                    </>
+                  )}
+
+                  {canViewJudging && (
+                    <button
+                      type="button"
+                      onClick={() => { setActiveTab('submissions'); soundFX.playClick(); }}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer ${
+                        activeTab === 'submissions'
+                          ? 'bg-indigo-500/25 text-indigo-200 border border-indigo-400/50'
+                          : 'bg-stone-800/80 text-stone-400 hover:text-white border border-stone-700'
+                      }`}
+                    >
+                      📂 Submissions ({teams.filter(hasProjectSubmission).length})
+                    </button>
+                  )}
+
+                  {canViewJudging && (
+                    <button
+                      type="button"
+                      onClick={() => { setActiveTab('judging'); soundFX.playClick(); }}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer ${
+                        activeTab === 'judging'
+                          ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
+                          : 'bg-stone-800/80 text-stone-400 hover:text-white border border-stone-700'
+                      }`}
+                    >
+                      {isJudge ? '📝 My Judge Evaluation' : '🏆 Judging & Leaderboard'}
+                    </button>
+                  )}
+
+                  {canViewCertificates && (
+                    <button
+                      type="button"
+                      onClick={() => { setActiveTab('certificates'); soundFX.playClick(); }}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer ${
+                        activeTab === 'certificates'
+                          ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
+                          : 'bg-stone-800/80 text-stone-400 hover:text-white border border-stone-700'
+                      }`}
+                    >
+                      🎓 Certificates & Mail
+                    </button>
+                  )}
+
+                  {canViewAnalytics && (
+                    <button
+                      type="button"
+                      onClick={() => { setActiveTab('analytics'); soundFX.playClick(); }}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer ${
+                        activeTab === 'analytics'
+                          ? 'bg-purple-500/20 text-purple-300 border border-purple-500/40'
+                          : 'bg-stone-800/80 text-stone-400 hover:text-white border border-stone-700'
+                      }`}
+                    >
+                      📊 Analytics & Broadcast
+                    </button>
+                  )}
+
+                  {isChiefAdmin && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => { setActiveTab('access'); soundFX.playClick(); }}
+                        className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer ${
+                          activeTab === 'access'
+                            ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/40'
+                            : 'bg-stone-800/80 text-stone-400 hover:text-white border border-stone-700'
+                        }`}
+                      >
+                        🔐 Access Control
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => { setActiveTab('setup'); soundFX.playClick(); }}
+                        className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer ${
+                          activeTab === 'setup'
+                            ? 'bg-indigo-500/20 text-indigo-300 border border-indigo-500/40'
+                            : 'bg-stone-800/80 text-stone-400 hover:text-white border border-stone-700'
+                        }`}
+                      >
+                        ⚙️ Event Setup
+                      </button>
+                    </>
+                  )}
                 </div>
               </div>
 
@@ -2133,6 +2480,7 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
                     >
                       <option value="registeredAt">Registration Date</option>
                       <option value="teamName">Team / Delegate Name</option>
+                      <option value="college">College / University</option>
                       <option value="teamId">Pass ID</option>
                       <option value="checkinTime">Check-in Time</option>
                       <option value="totalFee">Fee Amount</option>
@@ -2167,6 +2515,7 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
                 </div>
               </div>
             </div>
+            )}
 
             {/* Attendance Roster Table */}
             <div className="rounded-2xl bg-stone-900/80 backdrop-blur-xl border border-stone-700/60 overflow-hidden shadow-2xl relative">
@@ -2174,7 +2523,9 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
                 <div className="flex items-center gap-2">
                   <FileSpreadsheet className="w-4 h-4 text-orange-400" />
                   <span className="font-bold text-xs uppercase tracking-wider text-white">
-                    Attendance Register &amp; Certificate Dispatch
+                    {activeTab === 'registrations'
+                      ? 'Registered Teams Directory & Edit Control'
+                      : 'Attendance Register & Certificate Dispatch'}
                   </span>
                 </div>
                 <div className="flex items-center gap-3 text-xs text-stone-400 font-mono">
@@ -2189,7 +2540,153 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
                 </div>
               </div>
 
-              <div className="overflow-x-auto">
+              {activeTab === 'registrations' && canViewAttendance && (
+                <RegistrationsHub
+                  teams={teams}
+                  isMainAdmin={isStrictOwner}
+                  onOpenTeamDetails={(team) => {
+                    setSelectedTeam(team);
+                    setDetailFeedback(null);
+                    setIsDetailModalOpen(true);
+                  }}
+                  onOpenPass={onOpenPass}
+                  onToggleRegEditAccess={handleToggleRegistrationEditAccess}
+                  onDeleteTeam={(team) => setTeamToDelete(team)}
+                />
+              )}
+
+              {activeTab === 'submissions' && canViewJudging && (
+                <div className="mb-6">
+                  <SubmissionsHub
+                    teams={teams}
+                    canEvaluate={canEditJudging}
+                    isMainAdmin={isChiefAdmin}
+                    actorEmail={session?.email || organizerName || PRIMARY_ADMIN_EMAIL}
+                    onEvaluateTeam={(team) => {
+                      setFocusEvalTeamId(team.teamId);
+                      setActiveTab('judging');
+                      soundFX.playClick();
+                    }}
+                    onRefreshTeams={(fresh) => {
+                      setTeams((prev) => {
+                        const map = new Map<string, TeamTicket>();
+                        prev.forEach((t) => map.set(t.teamId, t));
+                        fresh.forEach((t) => {
+                          const existing = map.get(t.teamId);
+                          map.set(t.teamId, existing ? { ...existing, ...t } : t);
+                        });
+                        return Array.from(map.values());
+                      });
+                    }}
+                    onOpenTeamDetails={(team) => {
+                      setSelectedTeam(team);
+                      setDetailFeedback(null);
+                      setIsDetailModalOpen(true);
+                    }}
+                  />
+                </div>
+              )}
+
+              {activeTab === 'judging' && canViewJudging && (
+                <div className="mb-6">
+                  <JudgingLeaderboard
+                    teams={teams}
+                    judgeEmail={
+                      isChiefAdmin
+                        ? PRIMARY_ADMIN_EMAIL
+                        : session?.email || organizerName || PRIMARY_ADMIN_EMAIL
+                    }
+                    judgeName={session?.name || organizerName}
+                    canEditScores={canEditJudging}
+                    isMainAdmin={isChiefAdmin}
+                    showJudgeDeskOnly={isJudge}
+                    showLeaderboardOnly={effectiveRole === 'coordinator' || effectiveRole === 'verifier'}
+                    focusTeamId={focusEvalTeamId}
+                    onClearFocusTeam={() => setFocusEvalTeamId(null)}
+                  />
+                </div>
+              )}
+
+              {activeTab === 'certificates' && canViewCertificates && (
+                <div className="mb-6">
+                  <CertificateHub
+                    teams={teams}
+                    adminKey={session?.token || ''}
+                    canBulkMail={canBulkMailCertificates}
+                    onUpdateTeamCertificateStatus={(teamId, issued) => {
+                      setTeams((prev) =>
+                        prev.map((t) =>
+                          t.teamId === teamId
+                            ? { ...t, certificateStatus: issued ? 'issued' : 'pending' }
+                            : t
+                        )
+                      );
+                    }}
+                  />
+                </div>
+              )}
+
+              {activeTab === 'analytics' && canViewAnalytics && (
+                <div className="mb-6">
+                  <OrganizerAnalyticsHub
+                    teams={teams}
+                    organizerEmail={session?.email || organizerName || PRIMARY_ADMIN_EMAIL}
+                  />
+                </div>
+              )}
+
+              {activeTab === 'setup' && isChiefAdmin && (
+                <div className="mb-6">
+                  <EventConfigManager
+                    currentUserEmail={
+                      isPrimaryAdmin(session?.email) ||
+                      isPrimaryAdmin(organizerName) ||
+                      organizerName.toLowerCase().includes('kandukuri jagan')
+                        ? PRIMARY_ADMIN_EMAIL
+                        : session?.email || organizerName
+                    }
+                  />
+                </div>
+              )}
+
+              {activeTab === 'access' && isChiefAdmin && (
+                <div className="mb-6">
+                  <AccessManager
+                    currentUserEmail={
+                      isPrimaryAdmin(session?.email) ||
+                      isPrimaryAdmin(organizerName) ||
+                      organizerName.toLowerCase().includes('kandukuri jagan')
+                        ? PRIMARY_ADMIN_EMAIL
+                        : session?.email || organizerName
+                    }
+                    teams={teams}
+                    onTeamProblemStatementUnlocked={(teamId) => {
+                      setTeams((prev) =>
+                        prev.map((t) =>
+                          t.teamId === teamId
+                            ? { ...t, problemStatementLocked: false }
+                            : t
+                        )
+                      );
+                    }}
+                  />
+                </div>
+              )}
+
+              <div
+                className={
+                  !canViewAttendance ||
+                  activeTab === 'registrations' ||
+                  activeTab === 'submissions' ||
+                  activeTab === 'judging' ||
+                  activeTab === 'certificates' ||
+                  activeTab === 'analytics' ||
+                  activeTab === 'access' ||
+                  activeTab === 'setup'
+                    ? 'hidden'
+                    : 'overflow-x-auto'
+                }
+              >
                 <table className="w-full text-left text-xs">
                   <thead className="bg-stone-950 text-stone-400 border-b border-stone-700/80 uppercase text-[10px] tracking-wider">
                     <tr>
@@ -2212,8 +2709,8 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-800">
-                    {filteredTeams.length > 0 ? (
-                      filteredTeams.map((team) => {
+                    {visibleTeams.length > 0 ? (
+                      visibleTeams.map((team) => {
                         const isSelected = selectedTeamIds.includes(team.teamId);
                         const cellPadding = isDenseView ? 'py-1.5 px-3' : 'py-3 px-4';
                         return (
@@ -2243,9 +2740,11 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
                                 type="button"
                                 onClick={() => {
                                   setSelectedTeam(team);
+                                  setDetailFeedback(null);
                                   setIsDetailModalOpen(true);
                                 }}
-                                className="hover:underline text-left cursor-pointer"
+                                className="hover:underline text-left cursor-pointer block"
+                                title="View full team details"
                               >
                                 {team.teamId}
                               </button>
@@ -2253,7 +2752,17 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
 
                             {/* Team & College */}
                             <td className={cellPadding}>
-                              <div className="font-bold text-white">{team.teamName}</div>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setSelectedTeam(team);
+                                  setDetailFeedback(null);
+                                  setIsDetailModalOpen(true);
+                                }}
+                                className="font-bold text-white hover:text-orange-300 text-left cursor-pointer"
+                              >
+                                {team.teamName}
+                              </button>
                               <div className="text-[11px] text-stone-400 flex items-center gap-1">
                                 <Building className="w-3 h-3 text-red-400 shrink-0" />
                                 <span className="truncate max-w-[180px]">{team.college}</span>
@@ -2362,14 +2871,92 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
                       })
                     ) : (
                       <tr>
-                        <td colSpan={8} className="py-8 text-center text-stone-400">
-                          No teams found matching the selected filter or search query.
+                        <td colSpan={8} className="py-10 px-4 text-center space-y-3">
+                          <div className="text-stone-300 text-sm font-semibold">
+                            No teams found matching the current filter or search query.
+                          </div>
+                          <div className="flex flex-wrap items-center justify-center gap-2">
+                            {(activeTab !== 'all' || collegeFilter !== 'all') && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setActiveTab('all');
+                                  setCollegeFilter('all');
+                                  soundFX.playClick();
+                                }}
+                                className="px-3 py-1.5 rounded-lg bg-orange-500/20 hover:bg-orange-500/30 text-orange-300 border border-orange-500/40 text-xs font-semibold cursor-pointer"
+                              >
+                                Show All Teams
+                              </button>
+                            )}
+                            {searchQuery.trim() && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setSearchQuery('');
+                                  soundFX.playClick();
+                                }}
+                                className="px-3 py-1.5 rounded-lg bg-stone-800 hover:bg-stone-700 text-stone-200 border border-stone-700 text-xs font-semibold cursor-pointer"
+                              >
+                                Clear Search
+                              </button>
+                            )}
+                            {searchQuery.trim() && (
+                              <button
+                                type="button"
+                                disabled={isSearchingLive}
+                                onClick={() => void handleLiveDbSearch(searchQuery)}
+                                className="px-3 py-1.5 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 border border-emerald-500/40 text-xs font-semibold cursor-pointer disabled:opacity-50"
+                              >
+                                {isSearchingLive ? 'Searching...' : 'Search Live Database'}
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => void handleSyncSheet(true)}
+                              className="px-3 py-1.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-300 border border-cyan-500/30 text-xs font-semibold cursor-pointer"
+                            >
+                              Sync Live Now
+                            </button>
+                          </div>
                         </td>
                       </tr>
                     )}
                   </tbody>
                 </table>
               </div>
+
+              {canViewAttendance &&
+                activeTab !== 'submissions' &&
+                activeTab !== 'judging' &&
+                activeTab !== 'certificates' &&
+                activeTab !== 'analytics' &&
+                activeTab !== 'access' &&
+                activeTab !== 'setup' &&
+                filteredTeams.length > visibleRowLimit && (
+                  <div className="px-4 py-3 border-t border-stone-700/60 bg-stone-950/40 flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <span className="text-stone-400">
+                      Showing <strong className="text-white">{visibleTeams.length}</strong> of{' '}
+                      <strong className="text-white">{filteredTeams.length}</strong> teams (fast windowed view)
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setVisibleRowLimit((n) => n + 75)}
+                        className="px-3 py-1.5 rounded-lg bg-orange-500/20 hover:bg-orange-500/30 text-orange-300 border border-orange-500/40 font-semibold cursor-pointer"
+                      >
+                        Show 75 More
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setVisibleRowLimit(filteredTeams.length)}
+                        className="px-3 py-1.5 rounded-lg bg-stone-800 hover:bg-stone-700 text-stone-200 border border-stone-700 font-semibold cursor-pointer"
+                      >
+                        Show All ({filteredTeams.length})
+                      </button>
+                    </div>
+                  </div>
+                )}
             </div>
 
             {/* Floating Bulk Action Bar (Docked at bottom when rows are selected) */}
@@ -2497,15 +3084,15 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
                   <span className="text-[10px] font-bold">{cameraFacingMode === 'environment' ? 'Rear Cam' : 'Front Cam'}</span>
                 </button>
 
-                {/* Upload Image QR */}
+                {/* Upload / Paste Image QR */}
                 <button
                   type="button"
                   onClick={() => fileInputRef.current?.click()}
                   className="p-2 rounded-xl bg-stone-950/60 border border-stone-800 text-stone-300 hover:text-red-300 hover:border-red-500/30 flex flex-col items-center justify-center gap-1 transition cursor-pointer"
-                  title="Upload QR screenshot image"
+                  title="Upload QR screenshot or press Ctrl+V to paste"
                 >
                   <Upload className="w-3.5 h-3.5 text-red-400" />
-                  <span className="text-[10px] font-bold">Upload Image</span>
+                  <span className="text-[10px] font-bold">Upload / Ctrl+V</span>
                 </button>
                 <input
                   type="file"
@@ -2815,32 +3402,231 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
                 )}
               </div>
 
+              {/* Problem Statement, Submissions & Certificate Status */}
+              <div className="p-4 rounded-2xl bg-indigo-950/25 border border-indigo-500/30 space-y-2.5 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="font-bold uppercase tracking-wider text-indigo-300 flex items-center gap-1.5">
+                    <FileText className="w-4 h-4" />
+                    Problem Statement &amp; Submission
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span
+                      className={`px-2 py-0.5 rounded-full text-[10px] font-semibold border ${
+                        selectedTeam.registrationEditUnlocked
+                          ? 'bg-amber-500/20 text-amber-300 border-amber-500/40'
+                          : 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                      }`}
+                    >
+                      {selectedTeam.registrationEditUnlocked ? 'Reg Edit Open' : 'Reg Locked ✓'}
+                    </span>
+                    <span
+                      className={`px-2 py-0.5 rounded-full text-[10px] font-semibold border ${
+                        selectedTeam.problemStatementLocked
+                          ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                          : 'bg-stone-800 text-stone-400 border-stone-700'
+                      }`}
+                    >
+                      {selectedTeam.problemStatementLocked ? 'PS Locked ✓' : 'PS Unlocked'}
+                    </span>
+                    <span
+                      className={`px-2 py-0.5 rounded-full text-[10px] font-semibold border ${
+                        selectedTeam.certificateStatus === 'issued'
+                          ? 'bg-amber-500/20 text-amber-300 border-amber-500/40'
+                          : 'bg-stone-800 text-stone-400 border-stone-700'
+                      }`}
+                    >
+                      Cert: {selectedTeam.certificateStatus || 'pending'}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="text-white font-medium">
+                    {selectedTeam.problemStatement || 'No problem statement selected yet.'}
+                  </div>
+                  {isStrictOwner && (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={busyDetailAction}
+                        onClick={() => void handleToggleRegistrationEditAccess(selectedTeam)}
+                        className={`px-2.5 py-1 rounded-lg border text-[11px] font-semibold cursor-pointer disabled:opacity-50 ${
+                          selectedTeam.registrationEditUnlocked
+                            ? 'bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 border-rose-500/35'
+                            : 'bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-300 border-cyan-500/35'
+                        }`}
+                      >
+                        {selectedTeam.registrationEditUnlocked ? 'Lock Reg Edit' : 'Allow Reg Edit'}
+                      </button>
+                      {selectedTeam.problemStatementLocked && (
+                        <button
+                          type="button"
+                          disabled={busyDetailAction}
+                          onClick={() => void handleUnlockSelectedTeamPS(selectedTeam.teamId)}
+                          className="px-2.5 py-1 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/30 text-[11px] font-semibold cursor-pointer disabled:opacity-50"
+                        >
+                          Allow PS Change
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                {detailFeedback && (
+                  <div className="text-[11px] text-cyan-200 bg-cyan-500/10 border border-cyan-500/30 rounded-lg px-2.5 py-1.5">
+                    {detailFeedback}
+                  </div>
+                )}
+
+                {(selectedTeam.submissionRepoUrl ||
+                  selectedTeam.submissionDemoUrl ||
+                  selectedTeam.submissionDeckUrl ||
+                  selectedTeam.submissionSummary) && (
+                  <div className="pt-2 border-t border-indigo-500/20 space-y-1.5">
+                    <div className="flex flex-wrap gap-2">
+                      {selectedTeam.submissionRepoUrl && (
+                        <a
+                          href={selectedTeam.submissionRepoUrl}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-stone-900 border border-stone-700 text-cyan-300 hover:border-cyan-500/50"
+                        >
+                          <GitBranch className="w-3 h-3" /> GitHub Repo
+                        </a>
+                      )}
+                      {selectedTeam.submissionDemoUrl && (
+                        <a
+                          href={selectedTeam.submissionDemoUrl}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-stone-900 border border-stone-700 text-emerald-300 hover:border-emerald-500/50"
+                        >
+                          <Globe className="w-3 h-3" /> Live Demo
+                        </a>
+                      )}
+                      {selectedTeam.submissionDeckUrl && (
+                        <button
+                          type="button"
+                          disabled={openingDocLabel === 'Pitch Deck'}
+                          onClick={() =>
+                            void handleOpenPrivateDoc('submissions', selectedTeam.submissionDeckUrl!, 'Pitch Deck')
+                          }
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-stone-900 border border-stone-700 text-amber-300 hover:border-amber-500/50 cursor-pointer disabled:opacity-50"
+                        >
+                          <ExternalLink className="w-3 h-3" />
+                          {openingDocLabel === 'Pitch Deck' ? 'Opening...' : 'Pitch Deck'}
+                        </button>
+                      )}
+                    </div>
+                    {selectedTeam.submissionTechStack && (
+                      <div className="text-[11px] text-stone-400">
+                        Stack: <span className="text-stone-200">{selectedTeam.submissionTechStack}</span>
+                      </div>
+                    )}
+                    {selectedTeam.submissionSummary && (
+                      <div className="text-[11px] text-stone-300">{selectedTeam.submissionSummary}</div>
+                    )}
+                  </div>
+                )}
+
+                {selectedTeam.certificateEmailedAt && (
+                  <div className="text-[11px] text-emerald-300">
+                    Certificate emailed at: {new Date(selectedTeam.certificateEmailedAt).toLocaleString()}
+                  </div>
+                )}
+              </div>
+
               {/* Payment Details */}
               <div className="p-4 rounded-2xl bg-stone-950/60 border border-stone-700 text-xs grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <span className="text-stone-400">Total Registration Fee:</span>
                   <div className="font-mono font-bold text-base text-amber-400">
-                    ₹{selectedTeam.totalFee || (selectedTeam.participantCategory === 'faculty' ? 1000 : 400)}
+                    {selectedTeam.collegeType === 'internal'
+                      ? '₹0 (SIMATS Free)'
+                      : `₹${selectedTeam.totalFee ?? (selectedTeam.participantCategory === 'faculty' ? 500 : 200)}`}
                   </div>
                 </div>
 
                 <div>
-                  <span className="text-stone-400">UPI Ref / UTR ID:</span>
+                  <span className="text-stone-400">
+                    {selectedTeam.collegeType === 'internal' ? 'SIMATS Reg No:' : 'UPI Ref / UTR ID:'}
+                  </span>
                   <div className="font-mono font-bold text-orange-300">
-                    {selectedTeam.txnId || 'Verified via UPI'}
+                    {selectedTeam.collegeType === 'internal'
+                      ? selectedTeam.internalRegNo || selectedTeam.txnId || 'SIMATS Verified'
+                      : selectedTeam.txnId || 'Verified via UPI'}
                   </div>
                 </div>
 
-                {selectedTeam.paymentScreenshotBase64 && (
-                  <div className="sm:col-span-2 pt-2 border-t border-stone-800">
-                    <button
-                      type="button"
-                      onClick={() => setIsReceiptModalOpen(true)}
-                      className="text-xs font-bold text-orange-400 hover:text-orange-300 underline flex items-center gap-1 cursor-pointer"
-                    >
-                      <CreditCard className="w-3.5 h-3.5" />
-                      <span>View Uploaded Payment Receipt</span>
-                    </button>
+                {(selectedTeam.paymentScreenshotBase64 ||
+                  selectedTeam.paymentScreenshotUrl ||
+                  selectedTeam.collegeIdCardBase64 ||
+                  selectedTeam.collegeIdCardUrl ||
+                  loadingTeamProofs) ? (
+                  <div className="sm:col-span-2 pt-2 border-t border-stone-800 flex flex-wrap items-center gap-3">
+                    {loadingTeamProofs &&
+                      !selectedTeam.paymentScreenshotBase64 &&
+                      !selectedTeam.paymentScreenshotUrl &&
+                      !selectedTeam.collegeIdCardBase64 &&
+                      !selectedTeam.collegeIdCardUrl && (
+                        <span className="text-[11px] text-stone-400 italic">Checking attached proof...</span>
+                      )}
+                    {selectedTeam.paymentScreenshotBase64 && (
+                      <button
+                        type="button"
+                        onClick={() => setIsReceiptModalOpen(true)}
+                        className="text-xs font-bold text-orange-400 hover:text-orange-300 underline flex items-center gap-1 cursor-pointer"
+                      >
+                        <CreditCard className="w-3.5 h-3.5" />
+                        <span>View Uploaded Payment Receipt</span>
+                      </button>
+                    )}
+                    {selectedTeam.paymentScreenshotUrl && (
+                      <button
+                        type="button"
+                        disabled={openingDocLabel === 'Payment Receipt'}
+                        onClick={() =>
+                          void handleOpenPrivateDoc('receipts', selectedTeam.paymentScreenshotUrl!, 'Payment Receipt')
+                        }
+                        className="text-xs font-bold text-cyan-300 hover:text-cyan-200 underline flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                      >
+                        <ExternalLink className="w-3.5 h-3.5" />
+                        <span>{openingDocLabel === 'Payment Receipt' ? 'Signing Link...' : 'Open Receipt (Storage)'}</span>
+                      </button>
+                    )}
+                    {selectedTeam.collegeIdCardBase64 && !selectedTeam.collegeIdCardUrl && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setPrivateDocPreview({
+                            label: 'College ID Card',
+                            url: selectedTeam.collegeIdCardBase64!,
+                            isPdf: /^data:application\/pdf/i.test(selectedTeam.collegeIdCardBase64!),
+                          })
+                        }
+                        className="text-xs font-bold text-emerald-300 hover:text-emerald-200 underline flex items-center gap-1 cursor-pointer"
+                      >
+                        <ExternalLink className="w-3.5 h-3.5" />
+                        <span>View College ID Card</span>
+                      </button>
+                    )}
+                    {selectedTeam.collegeIdCardUrl && (
+                      <button
+                        type="button"
+                        disabled={openingDocLabel === 'College ID Card'}
+                        onClick={() =>
+                          void handleOpenPrivateDoc('receipts', selectedTeam.collegeIdCardUrl!, 'College ID Card')
+                        }
+                        className="text-xs font-bold text-emerald-300 hover:text-emerald-200 underline flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                      >
+                        <ExternalLink className="w-3.5 h-3.5" />
+                        <span>{openingDocLabel === 'College ID Card' ? 'Signing Link...' : 'Open College ID Card'}</span>
+                      </button>
+                    )}
+                  </div>
+                ) : (
+                  <div className="sm:col-span-2 pt-2 border-t border-stone-800 text-[11px] text-stone-500 italic">
+                    No receipt or ID card proof attached for this registration record.
                   </div>
                 )}
               </div>
@@ -2870,6 +3656,19 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
                     <Printer className="w-3.5 h-3.5 text-orange-400" />
                     <span>Print Badge</span>
                   </button>
+
+                  {isStrictOwner && (
+                    <button
+                      type="button"
+                      disabled={isDeletingTeam}
+                      onClick={() => setTeamToDelete(selectedTeam)}
+                      className="px-3 py-2 rounded-xl text-xs font-semibold bg-rose-600/20 hover:bg-rose-600/35 text-rose-300 border border-rose-500/40 transition cursor-pointer flex items-center gap-1.5 disabled:opacity-50"
+                      title="Permanently delete this team registration"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>Delete Registration</span>
+                    </button>
+                  )}
                 </div>
 
                 <div className="flex items-center gap-2">
@@ -2895,6 +3694,120 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
                     Close
                   </button>
                 </div>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* ==================== PRIVATE DOCUMENT PREVIEW MODAL (SIGNED URL) ==================== */}
+        {privateDocPreview && (
+          <div className="fixed inset-0 z-[1060] flex items-center justify-center p-4 bg-stone-950/90 backdrop-blur-md">
+            <div className="bg-stone-900 border border-emerald-500/40 rounded-3xl max-w-3xl w-full p-5 sm:p-6 shadow-[0_20px_60px_rgba(16,185,129,0.2)] space-y-4">
+              <div className="flex items-center justify-between gap-3 border-b border-stone-800 pb-3">
+                <div>
+                  <h3 className="font-display font-bold text-base text-white">{privateDocPreview.label}</h3>
+                  <p className="text-[11px] text-emerald-300/90">
+                    Protected private file · temporary signed link (expires in 5 minutes)
+                  </p>
+                </div>
+                <div className="flex items-center gap-2">
+                  <a
+                    href={privateDocPreview.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-200 border border-emerald-500/40 text-xs font-semibold"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" />
+                    <span>Open in New Tab</span>
+                  </a>
+                  <button
+                    type="button"
+                    onClick={() => setPrivateDocPreview(null)}
+                    className="p-1.5 rounded-full hover:bg-stone-800 text-stone-400 hover:text-white cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+
+              <div className="rounded-2xl bg-stone-950 border border-stone-800 overflow-hidden max-h-[70vh] flex items-center justify-center">
+                {privateDocPreview.isPdf ? (
+                  <iframe
+                    src={privateDocPreview.url}
+                    title={privateDocPreview.label}
+                    className="w-full h-[65vh] bg-white"
+                  />
+                ) : (
+                  <img
+                    src={privateDocPreview.url}
+                    alt={privateDocPreview.label}
+                    className="max-h-[68vh] w-auto object-contain"
+                  />
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* ==================== DELETE REGISTRATION CONFIRMATION MODAL ==================== */}
+        {teamToDelete && (
+          <div className="fixed inset-0 z-[1050] flex items-center justify-center p-4 bg-stone-950/85 backdrop-blur-md">
+            <div className="bg-stone-900 border border-rose-500/50 rounded-3xl max-w-md w-full p-6 sm:p-7 shadow-[0_20px_60px_rgba(244,63,94,0.3)] space-y-4">
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex items-center gap-3">
+                  <div className="w-11 h-11 rounded-2xl bg-rose-500/20 border border-rose-500/40 flex items-center justify-center text-rose-400 shrink-0">
+                    <Trash2 className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <h3 className="font-display font-extrabold text-lg text-white">
+                      Delete Registration?
+                    </h3>
+                    <p className="text-[11px] text-rose-300 font-semibold">
+                      Permanent action — cannot be undone
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={isDeletingTeam}
+                  onClick={() => setTeamToDelete(null)}
+                  className="p-1.5 rounded-full hover:bg-stone-800 text-stone-400 hover:text-white cursor-pointer disabled:opacity-50"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="p-3.5 rounded-xl bg-stone-950/70 border border-stone-800 text-xs space-y-1">
+                <div className="text-white font-bold text-sm">{teamToDelete.teamName}</div>
+                <div className="font-mono text-orange-300">{teamToDelete.teamId}</div>
+                <div className="text-stone-300">
+                  Leader: {teamToDelete.leaderName} ({teamToDelete.leaderEmail})
+                </div>
+                <div className="text-stone-400">{teamToDelete.college}</div>
+              </div>
+
+              <p className="text-xs text-stone-300 leading-relaxed">
+                This will permanently delete the team record, check-in status, judge scores, mentor requests, and stored receipt/ID files. Once deleted, their leader &amp; teammate emails can register fresh again.
+              </p>
+
+              <div className="flex items-center justify-end gap-2.5 pt-2">
+                <button
+                  type="button"
+                  disabled={isDeletingTeam}
+                  onClick={() => setTeamToDelete(null)}
+                  className="px-4 py-2 rounded-xl text-xs font-semibold bg-stone-800 hover:bg-stone-700 text-stone-200 cursor-pointer disabled:opacity-50"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={isDeletingTeam}
+                  onClick={() => void handleConfirmDeleteTeam()}
+                  className="px-4 py-2 rounded-xl text-xs font-bold bg-rose-600 hover:bg-rose-500 text-white inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>{isDeletingTeam ? 'Deleting...' : 'Yes, Delete Permanently'}</span>
+                </button>
               </div>
             </div>
           </div>
@@ -3457,6 +4370,7 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
                           >
                             <option value="coordinator">Student Event Coordinator</option>
                             <option value="reception">Reception &amp; QR Desk</option>
+                            <option value="judge">Event Jury / Judge</option>
                             <option value="verifier">Certificate Verifier</option>
                             <option value="superadmin">Faculty Admin</option>
                           </select>
@@ -3498,7 +4412,7 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
               {/* Modal Footer */}
               <div className="flex items-center justify-between pt-3 border-t border-stone-700 shrink-0">
                 <span className="text-[11px] text-stone-400 font-mono">
-                  Saved locally and active for this device
+                  Synced live with Supabase organizer_access across all devices
                 </span>
                 <button
                   type="button"

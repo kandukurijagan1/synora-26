@@ -1,21 +1,36 @@
 /**
- * CRISPR '26 - Enterprise Organizer Security Engine
- * Web Crypto API based SHA-256 hashing, Tamper-Evident HMAC Signed Sessions,
- * Authorized Email Whitelist Verification, Magic OTP Dispatch, Inactivity Timeout
- * Management, Progressive Rate Limiting & Security Audit Logging.
+ * CRISPR '26 - Organizer Security & Session Client Helpers
+ *
+ * IMPORTANT SECURITY ARCHITECTURE NOTE:
+ * - No hardcoded master passcodes, salts, or plaintext credentials are bundled here.
+ * - OTP generation, hashing, rate-limiting, expiry, and verification occur strictly
+ *   on the backend (Google Apps Script `sendadminotp`/`verifyadminotp` or Supabase Auth).
+ * - Client-side sessionStorage holds UI session metadata paired with a server-issued
+ *   session token (or Supabase Auth JWT). Authorization for sensitive writes MUST
+ *   always be enforced server-side (RLS policies / Edge Function JWT / Apps Script middleware).
  */
 
-const SALT = 'CRISPR26_SIMATS_ENGINEERING_SECURE_SALT_v2';
+import { supabase, isSupabaseConfigured } from '../services/supabaseClient';
+
 const SESSION_STORAGE_KEY = 'synora_organizer_sec_token_v2';
 const AUDIT_LOG_KEY = 'synora_organizer_audit_log_v2';
 const LOCKOUT_KEY = 'synora_organizer_lockout_v2';
 const CUSTOM_ORGANIZERS_KEY = 'synora_custom_authorized_organizers_v1';
 const REMOVED_ORGANIZERS_KEY = 'synora_removed_authorized_organizers_v1';
 
+const PRIMARY_ADMIN_EMAIL_DEFAULT = 'kandukurijagan99@gmail.com';
+const PRIMARY_ADMIN_EMAIL =
+  (typeof import.meta !== 'undefined' && (import.meta as any).env?.VITE_PRIMARY_ADMIN_EMAIL
+    ? String((import.meta as any).env.VITE_PRIMARY_ADMIN_EMAIL)
+    : PRIMARY_ADMIN_EMAIL_DEFAULT
+  )
+    .trim()
+    .toLowerCase();
+
 export interface AuthorizedOrganizer {
   email: string;
   name: string;
-  role: 'superadmin' | 'coordinator' | 'reception' | 'verifier';
+  role: 'superadmin' | 'coordinator' | 'reception' | 'verifier' | 'judge';
   roleTitle: string;
   department?: string;
   badgeColor?: 'cyan' | 'emerald' | 'purple' | 'amber' | 'blue' | 'indigo';
@@ -26,11 +41,13 @@ export interface OrganizerSession {
   token: string;
   name: string;
   email?: string;
-  role: 'superadmin' | 'coordinator' | 'reception' | 'verifier';
+  role: 'superadmin' | 'coordinator' | 'reception' | 'verifier' | 'judge';
   roleTitle: string;
   createdAt: number;
   expiresAt: number;
   deviceFingerprint: string;
+  serverVerified?: boolean;
+  authProvider?: 'supabase' | 'apps_script' | 'oauth_ui';
 }
 
 export interface AuditLogEntry {
@@ -38,78 +55,40 @@ export interface AuditLogEntry {
   timestamp: string;
   operator: string;
   role: string;
-  action: 'LOGIN' | 'FAILED_LOGIN' | 'QR_SCAN' | 'CHECKIN' | 'UNCHECK' | 'EXPORT_CSV' | 'COPY_EMAILS' | 'VIEW_APPS_SCRIPT' | 'LOCK_SCREEN' | 'LOGOUT' | 'SYNC_SHEET' | 'CONFIG_UPDATE' | 'OTP_REQUEST' | 'PING_TEST' | 'BULK_CHECKIN' | 'BULK_UNMARK';
+  action:
+    | 'LOGIN'
+    | 'FAILED_LOGIN'
+    | 'QR_SCAN'
+    | 'CHECKIN'
+    | 'UNCHECK'
+    | 'EXPORT_CSV'
+    | 'COPY_EMAILS'
+    | 'VIEW_APPS_SCRIPT'
+    | 'LOCK_SCREEN'
+    | 'LOGOUT'
+    | 'SYNC_SHEET'
+    | 'CONFIG_UPDATE'
+    | 'OTP_REQUEST'
+    | 'PING_TEST'
+    | 'BULK_CHECKIN'
+    | 'BULK_UNMARK'
+    | 'TEAM_DELETED';
   details: string;
   status: 'SUCCESS' | 'WARN' | 'ALERT';
 }
 
-/**
- * Master Registry of Authorized Organizer & Admin Email Accounts
- */
 export const AUTHORIZED_ORGANIZERS: Record<string, AuthorizedOrganizer> = {
-  'kandukurijagan99@gmail.com': {
-    email: 'kandukurijagan99@gmail.com',
-    name: 'Kandukuri Jagan',
+  [PRIMARY_ADMIN_EMAIL]: {
+    email: PRIMARY_ADMIN_EMAIL,
+    name: 'Chief Organizer & SuperAdmin',
     role: 'superadmin',
     roleTitle: 'Chief Organizer & SuperAdmin',
     department: 'SIMATS Engineering / Biotech Lead',
     badgeColor: 'cyan',
-    isSuperAdmin: true
+    isSuperAdmin: true,
   },
-  'kandukurijagan7@gmail.com': {
-    email: 'kandukurijagan7@gmail.com',
-    name: 'Kandukuri Jagan',
-    role: 'coordinator',
-    roleTitle: 'Student Organizing Lead',
-    department: 'SIMATS Biotechnology',
-    badgeColor: 'emerald',
-    isSuperAdmin: true
-  },
-  'kandukurijagan642@gmail.com': {
-    email: 'kandukurijagan642@gmail.com',
-    name: 'Kandukuri Jagan',
-    role: 'coordinator',
-    roleTitle: 'Event Operations Lead',
-    department: 'SIMATS Biotechnology',
-    badgeColor: 'blue'
-  },
-  'ieshitapan@gmail.com': {
-    email: 'ieshitapan@gmail.com',
-    name: 'Dr. Ieshita Pan',
-    role: 'superadmin',
-    roleTitle: 'Organizing Secretary & Admin',
-    department: 'Dept of Medical Biotechnology',
-    badgeColor: 'purple'
-  },
-  'ieshita.biotech@saveetha.com': {
-    email: 'ieshita.biotech@saveetha.com',
-    name: 'Dr. Ieshita Pan',
-    role: 'superadmin',
-    roleTitle: 'Organizing Secretary & Admin',
-    department: 'Dept of Medical Biotechnology',
-    badgeColor: 'purple'
-  },
-  'hod.biotech@saveetha.com': {
-    email: 'hod.biotech@saveetha.com',
-    name: 'Department HOD Desk',
-    role: 'superadmin',
-    roleTitle: 'SIMATS Department Admin',
-    department: 'Department of Biotechnology',
-    badgeColor: 'amber'
-  },
-  'iet.chennai@ietvolunteer.org': {
-    email: 'iet.chennai@ietvolunteer.org',
-    name: 'IET Verification Desk',
-    role: 'verifier',
-    roleTitle: 'IET Sponsor Verification Officer',
-    department: 'IET Chennai Local Network',
-    badgeColor: 'indigo'
-  }
 };
 
-/**
- * Computes cryptographically secure SHA-256 hash using Web Crypto API
- */
 export async function computeSha256(message: string): Promise<string> {
   const msgUint8 = new TextEncoder().encode(message);
   const hashBuffer = await crypto.subtle.digest('SHA-256', msgUint8);
@@ -118,47 +97,7 @@ export async function computeSha256(message: string): Promise<string> {
 }
 
 /**
- * Hashes an organizer passcode with the salt
- */
-export async function hashOrganizerKey(rawPass: string): Promise<string> {
-  const normalized = rawPass.trim().toUpperCase();
-  return computeSha256(`${SALT}:${normalized}:${SALT}`);
-}
-
-/**
- * Enterprise Pre-Computed Salted Hashes for Authorized Master Passcodes
- * No plaintext keys or backdoor roles exist in the bundle.
- */
-const AUTHORIZED_HASH_DIRECTORY: Record<string, { role: OrganizerSession['role']; roleTitle: string; defaultName: string }> = {
-  // Master SuperAdmin Key (CRISPR26#SIMATS$SECURE_ORGANIZER_KEY_2026)
-  'c8991bd722c33853cf5dad47d405476458f92e56bcfb14ecd547283b05a4a17b': {
-    role: 'superadmin',
-    roleTitle: 'SIMATS Department Admin',
-    defaultName: 'SIMATS Biotechnology Desk'
-  },
-  // Organizing Secretary Key (DR_IESHITA#CRISPR26$SECURE)
-  'ae3c4ece3f447ceb0643eed8ed33a335bc94674b3d5698b5870b66e984468649': {
-    role: 'superadmin',
-    roleTitle: 'Organizing Secretary & Admin',
-    defaultName: 'Dr. Ieshita Pan (Organizing Secretary)'
-  },
-  // IET Verification Desk Key (IET#VERIFIER$CRISPR26_CH)
-  '1c81c9fe0de56bc207146ee85aa063e5e625ce7ddab2611b3c3b8d28dfa8f740': {
-    role: 'verifier',
-    roleTitle: 'IET Sponsor Verification Officer',
-    defaultName: 'IET Certificate Officer'
-  },
-  // Student Organizing Lead Key (JAGAN#CHIEF$ORGANIZER26)
-  'f21a1351b12a3d38f0cec1469ef7f1f28c318d249ffc0ebc226e0a3028e4f2b2': {
-    role: 'superadmin',
-    roleTitle: 'Chief Organizer & SuperAdmin',
-    defaultName: 'Kandukuri Jagan'
-  }
-};
-
-/**
- * Interactive Anti-AI Agent & Anti-Bot Proof-of-Human Challenge Engine
- * Protects against automated web crawlers, AI subagents, and headless script attacks.
+ * Interactive Human Verification Check (UI friction against trivial bots; NOT a server security boundary).
  */
 export interface AntiAgentVerification {
   challengeId: string;
@@ -172,15 +111,21 @@ export async function generateAntiAgentChallenge(): Promise<AntiAgentVerificatio
   const numA = Math.floor(Math.random() * 8) + 2;
   const numB = Math.floor(Math.random() * 8) + 2;
   const sum = String(numA + numB);
-  const salt = Math.random().toString(36).substring(2, 10);
-  const expectedHash = await computeSha256(`${SALT}:${sum}:${salt}:${SALT}`);
+  const randBytes = new Uint8Array(8);
+  if (typeof crypto !== 'undefined' && crypto.getRandomValues) {
+    crypto.getRandomValues(randBytes);
+  }
+  const salt = Array.from(randBytes)
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+  const expectedHash = await computeSha256(`${salt}:${sum}`);
 
   return {
     challengeId: `CHALLENGE_${Date.now().toString(36)}`,
     question: `Human Verification Check: What is ${numA} + ${numB}?`,
     expectedHash,
     salt,
-    expiresAt: Date.now() + 180000 // 3 minutes validity
+    expiresAt: Date.now() + 180000,
   };
 }
 
@@ -190,16 +135,15 @@ export async function verifyAntiAgentChallenge(
 ): Promise<boolean> {
   if (!challenge || !userAnswer) return false;
   if (Date.now() > challenge.expiresAt) return false;
-  const cleanAns = userAnswer.trim();
-  const computed = await computeSha256(`${SALT}:${cleanAns}:${challenge.salt}:${SALT}`);
+  const computed = await computeSha256(`${challenge.salt}:${userAnswer.trim()}`);
   return computed === challenge.expectedHash;
 }
 
-/**
- * Generate a short device fingerprint
- */
 function getDeviceFingerprint(): string {
-  const nav = typeof navigator !== 'undefined' ? navigator.userAgent + (navigator.language || '') : 'node-env';
+  const nav =
+    typeof navigator !== 'undefined'
+      ? navigator.userAgent + (navigator.language || '')
+      : 'node-env';
   let hash = 0;
   for (let i = 0; i < nav.length; i++) {
     hash = (hash << 5) - hash + nav.charCodeAt(i);
@@ -208,9 +152,6 @@ function getDeviceFingerprint(): string {
   return Math.abs(hash).toString(16).toUpperCase();
 }
 
-/**
- * Helper to get the set of removed/deleted organizer emails from localStorage
- */
 function getRemovedOrganizersSet(): Set<string> {
   try {
     const raw = localStorage.getItem(REMOVED_ORGANIZERS_KEY);
@@ -229,18 +170,18 @@ function saveRemovedOrganizersSet(set: Set<string>): void {
 }
 
 /**
- * Look up organizer by email (checks built-in list, custom list, and filters out removed emails)
+ * Looks up organizer in UI allowlist (exact email match only).
+ * Server-side authorization always re-validates against `organizer_access` table / Script Properties.
  */
 export function checkEmailAuthorization(email: string): AuthorizedOrganizer | null {
   const clean = email.trim().toLowerCase();
   if (!clean) return null;
 
   const removedSet = getRemovedOrganizersSet();
-  if (removedSet.has(clean)) {
-    return null; // Explicitly deleted by Chief Admin - Access Denied!
+  if (removedSet.has(clean) && clean !== PRIMARY_ADMIN_EMAIL) {
+    return null;
   }
 
-  // 1. Check custom added organizers first
   try {
     const raw = localStorage.getItem(CUSTOM_ORGANIZERS_KEY);
     if (raw) {
@@ -249,35 +190,22 @@ export function checkEmailAuthorization(email: string): AuthorizedOrganizer | nu
     }
   } catch {}
 
-  // 2. Check built-in list
   if (AUTHORIZED_ORGANIZERS[clean]) {
     return AUTHORIZED_ORGANIZERS[clean];
-  }
-
-  // 3. Match user prefix if domain matches (only for kandukurijagan99)
-  if (clean.startsWith('kandukurijagan99') && !removedSet.has('kandukurijagan99@gmail.com')) {
-    return AUTHORIZED_ORGANIZERS['kandukurijagan99@gmail.com'];
   }
 
   return null;
 }
 
-/**
- * Get all authorized organizers (built-in + custom additions minus any deleted ones)
- */
 export function getAllAuthorizedOrganizers(): AuthorizedOrganizer[] {
   const removedSet = getRemovedOrganizersSet();
   const map: Record<string, AuthorizedOrganizer> = {};
 
-  // 1. Add built-in organizers (if not marked deleted)
   Object.entries(AUTHORIZED_ORGANIZERS).forEach(([email, org]) => {
     const cleanEmail = email.toLowerCase().trim();
-    if (!removedSet.has(cleanEmail)) {
-      map[cleanEmail] = org;
-    }
+    map[cleanEmail] = org;
   });
 
-  // 2. Add custom organizers (if not marked deleted)
   try {
     const raw = localStorage.getItem(CUSTOM_ORGANIZERS_KEY);
     if (raw) {
@@ -294,14 +222,9 @@ export function getAllAuthorizedOrganizers(): AuthorizedOrganizer[] {
   return Object.values(map);
 }
 
-/**
- * Add a new authorized organizer email to local registry (SuperAdmin feature)
- */
 export function addAuthorizedOrganizer(organizer: AuthorizedOrganizer): void {
   try {
     const cleanEmail = organizer.email.trim().toLowerCase();
-    
-    // If it was previously removed, un-remove it
     const removedSet = getRemovedOrganizersSet();
     if (removedSet.has(cleanEmail)) {
       removedSet.delete(cleanEmail);
@@ -310,30 +233,25 @@ export function addAuthorizedOrganizer(organizer: AuthorizedOrganizer): void {
 
     const raw = localStorage.getItem(CUSTOM_ORGANIZERS_KEY);
     const customMap: Record<string, AuthorizedOrganizer> = raw ? JSON.parse(raw) : {};
-    customMap[cleanEmail] = {
-      ...organizer,
-      email: cleanEmail
-    };
+    customMap[cleanEmail] = { ...organizer, email: cleanEmail };
     localStorage.setItem(CUSTOM_ORGANIZERS_KEY, JSON.stringify(customMap));
-    logAuditEvent('CONFIG_UPDATE', `Added authorized organizer: ${cleanEmail} (${organizer.name})`, 'SUCCESS');
+    logAuditEvent(
+      'CONFIG_UPDATE',
+      `Synced authorized organizer UI entry: ${cleanEmail} (${organizer.role})`,
+      'SUCCESS'
+    );
   } catch {}
 }
 
-/**
- * Remove an authorized organizer email from local registry
- */
 export function removeAuthorizedOrganizer(email: string): void {
   try {
     const cleanEmail = email.trim().toLowerCase();
-    // Chief SuperAdmin kandukurijagan99 can never be deleted
-    if (cleanEmail === 'kandukurijagan99@gmail.com') return;
+    if (cleanEmail === PRIMARY_ADMIN_EMAIL) return;
 
-    // Add to persistent removed set so built-in list entries are also removed
     const removedSet = getRemovedOrganizersSet();
     removedSet.add(cleanEmail);
     saveRemovedOrganizersSet(removedSet);
 
-    // Delete from custom list if present
     const raw = localStorage.getItem(CUSTOM_ORGANIZERS_KEY);
     if (raw) {
       const customMap: Record<string, AuthorizedOrganizer> = JSON.parse(raw);
@@ -345,11 +263,108 @@ export function removeAuthorizedOrganizer(email: string): void {
   } catch {}
 }
 
+function storeUiSession(
+  match: AuthorizedOrganizer,
+  token: string,
+  expiresAt: number,
+  serverVerified: boolean,
+  authProvider: OrganizerSession['authProvider']
+): OrganizerSession {
+  const now = Date.now();
+  const session: OrganizerSession = {
+    token,
+    name: match.name,
+    email: match.email,
+    role: match.role,
+    roleTitle: match.roleTitle,
+    createdAt: now,
+    expiresAt,
+    deviceFingerprint: getDeviceFingerprint(),
+    serverVerified,
+    authProvider,
+  };
+  sessionStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(session));
+  logAuditEvent(
+    'LOGIN',
+    `Session started [${match.roleTitle}] (${match.email}) via ${authProvider}`,
+    'SUCCESS',
+    match.name,
+    match.roleTitle
+  );
+  return session;
+}
+
 /**
- * ⚡ Authenticates directly with an authorized email (1-Click Instant Secure Access)
+ * Checks if a live Supabase Auth session exists and matches an authorized row in `organizer_access`.
+ * This is the primary server-verified identity path.
+ */
+export async function restoreSupabaseOrganizerSession(): Promise<OrganizerSession | null> {
+  if (!isSupabaseConfigured || !supabase) return null;
+  try {
+    const { data: sessionData } = await supabase.auth.getSession();
+    const authSession = sessionData?.session;
+    const email = authSession?.user?.email?.trim().toLowerCase();
+    if (!authSession || !email) return null;
+
+    const { data: accessRow } = await supabase
+      .from('organizer_access')
+      .select('email, role')
+      .eq('email', email)
+      .maybeSingle();
+
+    if (!accessRow) return null;
+
+    const mappedRole: OrganizerSession['role'] =
+      email === PRIMARY_ADMIN_EMAIL || accessRow.role === 'admin'
+        ? 'superadmin'
+        : accessRow.role === 'reception'
+          ? 'reception'
+          : accessRow.role === 'verifier'
+            ? 'verifier'
+            : accessRow.role === 'judge'
+              ? 'judge'
+              : 'coordinator';
+
+    const match: AuthorizedOrganizer = {
+      email,
+      name:
+        (authSession.user.user_metadata?.full_name as string) ||
+        checkEmailAuthorization(email)?.name ||
+        email,
+      role: mappedRole,
+      roleTitle:
+        mappedRole === 'superadmin'
+          ? 'Chief Organizer & Admin'
+          : mappedRole === 'judge'
+            ? 'Faculty Judge'
+            : mappedRole === 'reception'
+              ? 'Reception & QR Desk'
+              : mappedRole === 'verifier'
+                ? 'Certificate Verifier'
+                : 'Student Event Coordinator',
+      isSuperAdmin: email === PRIMARY_ADMIN_EMAIL,
+    };
+
+    const expiresAt = authSession.expires_at
+      ? authSession.expires_at * 1000
+      : Date.now() + 4 * 60 * 60 * 1000;
+
+    return storeUiSession(match, authSession.access_token, expiresAt, true, 'supabase');
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * UI session initializer after a Google-verified email check.
+ * Does NOT generate a forged cryptographic signature or grant backend authority —
+ * Supabase Auth JWT / Apps Script server token is required for protected backend writes.
  */
 export async function authenticateAuthorizedEmail(
-  email: string
+  email: string,
+  serverToken?: string,
+  serverExpiresAt?: number,
+  authProvider: OrganizerSession['authProvider'] = 'oauth_ui'
 ): Promise<{ success: boolean; session?: OrganizerSession; error?: string }> {
   const clean = email.trim().toLowerCase();
   if (!clean) {
@@ -357,243 +372,214 @@ export async function authenticateAuthorizedEmail(
   }
 
   const match = checkEmailAuthorization(clean);
-  if (match) {
-    resetFailedAttempts();
-
-    const now = Date.now();
-    const expiry = now + 4 * 60 * 60 * 1000; // 4 Hours Session Expiry
-    const fingerprint = getDeviceFingerprint();
-
-    // Create cryptographic token signature
-    const signature = await computeSha256(`${SALT}:${match.role}:${match.email}:${now}:${expiry}:${fingerprint}:${SALT}`);
-    const token = `SYN_SEC_${btoa(JSON.stringify({ r: match.role, e_mail: match.email, t: now, e: expiry, fp: fingerprint }))}_${signature.slice(0, 16)}`;
-
-    const session: OrganizerSession = {
-      token,
-      name: match.name,
-      email: match.email,
-      role: match.role,
-      roleTitle: match.roleTitle,
-      createdAt: now,
-      expiresAt: expiry,
-      deviceFingerprint: fingerprint
-    };
-
-    sessionStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(session));
-    logAuditEvent('LOGIN', `Authorized Email Login: [${match.roleTitle}] (${match.name} <${match.email}>)`, 'SUCCESS', match.name, match.roleTitle);
-
-    return { success: true, session };
-  } else {
+  if (!match) {
     const nextFailed = recordFailedAttempt();
     const remaining = Math.max(0, 5 - nextFailed);
-
-    let errorMsg = `🚫 Unauthorized Access: "${clean}" is not in the Authorized Organizer Directory. (${remaining} attempts remaining)`;
+    let errorMsg = `Unauthorized Access: "${clean}" is not in the Authorized Organizer Directory. (${remaining} attempts remaining)`;
     if (nextFailed >= 5) {
       setLockoutDuration(60);
       errorMsg = 'Security alert: 5 failed authorization attempts. System locked for 60 seconds.';
     }
-
-    logAuditEvent('FAILED_LOGIN', `Unauthorized email access attempt: "${clean}"`, 'ALERT', clean, 'Unverified');
+    logAuditEvent(
+      'FAILED_LOGIN',
+      `Unauthorized email access attempt: "${clean}"`,
+      'ALERT',
+      clean,
+      'Unverified'
+    );
     return { success: false, error: errorMsg };
   }
+
+  resetFailedAttempts();
+  const expiresAt = serverExpiresAt || Date.now() + 4 * 60 * 60 * 1000;
+  const session = storeUiSession(
+    match,
+    serverToken || '',
+    expiresAt,
+    Boolean(serverToken),
+    authProvider
+  );
+  return { success: true, session };
 }
 
 /**
- * 📧 Magic OTP Request & Dispatch (Dispatches real 6-digit code via Google Apps Script)
+ * Server-side OTP Request (SEC-005 Fix):
+ * Never generates OTP in browser, never stores OTP in sessionStorage, never returns `otpTestHint`.
  */
 export async function sendOtpToAuthorizedEmail(
   email: string,
   scriptUrl: string
-): Promise<{ success: boolean; message: string; otpTestHint?: string }> {
+): Promise<{ success: boolean; message: string }> {
   const clean = email.trim().toLowerCase();
   const match = checkEmailAuthorization(clean);
   if (!match) {
     return {
       success: false,
-      message: `🚫 Access Denied: "${clean}" is not registered in the Authorized Organizer Directory.`
+      message: 'Access Denied: email is not registered in the Authorized Organizer Directory.',
     };
   }
 
-  // Generate cryptographically secure 6-digit OTP
-  const randomNum = Math.floor(100000 + Math.random() * 900000);
-  const otpCode = String(randomNum);
-  const expiry = Date.now() + 5 * 60 * 1000; // 5 min expiry
+  logAuditEvent('OTP_REQUEST', `Requested server-side OTP for ${clean}`, 'SUCCESS', match.name, match.roleTitle);
 
-  sessionStorage.setItem(`synora_otp_${clean}`, JSON.stringify({ code: otpCode, expiry }));
-  logAuditEvent('OTP_REQUEST', `Generated 6-digit OTP code for ${clean}`, 'SUCCESS', match.name, match.roleTitle);
-
-  // Dispatch OTP via Google Apps Script (and Telegram)
-  let backendSuccess = false;
   try {
-    const params = new URLSearchParams({
-      action: 'sendadminotp',
-      email: clean,
-      otp: otpCode,
-      name: match.name
+    const res = await fetch(scriptUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify({
+        action: 'sendadminotp',
+        email: clean,
+        name: match.name,
+      }),
     });
-    const res = await fetch(`${scriptUrl}?${params.toString()}`);
     const data = await res.json();
     if (data && data.status === 'success') {
-      backendSuccess = true;
+      return {
+        success: true,
+        message: 'Security Code dispatched by server! Check your authorized Gmail inbox.',
+      };
     }
-  } catch (err) {
-    console.error('Background OTP dispatch error:', err);
-  }
-
-  if (!backendSuccess) {
     return {
       success: false,
-      message: 'Failed to dispatch Security Code via server. Please try again.'
+      message: data?.message || 'Failed to dispatch Security Code via server.',
+    };
+  } catch {
+    return {
+      success: false,
+      message: 'Network error contacting verification server. Please try again.',
     };
   }
-
-  return {
-    success: true,
-    message: `Security Code dispatched to ${clean}! Check your Gmail inbox & Telegram.`,
-    otpTestHint: otpCode
-  };
 }
 
 /**
- * 🔐 Verifies entered 6-digit OTP code
+ * Server-side OTP Verification (SEC-005 Fix):
+ * Verifies the 6-digit code strictly against the server's hashed OTP store and receives a real session token.
  */
 export async function verifyEmailOtp(
   email: string,
-  enteredOtp: string
+  enteredOtp: string,
+  scriptUrl?: string
 ): Promise<{ success: boolean; session?: OrganizerSession; error?: string }> {
   const clean = email.trim().toLowerCase();
   const cleanOtp = enteredOtp.trim().replace(/\D/g, '');
 
-  const match = checkEmailAuthorization(clean);
-  if (!match) {
-    return { success: false, error: 'Email is not authorized in directory.' };
+  if (!clean || cleanOtp.length !== 6) {
+    return { success: false, error: 'Please enter the 6-digit Security Code sent to your email.' };
   }
 
-  const rawStored = sessionStorage.getItem(`synora_otp_${clean}`);
-  if (!rawStored) {
-    return { success: false, error: 'No active OTP session found. Please click "Send Security Code".' };
+  if (!scriptUrl) {
+    return { success: false, error: 'Verification server URL is not configured.' };
   }
 
   try {
-    const { code, expiry } = JSON.parse(rawStored);
-    if (Date.now() > expiry) {
-      sessionStorage.removeItem(`synora_otp_${clean}`);
-      return { success: false, error: 'Security OTP has expired (5 min validity). Please request a new code.' };
+    const res = await fetch(scriptUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify({
+        action: 'verifyadminotp',
+        email: clean,
+        otp: cleanOtp,
+      }),
+    });
+    const data = await res.json();
+    if (data && data.status === 'success' && data.token) {
+      resetFailedAttempts();
+      return authenticateAuthorizedEmail(
+        data.session?.email || clean,
+        data.token,
+        data.expiresAt,
+        'apps_script'
+      );
     }
 
-    if (code !== cleanOtp) {
-      return { success: false, error: 'Incorrect 6-digit Security Code. Please check your email inbox.' };
+    const nextFailed = recordFailedAttempt();
+    if (nextFailed >= 5) {
+      setLockoutDuration(60);
     }
-
-    sessionStorage.removeItem(`synora_otp_${clean}`);
-    return authenticateAuthorizedEmail(clean);
+    logAuditEvent('FAILED_LOGIN', `Invalid OTP attempt for ${clean}`, 'ALERT', clean, 'Unverified');
+    return { success: false, error: data?.message || 'Incorrect or expired 6-digit Security Code.' };
   } catch {
-    return { success: false, error: 'Verification error. Please try again.' };
+    return { success: false, error: 'Unable to reach verification server. Please try again.' };
   }
 }
 
 /**
- * Authenticates an entered passcode against authorized cryptographic hashes
+ * Passcode authentication via backend `adminlogin` endpoint only (SEC-001 Fix).
+ * Zero hardcoded passcodes or pre-computed hash directories exist in client source.
  */
 export async function authenticatePasscode(
   enteredPass: string,
-  enteredUser?: string
+  enteredUser?: string,
+  scriptUrl?: string
 ): Promise<{ success: boolean; session?: OrganizerSession; error?: string }> {
-  const cleanPass = enteredPass.trim().toUpperCase();
-  if (!cleanPass) {
-    return { success: false, error: 'Security passcode is required.' };
+  const cleanPass = enteredPass.trim();
+  if (!cleanPass || !scriptUrl) {
+    return {
+      success: false,
+      error: 'Passcode verification requires the backend server endpoint.',
+    };
   }
 
-  const computedHash = await hashOrganizerKey(cleanPass);
-  const match = AUTHORIZED_HASH_DIRECTORY[computedHash];
-
-  if (match) {
-    resetFailedAttempts();
-
-    const now = Date.now();
-    const expiry = now + 4 * 60 * 60 * 1000; // 4 Hours Session Expiry
-    const fingerprint = getDeviceFingerprint();
-
-    // Create cryptographic token signature
-    const signature = await computeSha256(`${SALT}:${match.role}:${now}:${expiry}:${fingerprint}:${SALT}`);
-    const token = `SYN_SEC_${btoa(JSON.stringify({ r: match.role, t: now, e: expiry, fp: fingerprint }))}_${signature.slice(0, 16)}`;
-
-    const customName = enteredUser?.trim() || match.defaultName;
-
-    const session: OrganizerSession = {
-      token,
-      name: customName,
-      role: match.role,
-      roleTitle: match.roleTitle,
-      createdAt: now,
-      expiresAt: expiry,
-      deviceFingerprint: fingerprint
-    };
-
-    sessionStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(session));
-    logAuditEvent('LOGIN', `Authenticated as [${match.roleTitle}] (${customName})`, 'SUCCESS', customName, match.roleTitle);
-
-    return { success: true, session };
-  } else {
-    const nextFailed = recordFailedAttempt();
-    const remaining = Math.max(0, 5 - nextFailed);
-
-    let errorMsg = `Invalid security key. (${remaining} attempts remaining)`;
-    if (nextFailed >= 5) {
-      setLockoutDuration(60);
-      errorMsg = 'Security alert: 5 failed attempts detected. System locked for 60 seconds.';
-    } else if (nextFailed >= 3) {
-      errorMsg = `Warning: High security zone. ${remaining} attempts remaining before temporary desk lockout.`;
+  try {
+    const res = await fetch(scriptUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify({
+        action: 'adminlogin',
+        userId: enteredUser?.trim() || 'admin',
+        password: cleanPass,
+      }),
+    });
+    const data = await res.json();
+    if (data && data.status === 'success' && data.token) {
+      resetFailedAttempts();
+      const email = String(data.admin?.email || PRIMARY_ADMIN_EMAIL).toLowerCase();
+      const match: AuthorizedOrganizer = {
+        email,
+        name: String(data.admin?.name || enteredUser || 'Chief Organizer'),
+        role: 'superadmin',
+        roleTitle: 'Chief Organizer & Admin',
+        isSuperAdmin: email === PRIMARY_ADMIN_EMAIL,
+      };
+      return {
+        success: true,
+        session: storeUiSession(match, data.token, data.expiresAt || Date.now() + 4 * 3600 * 1000, true, 'apps_script'),
+      };
     }
 
-    logAuditEvent('FAILED_LOGIN', `Failed login attempt with username: "${enteredUser || 'N/A'}"`, 'ALERT', enteredUser || 'Unknown', 'Unverified');
-    return { success: false, error: errorMsg };
+    const nextFailed = recordFailedAttempt();
+    if (nextFailed >= 5) setLockoutDuration(60);
+    logAuditEvent('FAILED_LOGIN', 'Failed server passcode authentication attempt', 'ALERT', enteredUser || 'Unknown', 'Unverified');
+    return { success: false, error: data?.message || 'Invalid credentials.' };
+  } catch {
+    return { success: false, error: 'Unable to reach authentication server.' };
   }
 }
 
 /**
- * Validate current active session with cryptographic signature & expiry check
+ * Validates active session metadata and prefers a real Supabase Auth session when present.
  */
 export async function validateActiveSession(): Promise<OrganizerSession | null> {
+  const sbSession = await restoreSupabaseOrganizerSession();
+  if (sbSession) return sbSession;
+
   try {
     const raw = sessionStorage.getItem(SESSION_STORAGE_KEY);
     if (!raw) return null;
 
     const session: OrganizerSession = JSON.parse(raw);
-    const now = Date.now();
-
-    // Check expiry
-    if (session.expiresAt && now > session.expiresAt) {
-      terminateSession('Session expired after 4 hours.');
+    if (session.expiresAt && Date.now() > session.expiresAt) {
+      terminateSession('Session expired.');
       return null;
     }
 
-    // Check device fingerprint
     const currentFp = getDeviceFingerprint();
     if (session.deviceFingerprint && session.deviceFingerprint !== currentFp) {
-      terminateSession('Security violation: Device fingerprint mismatch.');
-      return null;
-    }
-
-    // Verify token signature integrity
-    const parts = session.token.split('_');
-    if (parts.length < 4) {
-      terminateSession('Corrupt session token format.');
-      return null;
-    }
-
-    const payload = JSON.parse(atob(parts[2]));
-    const expectedSig = payload.e_mail
-      ? await computeSha256(`${SALT}:${payload.r}:${payload.e_mail}:${payload.t}:${payload.e}:${payload.fp}:${SALT}`)
-      : await computeSha256(`${SALT}:${payload.r}:${payload.t}:${payload.e}:${payload.fp}:${SALT}`);
-
-    if (parts[3] !== expectedSig.slice(0, 16)) {
-      terminateSession('Cryptographic signature verification failed.');
+      terminateSession('Session device context changed.');
       return null;
     }
 
     return session;
-  } catch (e) {
+  } catch {
     terminateSession('Session validation error.');
     return null;
   }
@@ -609,9 +595,6 @@ export function getOrganizerSessionSync(): OrganizerSession | null {
   }
 }
 
-/**
- * Terminate Session
- */
 export function terminateSession(reason = 'Organizer logged out'): void {
   try {
     const raw = sessionStorage.getItem(SESSION_STORAGE_KEY);
@@ -621,11 +604,11 @@ export function terminateSession(reason = 'Organizer logged out'): void {
     }
   } catch {}
   sessionStorage.removeItem(SESSION_STORAGE_KEY);
+  if (isSupabaseConfigured && supabase) {
+    void supabase.auth.signOut().catch(() => {});
+  }
 }
 
-/**
- * Lockout State Manager
- */
 export function getLockoutStatus(): { isLocked: boolean; remainingSeconds: number } {
   try {
     const raw = localStorage.getItem(LOCKOUT_KEY);
@@ -633,8 +616,7 @@ export function getLockoutStatus(): { isLocked: boolean; remainingSeconds: numbe
     const lockUntil = Number(raw);
     const now = Date.now();
     if (lockUntil > now) {
-      const remaining = Math.ceil((lockUntil - now) / 1000);
-      return { isLocked: true, remainingSeconds: remaining };
+      return { isLocked: true, remainingSeconds: Math.ceil((lockUntil - now) / 1000) };
     }
     localStorage.removeItem(LOCKOUT_KEY);
   } catch {}
@@ -642,8 +624,7 @@ export function getLockoutStatus(): { isLocked: boolean; remainingSeconds: numbe
 }
 
 export function setLockoutDuration(seconds: number): void {
-  const until = Date.now() + seconds * 1000;
-  localStorage.setItem(LOCKOUT_KEY, String(until));
+  localStorage.setItem(LOCKOUT_KEY, String(Date.now() + seconds * 1000));
 }
 
 function getFailedAttemptsCount(): number {
@@ -665,9 +646,6 @@ function resetFailedAttempts(): void {
   localStorage.removeItem(LOCKOUT_KEY);
 }
 
-/**
- * Security Audit Log Engine
- */
 export function logAuditEvent(
   action: AuditLogEntry['action'],
   details: string,
@@ -681,12 +659,20 @@ export function logAuditEvent(
 
     const newEntry: AuditLogEntry = {
       id: `AUDIT-${Date.now().toString(36).toUpperCase()}`,
-      timestamp: new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: true }) + ', ' + new Date().toLocaleDateString('en-GB'),
+      timestamp:
+        new Date().toLocaleTimeString('en-IN', {
+          hour: '2-digit',
+          minute: '2-digit',
+          second: '2-digit',
+          hour12: true,
+        }) +
+        ', ' +
+        new Date().toLocaleDateString('en-GB'),
       operator,
       role,
       action,
       details,
-      status
+      status,
     };
 
     logs.unshift(newEntry);

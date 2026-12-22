@@ -69,10 +69,82 @@ export interface TeamTicket {
   txnId?: string;
   internalRegNo?: string;
   paymentScreenshotBase64?: string;
+  paymentScreenshotUrl?: string;
   collegeIdCardBase64?: string;
+  collegeIdCardUrl?: string;
   collegeIdCardName?: string;
   verifiedBy?: string;
   certificateStatus?: 'pending' | 'eligible' | 'issued';
+  certificateEmailedAt?: string;
+  problemStatement?: string;
+  problemStatementCode?: string;
+  problemStatementLocked?: boolean;
+  teamPassword?: string;
+  submissionRepoUrl?: string;
+  submissionDemoUrl?: string;
+  submissionDeckUrl?: string;
+  submissionSummary?: string;
+  submissionTechStack?: string;
+  submittedAt?: string;
+  submissionEditUnlocked?: boolean;
+  registrationEditUnlocked?: boolean;
+}
+
+export interface EventConfig {
+  id: string;
+  eventName: string;
+  eventTitle: string;
+  eventSubtitle: string;
+  institution: string;
+  department: string;
+  sponsorFull: string;
+  venue: string;
+  eventDate: string;
+  dateFormatted: string;
+  studentFee: number;
+  facultyFee: number;
+  registrationOpen: boolean;
+  leaderboardFrozen: boolean;
+  certificateTemplateUrl: string;
+  whatsappGroupUrl: string;
+  activeRound: string;
+  submissionDeadline?: string;
+  projectSubmissionEnabled?: boolean;
+  teamPortalEnabled?: boolean;
+  updatedAt?: string;
+}
+
+export interface ProblemStatementItem {
+  code: string;
+  title: string;
+  description: string;
+  track: string;
+  maxTeams: number;
+  active: boolean;
+  sortOrder: number;
+}
+
+export interface JudgingRubricItem {
+  id: string;
+  key: string;
+  label: string;
+  description: string;
+  maxScore: number;
+  weight: number;
+  sortOrder: number;
+  active: boolean;
+}
+
+export interface MentorRequestItem {
+  id: string;
+  teamId: string;
+  teamName: string;
+  tableOrLocation: string;
+  category: 'technical' | 'pitch' | 'hardware' | 'general';
+  note: string;
+  status: 'open' | 'claimed' | 'resolved';
+  claimedBy?: string;
+  createdAt: string;
 }
 
 export interface RegistrationFormData {
@@ -109,6 +181,7 @@ export interface RegistrationFormData {
 export interface RegistrationResponse {
   success: boolean;
   teamId?: string;
+  teamPassword?: string;
   message?: string;
   ticket?: TeamTicket;
 }

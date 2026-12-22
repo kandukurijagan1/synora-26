@@ -17,9 +17,8 @@ export const EVENT_DETAILS = {
   facultyFee: 500,
   registrationClosedDate: "November 18, 2026 · 10:00 PM IST",
   whatsappGroupUrl: "https://chat.whatsapp.com/ESMuU0nwLljLXbWpREEmo2",
-  scriptUrl: "https://script.google.com/macros/s/AKfycbyrGZ7XmO-Oj2i0vo7S357KtJQULUR4i6eHYmilVKsuqYDs1_sRi-tDmR-J4bLmhm4fLg/exec",
-  adminScriptUrl: "https://script.google.com/macros/s/AKfycbyrGZ7XmO-Oj2i0vo7S357KtJQULUR4i6eHYmilVKsuqYDs1_sRi-tDmR-J4bLmhm4fLg/exec",
-  googleClientId: "902168382803-6gof845v72ku6k4lp4mecsgr3l1uc3s0.apps.googleusercontent.com"
+  scriptUrl: "https://script.google.com/macros/s/AKfycbwf7i6ijkX-i7gJ6aQ1mxACoKwyaTTadABNUinzQ3aZsYXVEsYYG73t_WF1_fN1S2GcAA/exec",
+  adminScriptUrl: "https://script.google.com/macros/s/AKfycbwf7i6ijkX-i7gJ6aQ1mxACoKwyaTTadABNUinzQ3aZsYXVEsYYG73t_WF1_fN1S2GcAA/exec"
 };
 
 export const TRACKS: Track[] = [

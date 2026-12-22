@@ -1,0 +1,416 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+
+const ROOT = process.cwd();
+
+function readText(relPath) {
+  return fs.readFileSync(path.join(ROOT, relPath), 'utf8');
+}
+
+function listFilesRecursive(dir) {
+  const full = path.join(ROOT, dir);
+  if (!fs.existsSync(full)) return [];
+  const results = [];
+  for (const entry of fs.readdirSync(full, { withFileTypes: true })) {
+    const entryPath = path.join(full, entry.name);
+    if (entry.isDirectory()) {
+      results.push(...listFilesRecursive(path.relative(ROOT, entryPath)));
+    } else {
+      results.push(path.relative(ROOT, entryPath));
+    }
+  }
+  return results;
+}
+
+// ---------------------------------------------------------------------------
+// 1. Secret Hygiene Tests (SEC-001)
+// ---------------------------------------------------------------------------
+test('No hardcoded credentials, bot tokens, or fallback passcodes remain in source', () => {
+  const forbiddenPatterns = [
+    /192472374@jagan/,
+    /8766828763:/,
+    /ORGANIZER_CRISPR26/,
+    /SYNORA-ADMIN-2026/,
+    /DR_IESHITA#/,
+    /IET#VERIFIER/,
+    /JAGAN#CHIEF/,
+    /sb_secret_[A-Za-z0-9_-]+/,
+    /otpTestHint/,
+    /CRISPR26_SIMATS_ENGINEERING_SECURE_SALT_v2/,
+  ];
+
+  const files = [
+    ...listFilesRecursive('src'),
+    ...listFilesRecursive('google-apps-script'),
+    ...listFilesRecursive('supabase/functions'),
+    'test_sync.js',
+    'test_checkin.js',
+    '.env.example',
+  ].filter((f) => fs.existsSync(path.join(ROOT, f)));
+
+  const stripComments = (src) =>
+    src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/.*$/gm, '$1');
+
+  const violations = [];
+  for (const file of files) {
+    const content = file.endsWith('.ts') || file.endsWith('.tsx') || file.endsWith('.js') || file.endsWith('.gs')
+      ? stripComments(readText(file))
+      : readText(file);
+    for (const pat of forbiddenPatterns) {
+      if (pat.test(content)) {
+        violations.push(`${file} matched ${pat}`);
+      }
+    }
+  }
+  assert.deepEqual(violations, [], `Found forbidden secrets: ${violations.join('; ')}`);
+});
+
+test('.gitignore excludes .env and sensitive env files', () => {
+  const gitignore = readText('.gitignore');
+  assert.match(gitignore, /^\.env$/m);
+  assert.match(gitignore, /^\.env\.\*$/m);
+  assert.match(gitignore, /^!\.env\.example$/m);
+});
+
+// ---------------------------------------------------------------------------
+// 2. Google Apps Script Security & Syntax Tests (SEC-002, SEC-005, SEC-008, SEC-017)
+// ---------------------------------------------------------------------------
+test('google-apps-script/Code.gs parses cleanly as valid JavaScript', () => {
+  const code = readText('google-apps-script/Code.gs');
+  assert.doesNotThrow(() => new Function(code));
+});
+
+test('Apps Script enforces centralized auth middleware, exact email match, and no PIN leaks', () => {
+  const code = readText('google-apps-script/Code.gs');
+  assert.match(code, /function requireAuthorizedRequest\(/);
+  assert.match(code, /function verifyEvaluatorPinHash\(/);
+  assert.match(code, /function handleVerifyAdminOtp\(/);
+  assert.doesNotMatch(code, /clean\.startsWith\(AUTHORIZED_ADMIN_EMAILS/);
+  assert.doesNotMatch(code, /pin:\s*String\(row\[5\]/);
+  assert.match(code, /\^\[a-zA-Z_\$\]\[a-zA-Z0-9_\$\.\]/);
+  assert.doesNotMatch(code, /telegram|TELEGRAM_/i);
+});
+
+test('src/data/appsScriptSource.ts exports GOOGLE_APPS_SCRIPT_SOURCE matching Code.gs', () => {
+  const code = readText('google-apps-script/Code.gs');
+  const tsSource = readText('src/data/appsScriptSource.ts');
+  assert.match(tsSource, /export const GOOGLE_APPS_SCRIPT_SOURCE = /);
+  assert.ok(tsSource.includes(JSON.stringify(code)), 'appsScriptSource.ts is out of sync with Code.gs');
+});
+
+// ---------------------------------------------------------------------------
+// 3. Edge Function Security Contract Tests (SEC-010)
+// ---------------------------------------------------------------------------
+test('send-certificate-email Edge Function enforces JWT auth, DB lookup, escaping, and MIME checks', () => {
+  const fnCode = readText('supabase/functions/send-certificate-email/index.ts');
+  assert.doesNotMatch(fnCode, /--no-verify-jwt/);
+  assert.match(fnCode, /adminClient\.auth\.getUser\(jwt\)/);
+  assert.match(fnCode, /from\('organizer_access'\)/);
+  assert.match(fnCode, /escapeHtml\(/);
+  assert.match(fnCode, /ALLOWED_MIME_TYPES/);
+  assert.match(fnCode, /MAX_SINGLE_BYTES/);
+  assert.match(fnCode, /DUPLICATE_DISPATCH/);
+  assert.match(fnCode, /teamRow\.leader_email/);
+});
+
+// ---------------------------------------------------------------------------
+// 4. Migration 002 Security Hardening Tests (SEC-003, SEC-006, SEC-011, SEC-012, SEC-013, SEC-014)
+// ---------------------------------------------------------------------------
+test('002_security_hardening.sql removes public FOR ALL policies and adds concurrency/auth RPCs', () => {
+  const sql = readText('supabase/migrations/002_security_hardening.sql');
+  assert.doesNotMatch(sql, /for all to anon/i);
+  assert.match(sql, /drop policy if exists "Public access announcements"/i);
+  assert.match(sql, /drop policy if exists "Public access multi_judge_scores"/i);
+  assert.match(sql, /pg_advisory_xact_lock/);
+  assert.match(sql, /lock_team_problem_statement_verified/);
+  assert.match(sql, /submit_team_project/);
+  assert.match(sql, /create_mentor_request_verified/);
+  assert.match(sql, /new\.team_password := null/i);
+  assert.match(sql, /'receipts'/);
+  assert.match(sql, /revoke execute on function public\.auth_has_role\(text\[\]\) from public, anon/i);
+  assert.match(sql, /Staff read judge_scores/);
+  assert.match(sql, /Public register pending team/);
+  assert.match(sql, /get_public_pass/);
+  assert.match(sql, /idx_teams_team_id_upper/);
+  assert.match(sql, /idx_teams_leader_phone_last10/);
+  assert.match(sql, /v_authenticated boolean := false/);
+  assert.doesNotMatch(sql, /v_matched\.team_id is null/i);
+  assert.match(sql, /verify_team_upload_secret/);
+
+  // Every CREATE POLICY must have a preceding DROP POLICY IF EXISTS for idempotent re-runs
+  const createdPolicies = [...sql.matchAll(/create policy "([^"]+)"/gi)].map((m) => m[1]);
+  const droppedPolicies = new Set([...sql.matchAll(/drop policy if exists "([^"]+)"/gi)].map((m) => m[1]));
+  const missingDrops = createdPolicies.filter((p) => !droppedPolicies.has(p));
+  assert.deepEqual(missingDrops, [], `Policies missing DROP IF EXISTS: ${missingDrops.join(', ')}`);
+});
+
+test('Staging seed, verification SQL, and upload-registration-doc Edge Function exist with guards', () => {
+  const seed = readText('supabase/seeds/staging_test_data.sql');
+  assert.match(seed, /Safety abort/);
+  const verify = readText('supabase/tests/verify_security_and_rls.sql');
+  assert.match(verify, /RLS enabled on all 11 public tables/);
+  assert.match(verify, /get_public_pass/);
+  const uploadFn = readText('supabase/functions/upload-registration-doc/index.ts');
+  assert.match(uploadFn, /upsert:\s*false/);
+  assert.match(uploadFn, /ALLOWED_MIME_TYPES/);
+  assert.match(uploadFn, /teamRow\.checked_in/);
+  assert.match(uploadFn, /verify_team_upload_secret/);
+  assert.match(uploadFn, /matchesMagicBytes/);
+  assert.match(uploadFn, /MAX_REQUEST_BYTES/);
+  assert.match(uploadFn, /TEAM_ID_PATTERN/);
+  assert.match(uploadFn, /\.remove\(\[path\]\)/);
+  const sbApi = readText('src/services/supabaseApi.ts');
+  assert.match(sbApi, /teamPassword:\s*generatedPwd/);
+});
+
+test('Migration 003 implements passwordless Team Leader Google OAuth RPCs with strict ownership checks', () => {
+  const sql = readText('supabase/migrations/003_leader_google_auth.sql');
+  assert.match(sql, /get_my_leader_team/);
+  assert.match(sql, /lock_team_problem_statement_google/);
+  assert.match(sql, /submit_team_project_google/);
+  assert.match(sql, /create_mentor_request_google/);
+  assert.match(sql, /revoke execute on function public\.get_my_leader_team\(\) from public, anon/i);
+  assert.match(sql, /revoke execute on function public\.submit_team_project_google/i);
+  assert.match(sql, /lower\(trim\(coalesce\(v_team\.leader_email, ''\)\)\) <> v_email/i);
+  const teamView = readText('src/components/team/TeamPortalView.tsx');
+  assert.match(teamView, /signInTeamLeaderWithGoogleOAuth/);
+  assert.match(teamView, /Continue with Google \(Team Leader\)/);
+  // Password / Entry Ref / Pass ID login clutter must stay removed
+  assert.doesNotMatch(teamView, /loginTeamWithPassword|loginTeamPortal|Entry Ref|showTeamPwd|showPassId/);
+  const accessMgr = readText('src/components/organizer/AccessManager.tsx');
+  assert.doesNotMatch(accessMgr, /Entry Ref|Passwords Vault|resetTeamPassword|generateMissingTeamPasswords/);
+  const orgPortal = readText('src/components/organizer/OrganizerPortal.tsx');
+  assert.doesNotMatch(orgPortal, /Entry Ref|Team Portal Password|resetTeamPassword|getLocalTeamPasswordsMap/);
+  assert.match(orgPortal, /signInWithSupabaseGoogleOAuth/);
+  assert.match(orgPortal, /restoreSupabaseOrganizerSession/);
+  // Prevent double-hash OAuth redirects (?team=1#team#access_token=...)
+  const platformSvc = readText('src/services/platformService.ts');
+  assert.doesNotMatch(platformSvc, /redirectTo:.*\?team=1#team/);
+  assert.doesNotMatch(platformSvc, /redirectTo:.*\?organizer=1#organizer/);
+  // PKCE prevents access tokens from appearing in browser URLs
+  const sbClient = readText('src/services/supabaseClient.ts');
+  assert.match(sbClient, /flowType:\s*'pkce'/);
+  // Migration 004 provides safe public RPCs + full RLS lockdown including storage & organizer_access
+  const mig004 = readText('supabase/migrations/004_public_rpcs_and_lockdown.sql');
+  assert.match(mig004, /get_problem_statement_usage/);
+  assert.match(mig004, /get_public_leaderboard/);
+  assert.match(mig004, /get_my_leader_team_status/);
+  assert.match(mig004, /drop policy if exists "Allow public select on organizer_access"/i);
+  assert.match(mig004, /revoke all on[\s\S]*public\.teams[\s\S]*from anon/i);
+  assert.match(mig004, /update storage\.buckets set public = false where id in \('receipts', 'submissions'\)/i);
+  // No exposed Google OAuth Client ID, legacy GIS button, sample team pass, or Unmask button in UI
+  assert.doesNotMatch(orgPortal, /Google OAuth Settings|googleBtnContainerRef|902168382803-/);
+  const hackathonData = readText('src/data/hackathonData.ts');
+  assert.doesNotMatch(hackathonData, /902168382803-|googleClientId/);
+  const appTsx = readText('src/App.tsx');
+  assert.doesNotMatch(appTsx, /SYN26-XC9Y-P362/);
+  const passView = readText('src/components/pass/DigitalPassView.tsx');
+  assert.doesNotMatch(passView, /sampleTicket|Unmask Details|SYN26-XC9Y-P362/);
+  // Registration requires verified Google login and locks leader_email at UI and DB RLS level
+  assert.match(platformSvc, /signInForRegistrationWithGoogleOAuth/);
+  assert.doesNotMatch(platformSvc, /redirectTo:.*\?register=1#/);
+  const regView = readText('src/components/home/RegistrationSection.tsx');
+  assert.match(regView, /signInForRegistrationWithGoogleOAuth/);
+  assert.match(regView, /Verified &amp; Locked/);
+  assert.match(regView, /readOnly/);
+  const mig005 = readText('supabase/migrations/005_verified_registration_rls.sql');
+  assert.match(mig005, /revoke insert on public\.teams from anon/i);
+  assert.match(mig005, /lower\(trim\(coalesce\(leader_email, ''\)\)\) = lower\(trim\(coalesce\(auth\.jwt\(\) ->> 'email', ''\)\)\)/i);
+  // Migration 006 enforces read-only post-registration lock with admin-only one-time edit unlock
+  const mig006 = readText('supabase/migrations/006_registration_edit_lock.sql');
+  assert.match(mig006, /registration_edit_unlocked/);
+  assert.match(mig006, /get_my_registered_team/);
+  assert.match(mig006, /update_my_registered_team/);
+  assert.match(mig006, /set_registration_edit_access/);
+  assert.match(mig006, /registration_edit_unlocked = false/);
+  assert.match(mig006, /revoke execute on function public\.set_registration_edit_access/i);
+  assert.match(orgPortal, /Allow Reg Edit/);
+  assert.match(regView, /fetchMyRegisteredTeamFromSupabase/);
+  assert.match(regView, /updateMyRegisteredTeamInSupabase/);
+  // Migration 007 strictly blocks teammates from Team Portal login and flags them immediately on registration
+  const mig007 = readText('supabase/migrations/007_teammate_access_rules.sql');
+  assert.match(mig007, /TEAMMATE_NOT_ALLOWED/);
+  assert.match(mig007, /TEAMMATE_ONLY/);
+  assert.match(mig007, /revoke execute on function public\.get_my_leader_team\(\) from public, anon/i);
+  assert.match(regView, /TEAMMATE_ONLY/);
+  assert.match(regView, /Already Registered as Team Member/);
+  assert.doesNotMatch(teamView, /loadSavedTeamSession/);
+  // Migration 008 + complete admin team registration deletion (Supabase, cache, Apps Script)
+  const mig008 = readText('supabase/migrations/008_delete_team_registration.sql');
+  assert.match(mig008, /delete_team_registration/);
+  assert.match(mig008, /auth_has_role\(array\['admin'\]\)/);
+  assert.match(mig008, /revoke execute on function public\.delete_team_registration\(text\) from public, anon/i);
+  const codeGs = readText('google-apps-script/Code.gs');
+  assert.match(codeGs, /function handleDeleteTeam\(/);
+  assert.match(codeGs, /action === "deleteteam"/);
+  const sbApi = readText('src/services/supabaseApi.ts');
+  assert.match(sbApi, /deleteTeamRegistrationInSupabase/);
+  const apiTs = readText('src/services/api.ts');
+  assert.match(apiTs, /removeTicketFromCache/);
+  assert.match(orgPortal, /Delete Registration\?/);
+  // Private receipts/ID cards must use signed URLs (never raw relative hrefs) + internal ₹0 display
+  const mig009 = readText('supabase/migrations/009_staff_read_receipts.sql');
+  assert.match(mig009, /Staff read private receipts/);
+  assert.match(orgPortal, /getSignedStorageUrl/);
+  assert.match(orgPortal, /handleOpenPrivateDoc/);
+  assert.doesNotMatch(orgPortal, /href=\{selectedTeam\.collegeIdCardUrl\}/);
+  assert.doesNotMatch(orgPortal, /href=\{selectedTeam\.paymentScreenshotUrl\}/);
+  // Mentor Help Queue removed & Project Submission Hub gated behind Admin toggle (default OFF / Face-to-Face)
+  assert.doesNotMatch(teamView, /Request Mentor Help|createMentorRequest|Live Mentor/);
+  const analyticsHub = readText('src/components/organizer/OrganizerAnalyticsHub.tsx');
+  assert.doesNotMatch(analyticsHub, /Live Mentor Help Queue|fetchMentorRequests|subscribeToMentorRequestsRealtime/);
+  assert.doesNotMatch(platformSvc, /export async function createMentorRequest|export async function fetchMentorRequests/);
+  const mig010 = readText('supabase/migrations/010_project_submission_toggle.sql');
+  assert.match(mig010, /add column if not exists project_submission_enabled boolean not null default false/i);
+  assert.match(mig010, /SUBMISSION_DISABLED/);
+  assert.match(mig010, /revoke execute on function public\.submit_team_project_google[\s\S]*from public, anon/i);
+  assert.match(mig010, /revoke execute on function public\.submit_team_project\([\s\S]*from public, anon/i);
+  assert.doesNotMatch(teamView, /Face-to-Face Project Evaluation/);
+  assert.match(teamView, /ticket\.problemStatementLocked && projectSubmissionEnabled/);
+  const eventCfgMgr = readText('src/components/organizer/EventConfigManager.tsx');
+  assert.match(eventCfgMgr, /Project Submission Hub Form/);
+  assert.match(eventCfgMgr, /projectSubmissionEnabled/);
+  const subHub = readText('src/components/organizer/SubmissionsHub.tsx');
+  assert.match(subHub, /projectSubmissionEnabled/);
+  // Migration 011: Admin hide/release toggle for Team Portal button & /#team access
+  const mig011 = readText('supabase/migrations/011_team_portal_toggle.sql');
+  assert.match(mig011, /add column if not exists team_portal_enabled boolean not null default false/i);
+  assert.match(mig011, /TEAM_PORTAL_CLOSED/);
+  assert.match(mig011, /TEAMMATE_NOT_ALLOWED/);
+  assert.match(mig011, /revoke execute on function public\.get_my_leader_team\(\) from public, anon/i);
+  assert.match(appTsx, /onOpenTeam=\{teamPortalEnabled \? \(\) => navigateToView\('team'\) : undefined\}/);
+  assert.match(teamView, /Team Portal Not Open Yet/);
+  assert.match(eventCfgMgr, /Release Team Portal/);
+  assert.match(eventCfgMgr, /Hide Team Portal/);
+  // College Mailer Apps Script + ZIP relay via send-certificate-email Edge Function
+  const mailerGs = readText('google-apps-script/CollegeMailer.gs');
+  assert.doesNotThrow(() => new Function(mailerGs));
+  assert.match(mailerGs, /function safeEqual\(/);
+  assert.match(mailerGs, /MAILER_SECRET/);
+  assert.match(mailerGs, /isZipBytes/);
+  assert.match(mailerGs, /MailApp\.getRemainingDailyQuota/);
+  const edgeMail = readText('supabase/functions/send-certificate-email/index.ts');
+  assert.match(edgeMail, /application\/zip/);
+  assert.match(edgeMail, /COLLEGE_MAILER_URL/);
+  assert.match(edgeMail, /COLLEGE_MAILER_SECRET/);
+  assert.match(edgeMail, /hasZipMagicPrefix/);
+  assert.match(edgeMail, /const allowIneligible = Boolean\(body\?\.allowIneligible\) && isAdmin;/);
+  assert.match(edgeMail, /const forceResend = Boolean\(body\?\.forceResend\) && isAdmin;/);
+  assert.match(edgeMail, /Official Certificate Archive/);
+  assert.match(edgeMail, /Certified Team Members/);
+  assert.match(edgeMail, /#090514 0%, #1e1035 50%, #064e3b 100%/);
+  const certGen = readText('src/utils/certificateGenerator.ts');
+  assert.match(certGen, /export async function buildTeamCertificatesZipAttachment\(/);
+  const certHub = readText('src/components/organizer/CertificateHub.tsx');
+  assert.match(certHub, /buildTeamCertificatesZipAttachment/);
+  assert.match(certHub, /Send All Eligible/);
+  assert.match(certHub, /Allow Non-Eligible:/);
+  assert.match(certHub, /Resend Sent \(/);
+  assert.match(certHub, /runParallelBatch/);
+  assert.match(certHub, /Mail Status/);
+  assert.match(certHub, /Mail Sent \(/);
+  assert.match(certHub, /Mail Pending \(/);
+  assert.doesNotMatch(certHub, /SynoraApi\.sendTeamCertificatesEmail/);
+});
+
+test('src/services/api.ts forwards server sessionToken on protected Apps Script routes', () => {
+  const src = readText('src/services/api.ts');
+  assert.match(src, /sessionToken:\s*authToken/);
+  assert.match(src, /sessionToken:\s*adminKey/);
+  assert.match(src, /sessionToken:\s*payload\.adminKey/);
+});
+
+// ---------------------------------------------------------------------------
+// 5. Pure Logic Security Unit Tests (JSONP, Email Exact Match, Escaping, URL, Storage, Offline Queue)
+// ---------------------------------------------------------------------------
+test('JSONP callback validator rejects injection payloads and accepts safe identifiers', () => {
+  const isValidCallback = (cb) => /^[a-zA-Z_$][a-zA-Z0-9_$.]{0,60}$/.test(String(cb || '').trim());
+  assert.equal(isValidCallback('handleResponse'), true);
+  assert.equal(isValidCallback('jsonp_cb_123'), true);
+  assert.equal(isValidCallback('app.callbacks.cb1'), true);
+  assert.equal(isValidCallback('alert(1)//'), false);
+  assert.equal(isValidCallback('cb;evil()'), false);
+  assert.equal(isValidCallback('<script>'), false);
+  assert.equal(isValidCallback(''), false);
+});
+
+test('Exact email allowlist rejects prefix spoofing attacks', () => {
+  const allowlist = new Set(['admin@example.com']);
+  const isAllowed = (email) => allowlist.has(String(email || '').trim().toLowerCase());
+  assert.equal(isAllowed('admin@example.com'), true);
+  assert.equal(isAllowed('  ADMIN@EXAMPLE.COM  '), true);
+  assert.equal(isAllowed('admin@example.com.attacker.org'), false);
+  assert.equal(isAllowed('admin@example.company'), false);
+  assert.equal(isAllowed(''), false);
+});
+
+test('URL validation allows http/https and blocks dangerous schemes', () => {
+  const isValidHttpUrl = (raw) => {
+    const trimmed = String(raw || '').trim();
+    if (!trimmed) return true;
+    try {
+      const parsed = new URL(trimmed);
+      return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+    } catch {
+      return false;
+    }
+  };
+  assert.equal(isValidHttpUrl('https://github.com/org/repo'), true);
+  assert.equal(isValidHttpUrl('http://localhost:3000/demo'), true);
+  assert.equal(isValidHttpUrl(''), true);
+  assert.equal(isValidHttpUrl('javascript:alert(1)'), false);
+  assert.equal(isValidHttpUrl('data:text/html,<script>alert(1)</script>'), false);
+  assert.equal(isValidHttpUrl('vbscript:msgbox(1)'), false);
+});
+
+test('HTML escaper neutralizes script injection payloads', () => {
+  const escapeHtml = (input) =>
+    String(input || '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  assert.equal(
+    escapeHtml('<script>alert("xss")</script>'),
+    '&lt;script&gt;alert(&quot;xss&quot;)&lt;/script&gt;'
+  );
+  assert.equal(escapeHtml("Team 'A' & B"), 'Team &#39;A&#39; &amp; B');
+});
+
+test('Offline check-in queue conflict check preserves newer server state', () => {
+  const shouldDropStaleOp = (serverIso, queuedIso) => {
+    const serverMs = new Date(serverIso).getTime();
+    const queuedMs = new Date(queuedIso).getTime();
+    return !Number.isNaN(serverMs) && !Number.isNaN(queuedMs) && serverMs > queuedMs;
+  };
+  assert.equal(shouldDropStaleOp('2026-12-20T10:05:00Z', '2026-12-20T10:00:00Z'), true);
+  assert.equal(shouldDropStaleOp('2026-12-20T09:55:00Z', '2026-12-20T10:00:00Z'), false);
+});
+
+test('storageService.ts enforces upload validation and upsert: false', () => {
+  const src = readText('src/services/storageService.ts');
+  assert.match(src, /upsert:\s*false/);
+  assert.match(src, /validateStorageUpload/);
+  assert.match(src, /getSignedStorageUrl/);
+  assert.match(src, /'receipts'/);
+});
+
+test('supabaseApi.ts does not persist plaintext team passwords in localStorage', () => {
+  const src = readText('src/services/supabaseApi.ts');
+  assert.doesNotMatch(src, /localStorage\.setItem\(TEAM_PASSWORDS_STORAGE_KEY/);
+  assert.match(src, /localStorage\.removeItem\(LEGACY_TEAM_PASSWORDS_STORAGE_KEY\)/);
+  assert.match(src, /operationId:/);
+});
+
+test('platformService.ts removes client-controlled bypassDeadline and editUnlocked options', () => {
+  const src = readText('src/services/platformService.ts')
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/(^|[^:])\/\/.*$/gm, '$1');
+  assert.doesNotMatch(src, /bypassDeadline/);
+  assert.doesNotMatch(src, /options\?\.editUnlocked/);
+  assert.match(src, /supabase\.rpc\('submit_team_project'/);
+  assert.match(src, /isValidHttpUrl/);
+});

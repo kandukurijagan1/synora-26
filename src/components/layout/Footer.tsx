@@ -32,7 +32,7 @@ export const Footer: React.FC<FooterProps> = ({ onOpenTerms, onOpenPass, onOpenO
           {EVENT_DETAILS.sponsorFull}
         </p>
         <p className="text-xs text-gray-500 max-w-lg mx-auto mb-6">
-          &copy; 2026 {EVENT_DETAILS.department}, {EVENT_DETAILS.institution}. Venue: RB Seminar Hall (Oct 3, 2026).
+          &copy; 2026 {EVENT_DETAILS.department}, {EVENT_DETAILS.institution}. {EVENT_DETAILS.venue} ({EVENT_DETAILS.dateFormatted}).
         </p>
 
         {/* Quick Footer Links */}

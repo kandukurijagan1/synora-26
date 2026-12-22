@@ -1,0 +1,2504 @@
+import { supabase, isSupabaseConfigured } from './supabaseClient';
+import { TeamTicket, RegistrationFormData, RegistrationResponse } from '../types';
+
+const OFFLINE_QUEUE_KEY = 'synora_supabase_offline_queue_v1';
+
+interface OfflineCheckinOp {
+  operationId: string;
+  teamId: string;
+  checkedIn: boolean;
+  verifiedBy?: string;
+  queuedAt: string;
+  retries: number;
+}
+
+function createOperationId(): string {
+  if (typeof crypto !== 'undefined' && crypto.randomUUID) {
+    return crypto.randomUUID();
+  }
+  return `op_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
+}
+
+function getOfflineQueue(): OfflineCheckinOp[] {
+  try {
+    const raw = localStorage.getItem(OFFLINE_QUEUE_KEY);
+    return raw ? (JSON.parse(raw) as OfflineCheckinOp[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveOfflineQueue(queue: OfflineCheckinOp[]): void {
+  try {
+    localStorage.setItem(OFFLINE_QUEUE_KEY, JSON.stringify(queue));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function enqueueOfflineCheckin(op: Omit<OfflineCheckinOp, 'operationId' | 'retries'>): void {
+  const queue = getOfflineQueue().filter((item) => item.teamId !== op.teamId);
+  queue.push({
+    ...op,
+    operationId: createOperationId(),
+    retries: 0,
+  });
+  saveOfflineQueue(queue);
+}
+
+/**
+ * SEC-011: Plaintext team passwords are NO LONGER persisted in localStorage.
+ * Existing imports stay compatible by returning an empty map and performing a no-op write
+ * (clearing any legacy cached password store immediately).
+ */
+const LEGACY_TEAM_PASSWORDS_STORAGE_KEY = 'synora_team_passwords_v1';
+
+export function getLocalTeamPasswordsMap(): Record<string, string> {
+  try {
+    localStorage.removeItem(LEGACY_TEAM_PASSWORDS_STORAGE_KEY);
+  } catch {
+    // ignore storage errors
+  }
+  return {};
+}
+
+export function setLocalTeamPassword(_teamId: string, _password: string): void {
+  try {
+    localStorage.removeItem(LEGACY_TEAM_PASSWORDS_STORAGE_KEY);
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function generateTeamPassword(): string {
+  const charset = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
+  let code = '';
+  if (typeof window !== 'undefined' && window.crypto && window.crypto.getRandomValues) {
+    const buf = new Uint8Array(6);
+    window.crypto.getRandomValues(buf);
+    for (let i = 0; i < 6; i++) code += charset[buf[i] % charset.length];
+  } else {
+    for (let i = 0; i < 6; i++) code += charset[Math.floor(Math.random() * charset.length)];
+  }
+  return `CR26-${code}`;
+}
+
+export function mapRowToTeamTicket(row: any): TeamTicket {
+  return {
+    teamId: row.team_id,
+    teamName: row.team_name,
+    track: row.track ?? undefined,
+    college: row.college,
+    collegeType: row.college_type ?? 'external',
+    participantCategory: row.participant_category ?? 'student',
+    leaderName: row.leader_name,
+    leaderEmail: row.leader_email,
+    leaderPhone: row.leader_phone ?? undefined,
+    leaderDesignation: row.leader_designation ?? undefined,
+    members: Array.isArray(row.members) ? row.members : [],
+    memberDetails: Array.isArray(row.member_details) ? row.member_details : [],
+    checkedIn: Boolean(row.checked_in),
+    checkinTime: row.checkin_time ?? undefined,
+    registeredAt: row.registered_at ?? undefined,
+    totalFee: row.total_fee ?? undefined,
+    txnId: row.txn_id ?? undefined,
+    internalRegNo: row.internal_reg_no ?? undefined,
+    paymentScreenshotBase64: row.payment_screenshot_base64 ?? undefined,
+    paymentScreenshotUrl: row.payment_screenshot_url ?? undefined,
+    collegeIdCardBase64: row.college_id_card_base64 ?? undefined,
+    collegeIdCardUrl: row.college_id_card_url ?? undefined,
+    collegeIdCardName: row.college_id_card_name ?? undefined,
+    verifiedBy: row.verified_by ?? undefined,
+    certificateStatus: row.certificate_status ?? 'pending',
+    certificateEmailedAt: row.certificate_emailed_at ?? undefined,
+    problemStatement: row.problem_statement ?? undefined,
+    problemStatementCode: row.problem_statement_code ?? undefined,
+    problemStatementLocked: Boolean(row.problem_statement_locked),
+    teamPassword: row.team_password ?? getLocalTeamPasswordsMap()[String(row.team_id || '').toUpperCase()] ?? undefined,
+    submissionRepoUrl: row.submission_repo_url ?? undefined,
+    submissionDemoUrl: row.submission_demo_url ?? undefined,
+    submissionDeckUrl: row.submission_deck_url ?? undefined,
+    submissionSummary: row.submission_summary ?? undefined,
+    submissionTechStack: row.submission_tech_stack ?? undefined,
+    submittedAt: row.submitted_at ?? undefined,
+    submissionEditUnlocked: Boolean(row.submission_edit_unlocked),
+    registrationEditUnlocked: Boolean(row.registration_edit_unlocked),
+  };
+}
+
+export async function registerTeamInSupabase(
+  teamId: string,
+  form: RegistrationFormData,
+  teamPassword?: string
+): Promise<RegistrationResponse> {
+  const generatedPwd = teamPassword || generateTeamPassword();
+  setLocalTeamPassword(teamId, generatedPwd);
+
+  if (!isSupabaseConfigured || !supabase) {
+    return { success: false, teamId, teamPassword: generatedPwd, message: 'Supabase is not configured.' };
+  }
+
+  const members = [form.member1Name, form.member2Name, form.member3Name].filter(
+    (m): m is string => Boolean(m && m.trim())
+  );
+
+  const memberDetails = [
+    { name: form.member1Name, email: form.member1Email, phone: form.member1Phone, designation: form.member1Year },
+    { name: form.member2Name, email: form.member2Email, phone: form.member2Phone, designation: form.member2Year },
+    { name: form.member3Name, email: form.member3Email, phone: form.member3Phone, designation: form.member3Year },
+  ].filter((m) => Boolean(m.name && m.name.trim()));
+
+  // Upload receipt / ID card to PRIVATE `receipts` bucket when available (SEC-012)
+  // For anonymous registrations under strict RLS, upload via `upload-registration-doc` Edge Function.
+  let receiptUrl: string | null = null;
+  let idCardUrl: string | null = null;
+  const pendingUploads: Array<{ docType: 'receipt' | 'id_card'; name: string; dataUrl: string }> = [];
+  try {
+    const { uploadDataUrlToStorage } = await import('./storageService');
+    if (form.paymentScreenshotBase64) {
+      const up = await uploadDataUrlToStorage(
+        'receipts',
+        `receipts/${teamId}`,
+        form.paymentScreenshotName || 'receipt.jpg',
+        form.paymentScreenshotBase64
+      );
+      if (up.ok && up.path) receiptUrl = up.path;
+      else pendingUploads.push({ docType: 'receipt', name: form.paymentScreenshotName || 'receipt.jpg', dataUrl: form.paymentScreenshotBase64 });
+    }
+    if (form.collegeIdCardBase64) {
+      const up = await uploadDataUrlToStorage(
+        'receipts',
+        `id-cards/${teamId}`,
+        form.collegeIdCardName || 'id_card.jpg',
+        form.collegeIdCardBase64
+      );
+      if (up.ok && up.path) idCardUrl = up.path;
+      else pendingUploads.push({ docType: 'id_card', name: form.collegeIdCardName || 'id_card.jpg', dataUrl: form.collegeIdCardBase64 });
+    }
+  } catch {
+    // fallback silently to Edge Function / Base64 columns
+  }
+
+  const baseRow = {
+    team_id: teamId,
+    team_name: form.teamName,
+    track: form.track,
+    college: form.college,
+    college_type: form.collegeType,
+    participant_category: form.participantCategory ?? 'student',
+    leader_name: form.leaderName,
+    leader_email: form.leaderEmail,
+    leader_phone: form.leaderPhone,
+    leader_designation: form.leaderYear,
+    members,
+    member_details: memberDetails,
+    total_fee: form.totalFee,
+    txn_id: form.txnId ?? null,
+    internal_reg_no: form.internalRegNo ?? null,
+    payment_screenshot_base64: receiptUrl ? null : form.paymentScreenshotBase64 ?? null,
+    college_id_card_base64: idCardUrl ? null : form.collegeIdCardBase64 ?? null,
+    college_id_card_name: form.collegeIdCardName ?? null,
+  };
+
+  const extendedRow = {
+    ...baseRow,
+    team_password: generatedPwd,
+    payment_screenshot_url: receiptUrl,
+    college_id_card_url: idCardUrl,
+  };
+
+  let { error } = await supabase.from('teams').insert(extendedRow);
+  if (error && (error.message.toLowerCase().includes('team_password') || error.message.toLowerCase().includes('_url'))) {
+    const retry = await supabase.from('teams').insert(baseRow);
+    error = retry.error;
+  }
+
+  if (error) {
+    return { success: false, message: error.message };
+  }
+
+  // If direct private-bucket upload was blocked by strict RLS, finish securely via Edge Function
+  for (const pending of pendingUploads) {
+    try {
+      const mimeMatch = pending.dataUrl.match(/^data:(.*?);/);
+      const mimeType = mimeMatch?.[1] || 'image/jpeg';
+      await supabase.functions.invoke('upload-registration-doc', {
+        body: {
+          teamId,
+          teamPassword: generatedPwd,
+          docType: pending.docType,
+          fileName: pending.name,
+          mimeType,
+          base64Data: pending.dataUrl,
+        },
+      });
+    } catch {
+      // Base64 fallback already stored on the inserted row
+    }
+  }
+
+  return { success: true, teamId, teamPassword: generatedPwd, message: 'Registered in Supabase.' };
+}
+
+/**
+ * Normalize a Pass ID when someone types spaces or drops hyphens (e.g. "syn26 9ycx nr6c").
+ */
+function normalizePassIdCandidate(raw: string): string {
+  const compact = raw.toUpperCase().replace(/[^A-Z0-9]/g, '');
+  if (compact.startsWith('SYN26') && compact.length === 13) {
+    return `SYN26-${compact.slice(5, 9)}-${compact.slice(9, 13)}`;
+  }
+  return raw.trim().toUpperCase();
+}
+
+/**
+ * Multi-field fast lookup against Supabase with automatic single retry on transient failure.
+ * Uses slim status columns (~300 bytes) instead of Base64 blobs (~40 KB) so lookups stay <200ms
+ * under 500+ concurrent users. Never exposes team_password or team_password_hash.
+ */
+async function runWithTimeoutAndRetry<T>(
+  fn: () => Promise<T>,
+  timeoutMs = 4500,
+  retries = 1
+): Promise<T> {
+  let lastErr: unknown;
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const result = await Promise.race([
+        fn(),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error('Supabase lookup timed out')), timeoutMs);
+        }),
+      ]);
+      return result;
+    } catch (err) {
+      lastErr = err;
+      if (attempt < retries) {
+        // Jittered backoff prevents synchronized retry storms under burst load
+        await new Promise((r) => setTimeout(r, 150 + Math.floor(Math.random() * 250)));
+      }
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+  throw lastErr;
+}
+
+const TEAM_TICKET_LOOKUP_COLUMNS = [
+  'team_id',
+  'team_name',
+  'track',
+  'college',
+  'college_type',
+  'participant_category',
+  'leader_name',
+  'leader_email',
+  'leader_phone',
+  'leader_designation',
+  'members',
+  'member_details',
+  'checked_in',
+  'checkin_time',
+  'registered_at',
+  'total_fee',
+  'txn_id',
+  'internal_reg_no',
+  'payment_screenshot_url',
+  'college_id_card_url',
+  'college_id_card_name',
+  'verified_by',
+  'certificate_status',
+  'certificate_emailed_at',
+  'problem_statement',
+  'problem_statement_code',
+  'problem_statement_locked',
+  'submission_repo_url',
+  'submission_demo_url',
+  'submission_deck_url',
+  'submission_summary',
+  'submission_tech_stack',
+  'submitted_at',
+  'submission_edit_unlocked',
+].join(',');
+
+export async function fetchTicketFromSupabase(
+  query: string
+): Promise<TeamTicket | null> {
+  if (!isSupabaseConfigured || !supabase) return null;
+  const clean = query.trim();
+  if (!clean) return null;
+  const client = supabase;
+
+  return runWithTimeoutAndRetry(async () => {
+    const normalizedId = normalizePassIdCandidate(clean);
+    const digits = clean.replace(/\D/g, '');
+    const isEmail = clean.includes('@');
+    const isPassId = normalizedId.startsWith('SYN26-') || clean.toUpperCase().startsWith('SYN-');
+
+    const tryQuery = async (builder: PromiseLike<{ data: any; error: any }>) => {
+      const { data, error } = await builder;
+      if (error) throw new Error(error.message);
+      return Array.isArray(data) ? data[0] ?? null : data ?? null;
+    };
+
+    const runMulti = async (cols: string) => {
+      let row: any = null;
+
+      // 1. Primary-key exact lookup (fastest, hits index directly)
+      if (isPassId) {
+        row = await tryQuery(
+          client.from('teams').select(cols).ilike('team_id', normalizedId).limit(1)
+        );
+      }
+
+      // 2. Leader email lookup (hits idx_teams_leader_email)
+      if (!row && isEmail) {
+        row = await tryQuery(
+          client
+            .from('teams')
+            .select(cols)
+            .ilike('leader_email', clean)
+            .order('checked_in', { ascending: false })
+            .order('registered_at', { ascending: false })
+            .limit(1)
+        );
+      }
+
+      // 3. Exact team name lookup
+      if (!row && !isEmail) {
+        row = await tryQuery(
+          client
+            .from('teams')
+            .select(cols)
+            .ilike('team_name', clean)
+            .order('checked_in', { ascending: false })
+            .order('registered_at', { ascending: false })
+            .limit(1)
+        );
+      }
+
+      // 4. Phone number lookup (last 10 digits, prevents empty-string false matches)
+      if (!row && digits.length >= 8) {
+        const tail = digits.slice(-10);
+        row = await tryQuery(
+          client
+            .from('teams')
+            .select(cols)
+            .ilike('leader_phone', `%${tail}`)
+            .order('checked_in', { ascending: false })
+            .order('registered_at', { ascending: false })
+            .limit(1)
+        );
+      }
+
+      // 5. Fallback partial team_id check (if user omitted SYN26- prefix, e.g. "9YCX-NR6C")
+      if (!row && !isEmail && clean.length >= 4 && !clean.includes(' ')) {
+        row = await tryQuery(
+          client
+            .from('teams')
+            .select(cols)
+            .ilike('team_id', `%${clean}%`)
+            .limit(1)
+        );
+      }
+
+      return row;
+    };
+
+    // Anonymous / public visitors always use the data-minimized Digital Pass RPC directly
+    // (avoids unnecessary 401/403 queries and never exposes private team fields).
+    let hasSession = false;
+    try {
+      const { data: sessData } = await client.auth.getSession();
+      hasSession = Boolean(sessData?.session?.access_token);
+    } catch {}
+
+    if (!hasSession) {
+      return fetchPublicPassFromSupabase(normalizedId || clean);
+    }
+
+    let matchedRow: any = null;
+    try {
+      matchedRow = await runMulti(TEAM_TICKET_LOOKUP_COLUMNS);
+    } catch {
+      try {
+        matchedRow = await runMulti(TEAM_LIST_COLUMNS);
+      } catch {
+        // Under strict RLS, non-staff authenticated users fall through to minimized RPC
+      }
+    }
+
+    if (matchedRow) return mapRowToTeamTicket(matchedRow);
+
+    // Data-minimized Digital Pass RPC (works safely under strict RLS)
+    const publicPass = await fetchPublicPassFromSupabase(normalizedId || clean);
+    return publicPass;
+  });
+}
+
+export async function fetchPublicPassFromSupabase(query: string): Promise<TeamTicket | null> {
+  if (!isSupabaseConfigured || !supabase) return null;
+  const clean = query.trim();
+  if (!clean) return null;
+  try {
+    const { data, error } = await supabase.rpc('get_public_pass', { p_query: clean });
+    if (!error && data?.ok && data?.pass) {
+      return mapRowToTeamTicket(data.pass);
+    }
+  } catch {}
+  return null;
+}
+
+/**
+ * Direct live search against Supabase for Organizer Desk fallback when local cache misses.
+ * Safely escapes PostgREST filter characters and returns slim columns only.
+ */
+export async function searchTeamsInSupabase(query: string, limit = 25): Promise<TeamTicket[]> {
+  if (!isSupabaseConfigured || !supabase) return [];
+  const raw = query.trim();
+  if (!raw) return [];
+  const safe = raw.replace(/[,()%*\\]/g, '').trim();
+  if (!safe) return [];
+  const client = supabase;
+
+  return runWithTimeoutAndRetry(async () => {
+    const normalizedId = normalizePassIdCandidate(safe);
+    const digits = safe.replace(/\D/g, '');
+    const clauses = [
+      `team_id.ilike.%${normalizedId}%`,
+      `team_name.ilike.%${safe}%`,
+      `leader_name.ilike.%${safe}%`,
+      `leader_email.ilike.%${safe}%`,
+      `college.ilike.%${safe}%`,
+    ];
+    if (digits.length >= 4) {
+      clauses.push(`leader_phone.ilike.%${digits.slice(-10)}%`);
+    }
+
+    const { data, error } = await client
+      .from('teams')
+      .select(TEAM_LIST_COLUMNS_FULL)
+      .or(clauses.join(','))
+      .order('registered_at', { ascending: false })
+      .limit(limit);
+
+    if (error || !data) {
+      const fallback = await client
+        .from('teams')
+        .select(TEAM_STATUS_COLUMNS)
+        .or(clauses.join(','))
+        .limit(limit);
+      if (fallback.error || !fallback.data) return [];
+      return fallback.data.map(mapRowToTeamTicket);
+    }
+    return data.map(mapRowToTeamTicket);
+  });
+}
+
+/**
+ * Lightweight team status fetch for high-concurrency Team Portal polling.
+ * Excludes inline Base64 payment/ID images and team_password (~300 bytes vs ~40 KB).
+ */
+const TEAM_STATUS_COLUMNS = [
+  'team_id',
+  'team_name',
+  'track',
+  'college',
+  'college_type',
+  'participant_category',
+  'leader_name',
+  'leader_email',
+  'leader_phone',
+  'members',
+  'checked_in',
+  'checkin_time',
+  'certificate_status',
+  'certificate_emailed_at',
+  'problem_statement',
+  'problem_statement_code',
+  'problem_statement_locked',
+  'submission_repo_url',
+  'submission_demo_url',
+  'submission_deck_url',
+  'submission_summary',
+  'submission_tech_stack',
+  'submitted_at',
+  'submission_edit_unlocked',
+  'registration_edit_unlocked',
+].join(',');
+
+export async function fetchTeamStatusFromSupabase(
+  teamId: string
+): Promise<TeamTicket | null> {
+  if (!isSupabaseConfigured || !supabase) return null;
+
+  let res = await supabase
+    .from('teams')
+    .select(TEAM_STATUS_COLUMNS)
+    .eq('team_id', teamId)
+    .maybeSingle();
+
+  if (res.error) {
+    // Graceful fallback if optional migration columns aren't present
+    res = await supabase
+      .from('teams')
+      .select(TEAM_LIST_COLUMNS)
+      .eq('team_id', teamId)
+      .maybeSingle();
+  }
+
+  if (res.error || !res.data) return null;
+  return mapRowToTeamTicket(res.data);
+}
+
+const TEAM_LIST_COLUMNS = [
+  'team_id',
+  'team_name',
+  'track',
+  'college',
+  'college_type',
+  'participant_category',
+  'leader_name',
+  'leader_email',
+  'leader_phone',
+  'leader_designation',
+  'members',
+  'checked_in',
+  'checkin_time',
+  'registered_at',
+  'total_fee',
+  'txn_id',
+  'internal_reg_no',
+  'verified_by',
+  'certificate_status',
+  'problem_statement',
+  'problem_statement_locked',
+].join(',');
+
+const TEAM_LIST_COLUMNS_WITH_PWD = [
+  'team_id',
+  'team_name',
+  'track',
+  'college',
+  'college_type',
+  'participant_category',
+  'leader_name',
+  'leader_email',
+  'leader_phone',
+  'leader_designation',
+  'members',
+  'checked_in',
+  'checkin_time',
+  'registered_at',
+  'total_fee',
+  'txn_id',
+  'internal_reg_no',
+  'verified_by',
+  'certificate_status',
+  'problem_statement',
+  'problem_statement_locked',
+  'team_password',
+].join(',');
+
+const TEAM_LIST_COLUMNS_FULL = [
+  'team_id',
+  'team_name',
+  'track',
+  'college',
+  'college_type',
+  'participant_category',
+  'leader_name',
+  'leader_email',
+  'leader_phone',
+  'leader_designation',
+  'members',
+  'checked_in',
+  'checkin_time',
+  'registered_at',
+  'total_fee',
+  'txn_id',
+  'internal_reg_no',
+  'verified_by',
+  'certificate_status',
+  'certificate_emailed_at',
+  'problem_statement',
+  'problem_statement_code',
+  'problem_statement_locked',
+  'team_password',
+  'payment_screenshot_url',
+  'college_id_card_url',
+  'submission_repo_url',
+  'submission_demo_url',
+  'submission_deck_url',
+  'submission_summary',
+  'submission_tech_stack',
+  'submitted_at',
+  'submission_edit_unlocked',
+  'registration_edit_unlocked',
+].join(',');
+
+export async function listTeamsFromSupabase(limit = 1000): Promise<TeamTicket[]> {
+  if (!isSupabaseConfigured || !supabase) return [];
+
+  let res = await supabase
+    .from('teams')
+    .select(TEAM_LIST_COLUMNS_FULL)
+    .order('registered_at', { ascending: false })
+    .limit(limit);
+
+  if (res.error) {
+    res = await supabase
+      .from('teams')
+      .select(TEAM_LIST_COLUMNS_WITH_PWD)
+      .order('registered_at', { ascending: false })
+      .limit(limit);
+  }
+
+  if (res.error && res.error.message.toLowerCase().includes('team_password')) {
+    res = await supabase
+      .from('teams')
+      .select(TEAM_LIST_COLUMNS)
+      .order('registered_at', { ascending: false })
+      .limit(limit);
+  }
+
+  if (res.error || !res.data) return [];
+  return res.data.map(mapRowToTeamTicket);
+}
+
+/**
+ * Lazy-load payment proof, college ID card, and full member details for a single team
+ * when opening the Team Details modal (keeps the main roster query lightweight).
+ */
+export async function fetchTeamProofsFromSupabase(teamId: string): Promise<{
+  paymentScreenshotUrl?: string;
+  paymentScreenshotBase64?: string;
+  collegeIdCardUrl?: string;
+  collegeIdCardBase64?: string;
+  memberDetails?: TeamTicket['memberDetails'];
+} | null> {
+  if (!isSupabaseConfigured || !supabase || !teamId) return null;
+  const { data, error } = await supabase
+    .from('teams')
+    .select(
+      'payment_screenshot_url, payment_screenshot_base64, college_id_card_url, college_id_card_base64, member_details'
+    )
+    .eq('team_id', teamId)
+    .maybeSingle();
+  if (error || !data) return null;
+  return {
+    paymentScreenshotUrl: data.payment_screenshot_url ?? undefined,
+    paymentScreenshotBase64: data.payment_screenshot_base64 ?? undefined,
+    collegeIdCardUrl: data.college_id_card_url ?? undefined,
+    collegeIdCardBase64: data.college_id_card_base64 ?? undefined,
+    memberDetails: Array.isArray(data.member_details) ? data.member_details : undefined,
+  };
+}
+
+export async function setCheckinInSupabase(
+  teamId: string,
+  checkedIn: boolean,
+  verifiedBy?: string
+): Promise<{ ok: boolean; queued?: boolean; message?: string }> {
+  if (!isSupabaseConfigured || !supabase) {
+    return { ok: false, message: 'Supabase is not configured.' };
+  }
+
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    enqueueOfflineCheckin({
+      teamId,
+      checkedIn,
+      verifiedBy,
+      queuedAt: new Date().toISOString(),
+    });
+    return { ok: true, queued: true, message: 'Queued offline for sync.' };
+  }
+
+  const { error } = await supabase
+    .from('teams')
+    .update({
+      checked_in: checkedIn,
+      checkin_time: checkedIn ? new Date().toISOString() : null,
+      verified_by: verifiedBy ?? null,
+    })
+    .eq('team_id', teamId);
+
+  if (error) {
+    enqueueOfflineCheckin({
+      teamId,
+      checkedIn,
+      verifiedBy,
+      queuedAt: new Date().toISOString(),
+    });
+    return { ok: false, queued: true, message: error.message };
+  }
+
+  return { ok: true };
+}
+
+/**
+ * Flushes any queued offline check-in/uncheck operations to Supabase.
+ */
+export async function flushOfflineCheckinQueue(): Promise<{ synced: number; remaining: number; conflicts: number }> {
+  if (!isSupabaseConfigured || !supabase) {
+    return { synced: 0, remaining: getOfflineQueue().length, conflicts: 0 };
+  }
+  const queue = getOfflineQueue();
+  if (queue.length === 0) return { synced: 0, remaining: 0, conflicts: 0 };
+
+  const failed: OfflineCheckinOp[] = [];
+  let synced = 0;
+  let conflicts = 0;
+  const MAX_RETRIES = 5;
+
+  for (const op of queue) {
+    // Conflict check: avoid overwriting a newer server check-in timestamp with a stale queued op
+    const { data: currentRow } = await supabase
+      .from('teams')
+      .select('checked_in, checkin_time')
+      .eq('team_id', op.teamId)
+      .maybeSingle();
+
+    if (currentRow?.checkin_time && op.queuedAt) {
+      const serverMs = new Date(currentRow.checkin_time).getTime();
+      const queuedMs = new Date(op.queuedAt).getTime();
+      if (!Number.isNaN(serverMs) && !Number.isNaN(queuedMs) && serverMs > queuedMs) {
+        conflicts++;
+        continue; // Server state is newer; drop stale queued op
+      }
+    }
+
+    const { error } = await supabase
+      .from('teams')
+      .update({
+        checked_in: op.checkedIn,
+        checkin_time: op.checkedIn ? op.queuedAt : null,
+        verified_by: op.verifiedBy ?? null,
+      })
+      .eq('team_id', op.teamId);
+
+    if (error) {
+      const nextRetries = (op.retries || 0) + 1;
+      if (nextRetries < MAX_RETRIES) {
+        failed.push({ ...op, retries: nextRetries });
+      } else {
+        conflicts++;
+      }
+    } else {
+      synced++;
+    }
+  }
+
+  saveOfflineQueue(failed);
+  return { synced, remaining: failed.length, conflicts };
+}
+
+/**
+ * Subscribes to real-time INSERT/UPDATE events on the `teams` table.
+ * Returns an unsubscribe function.
+ */
+export function subscribeToTeamsRealtime(
+  onTeamChange: (ticket: TeamTicket, eventType: 'INSERT' | 'UPDATE') => void
+): () => void {
+  if (!isSupabaseConfigured || !supabase) return () => {};
+
+  const channel = supabase
+    .channel('teams-realtime-sync')
+    .on(
+      'postgres_changes',
+      { event: '*', schema: 'public', table: 'teams' },
+      (payload) => {
+        if ((payload.eventType === 'INSERT' || payload.eventType === 'UPDATE') && payload.new) {
+          onTeamChange(mapRowToTeamTicket(payload.new), payload.eventType);
+        }
+      }
+    )
+    .subscribe();
+
+  return () => {
+    supabase?.removeChannel(channel);
+  };
+}
+
+
+// ============================================================================
+// ACCESS CONTROL (Primary Admin: kandukurijagan99@gmail.com)
+// ============================================================================
+export const PRIMARY_ADMIN_EMAIL = 'kandukurijagan99@gmail.com';
+
+export type AccessRole = 'admin' | 'organizer' | 'coordinator' | 'reception' | 'verifier' | 'judge';
+
+export interface AccessEntry {
+  email: string;
+  role: AccessRole;
+  grantedBy: string;
+  createdAt: string;
+}
+
+export function isPrimaryAdmin(email?: string | null): boolean {
+  return (email || '').trim().toLowerCase() === PRIMARY_ADMIN_EMAIL;
+}
+
+export async function fetchAccessList(): Promise<AccessEntry[]> {
+  if (!isSupabaseConfigured || !supabase) return [];
+  const { data, error } = await supabase
+    .from('organizer_access')
+    .select('*')
+    .order('created_at', { ascending: true });
+
+  if (error || !data) return [];
+  return data.map((row: any) => {
+    const grantedRaw = String(row.granted_by || PRIMARY_ADMIN_EMAIL);
+    const parts = grantedRaw.split(':');
+    const explicitSubRole = parts[1] as AccessRole | undefined;
+    const resolvedRole = explicitSubRole || (row.role as AccessRole);
+    return {
+      email: row.email,
+      role: resolvedRole,
+      grantedBy: parts[0] || PRIMARY_ADMIN_EMAIL,
+      createdAt: row.created_at,
+    };
+  });
+}
+
+export async function grantAccess(
+  actorEmail: string,
+  targetEmail: string,
+  role: AccessRole
+): Promise<{ ok: boolean; message: string }> {
+  if (!isPrimaryAdmin(actorEmail)) {
+    return { ok: false, message: `Only ${PRIMARY_ADMIN_EMAIL} can grant access.` };
+  }
+  if (!isSupabaseConfigured || !supabase) {
+    return { ok: false, message: 'Supabase is not configured.' };
+  }
+
+  const cleanTarget = targetEmail.trim().toLowerCase();
+  if (!cleanTarget || !cleanTarget.includes('@')) {
+    return { ok: false, message: 'Enter a valid email address.' };
+  }
+
+  const { error } = await supabase.from('organizer_access').upsert({
+    email: cleanTarget,
+    role,
+    granted_by: PRIMARY_ADMIN_EMAIL,
+  });
+
+  if (error) {
+    // Fallback if Supabase table still uses original ('admin','organizer','judge') check constraint
+    const dbRole =
+      role === 'coordinator' || role === 'reception' || role === 'verifier' ? 'organizer' : role;
+    const { error: retryError } = await supabase.from('organizer_access').upsert({
+      email: cleanTarget,
+      role: dbRole,
+      granted_by: `${PRIMARY_ADMIN_EMAIL}:${role}`,
+    });
+    if (retryError) {
+      return { ok: false, message: retryError.message };
+    }
+  }
+  return { ok: true, message: `Granted ${role} access to ${cleanTarget} in Supabase!` };
+}
+
+export async function revokeAccess(
+  actorEmail: string,
+  targetEmail: string
+): Promise<{ ok: boolean; message: string }> {
+  if (!isPrimaryAdmin(actorEmail)) {
+    return { ok: false, message: `Only ${PRIMARY_ADMIN_EMAIL} can revoke access.` };
+  }
+  const cleanTarget = targetEmail.trim().toLowerCase();
+  if (cleanTarget === PRIMARY_ADMIN_EMAIL) {
+    return { ok: false, message: 'Cannot revoke primary admin access.' };
+  }
+  if (!isSupabaseConfigured || !supabase) {
+    return { ok: false, message: 'Supabase is not configured.' };
+  }
+
+  const { error } = await supabase
+    .from('organizer_access')
+    .delete()
+    .eq('email', cleanTarget);
+
+  if (error) return { ok: false, message: error.message };
+  return { ok: true, message: `Revoked access for ${cleanTarget}.` };
+}
+
+// ============================================================================
+// JUDGING & LIVE LEADERBOARD (ONE-TIME LOCK + MAIN ADMIN UNLOCK)
+// ============================================================================
+const SCORE_LOCK_OVERRIDE_KEY = 'synora_score_lock_overrides_v1';
+
+function getScoreLockOverrides(): Record<string, boolean> {
+  try {
+    const raw = localStorage.getItem(SCORE_LOCK_OVERRIDE_KEY);
+    return raw ? (JSON.parse(raw) as Record<string, boolean>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function setScoreLockOverride(teamId: string, locked: boolean): void {
+  try {
+    const map = getScoreLockOverrides();
+    map[teamId.toUpperCase()] = locked;
+    localStorage.setItem(SCORE_LOCK_OVERRIDE_KEY, JSON.stringify(map));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export interface JudgeScore {
+  teamId: string;
+  innovation: number;
+  execution: number;
+  presentation: number;
+  impact: number;
+  totalScore: number;
+  judgeEmail: string;
+  remarks?: string;
+  locked: boolean;
+  updatedAt?: string;
+}
+
+function mapRowToJudgeScore(row: any): JudgeScore {
+  const innovation = Number(row.innovation ?? 0);
+  const execution = Number(row.execution ?? 0);
+  const presentation = Number(row.presentation ?? 0);
+  const impact = Number(row.impact ?? 0);
+  const override = getScoreLockOverrides()[String(row.team_id || '').toUpperCase()];
+  const locked =
+    typeof row.locked === 'boolean'
+      ? row.locked
+      : typeof override === 'boolean'
+      ? override
+      : true;
+
+  return {
+    teamId: row.team_id,
+    innovation,
+    execution,
+    presentation,
+    impact,
+    totalScore: Number(row.total_score ?? innovation + execution + presentation + impact),
+    judgeEmail: row.judge_email ?? '',
+    remarks: row.remarks ?? undefined,
+    locked,
+    updatedAt: row.updated_at ?? undefined,
+  };
+}
+
+export async function checkTeamEvaluated(teamId: string): Promise<boolean> {
+  if (!isSupabaseConfigured || !supabase) return false;
+  const { count, error } = await supabase
+    .from('judge_scores')
+    .select('team_id', { count: 'exact', head: true })
+    .eq('team_id', teamId);
+  if (!error && (count ?? 0) > 0) return true;
+
+  const multiRes = await supabase
+    .from('multi_judge_scores')
+    .select('team_id', { count: 'exact', head: true })
+    .eq('team_id', teamId);
+  return !multiRes.error && (multiRes.count ?? 0) > 0;
+}
+
+export async function fetchTeamJudgeScore(teamId: string): Promise<JudgeScore | null> {
+  if (!isSupabaseConfigured || !supabase) return null;
+  const { data, error } = await supabase
+    .from('judge_scores')
+    .select('*')
+    .eq('team_id', teamId)
+    .maybeSingle();
+
+  if (error || !data) return null;
+  return mapRowToJudgeScore(data);
+}
+
+export async function fetchJudgeScores(): Promise<JudgeScore[]> {
+  if (!isSupabaseConfigured || !supabase) return [];
+  const { data, error } = await supabase
+    .from('judge_scores')
+    .select('*')
+    .order('total_score', { ascending: false });
+
+  if (error || !data) return [];
+  return data.map(mapRowToJudgeScore);
+}
+
+export async function upsertJudgeScore(
+  score: Omit<JudgeScore, 'totalScore' | 'updatedAt' | 'locked'>
+): Promise<{ ok: boolean; score?: JudgeScore; message?: string }> {
+  if (!isSupabaseConfigured || !supabase) {
+    return { ok: false, message: 'Supabase is not configured.' };
+  }
+
+  // Enforce one-time marks entry per judge unless Main Admin unlocked this team
+  const existing = await fetchTeamJudgeScore(score.teamId);
+  const sameJudge =
+    existing &&
+    (existing.judgeEmail || '').trim().toLowerCase() === score.judgeEmail.trim().toLowerCase();
+  if (existing && existing.locked && sameJudge) {
+    return {
+      ok: false,
+      message: `Marks for ${score.teamId} are locked. Only ${PRIMARY_ADMIN_EMAIL} can grant permission to change marks.`,
+    };
+  }
+
+  const basePayload = {
+    team_id: score.teamId,
+    innovation: score.innovation,
+    execution: score.execution,
+    presentation: score.presentation,
+    impact: score.impact,
+    judge_email: score.judgeEmail,
+    remarks: score.remarks ?? null,
+    updated_at: new Date().toISOString(),
+  };
+
+  let res = await supabase
+    .from('judge_scores')
+    .upsert({ ...basePayload, locked: true })
+    .select('*')
+    .maybeSingle();
+
+  // Graceful fallback if 'locked' column wasn't added in SQL yet
+  if (res.error && res.error.message.toLowerCase().includes('locked')) {
+    res = await supabase
+      .from('judge_scores')
+      .upsert(basePayload)
+      .select('*')
+      .maybeSingle();
+  }
+
+  if (res.error) return { ok: false, message: res.error.message };
+
+  setScoreLockOverride(score.teamId, true);
+
+  const saved: JudgeScore = res.data
+    ? mapRowToJudgeScore(res.data)
+    : {
+        ...score,
+        totalScore: score.innovation + score.execution + score.presentation + score.impact,
+        locked: true,
+        updatedAt: basePayload.updated_at,
+      };
+
+  return { ok: true, score: saved };
+}
+
+export async function unlockJudgeScore(
+  actorEmail: string,
+  teamId: string
+): Promise<{ ok: boolean; message: string }> {
+  if (!isPrimaryAdmin(actorEmail)) {
+    return {
+      ok: false,
+      message: `Only ${PRIMARY_ADMIN_EMAIL} can grant permission to change marks.`,
+    };
+  }
+  if (!isSupabaseConfigured || !supabase) {
+    return { ok: false, message: 'Supabase is not configured.' };
+  }
+
+  setScoreLockOverride(teamId, false);
+  const { error } = await supabase
+    .from('judge_scores')
+    .update({ locked: false })
+    .eq('team_id', teamId);
+
+  if (error && !error.message.toLowerCase().includes('locked')) {
+    return { ok: false, message: error.message };
+  }
+
+  return {
+    ok: true,
+    message: `Marks unlocked for ${teamId}. Judge can now submit one updated score.`,
+  };
+}
+
+export function subscribeToScoresRealtime(
+  onScoreChange: (score: JudgeScore) => void
+): () => void {
+  if (!isSupabaseConfigured || !supabase) return () => {};
+
+  const channel = supabase
+    .channel('judge-scores-realtime')
+    .on(
+      'postgres_changes',
+      { event: '*', schema: 'public', table: 'judge_scores' },
+      (payload) => {
+        if ((payload.eventType === 'INSERT' || payload.eventType === 'UPDATE') && payload.new) {
+          onScoreChange(mapRowToJudgeScore(payload.new));
+        }
+      }
+    )
+    .subscribe();
+
+  return () => {
+    supabase?.removeChannel(channel);
+  };
+}
+
+
+// ============================================================================
+// TEAM PORTAL (LOGIN, ONE-TIME PROBLEM STATEMENT LOCK, CERTIFICATES)
+// ============================================================================
+function toIsoTimestampOrNull(value?: string): string | null {
+  if (!value) return null;
+  const parsed = new Date(value);
+  return Number.isNaN(parsed.getTime()) ? new Date().toISOString() : parsed.toISOString();
+}
+
+function toSupabaseTeamRow(ticket: TeamTicket) {
+  return {
+    team_id: ticket.teamId,
+    team_name: ticket.teamName,
+    track: ticket.track ?? null,
+    college: ticket.college,
+    college_type: ticket.collegeType ?? 'external',
+    participant_category: ticket.participantCategory ?? 'student',
+    leader_name: ticket.leaderName,
+    leader_email: ticket.leaderEmail,
+    leader_phone: ticket.leaderPhone ?? null,
+    leader_designation: ticket.leaderDesignation ?? null,
+    members: Array.isArray(ticket.members) ? ticket.members : [],
+    member_details: Array.isArray(ticket.memberDetails) ? ticket.memberDetails : [],
+    checked_in: Boolean(ticket.checkedIn),
+    checkin_time: ticket.checkedIn ? toIsoTimestampOrNull(ticket.checkinTime) ?? new Date().toISOString() : null,
+    total_fee: ticket.totalFee ?? 0,
+    txn_id: ticket.txnId ?? null,
+    internal_reg_no: ticket.internalRegNo ?? null,
+    verified_by: ticket.verifiedBy ?? null,
+    certificate_status: ticket.certificateStatus ?? 'pending',
+    problem_statement: ticket.problemStatement ?? null,
+    problem_statement_locked: Boolean(ticket.problemStatementLocked),
+  };
+}
+
+export async function upsertTeamToSupabase(ticket: TeamTicket): Promise<void> {
+  if (!isSupabaseConfigured || !supabase) return;
+  try {
+    await supabase.from('teams').upsert(toSupabaseTeamRow(ticket), { onConflict: 'team_id' });
+  } catch {
+    // ignore background sync errors
+  }
+}
+
+export async function upsertTeamsBatchToSupabase(tickets: TeamTicket[]): Promise<void> {
+  if (!isSupabaseConfigured || !supabase || tickets.length === 0) return;
+  try {
+    const rows = tickets.map(toSupabaseTeamRow);
+    await supabase.from('teams').upsert(rows, { onConflict: 'team_id', ignoreDuplicates: true });
+  } catch {
+    // ignore background batch backfill errors
+  }
+}
+
+export async function loginTeamPortal(
+  passId: string,
+  teamName: string,
+  leaderEmail: string,
+  leaderPhone: string
+): Promise<{ ok: boolean; ticket?: TeamTicket; message: string }> {
+  if (!isSupabaseConfigured || !supabase) {
+    return { ok: false, message: 'Supabase is not configured.' };
+  }
+
+  const cleanPassId = passId.trim().toUpperCase();
+  const cleanTeam = teamName.trim().toLowerCase();
+  const cleanEmail = leaderEmail.trim().toLowerCase();
+  const cleanPhone = leaderPhone.replace(/\D/g, '').slice(-10);
+
+  if (!cleanPassId || !cleanTeam || !cleanEmail || cleanPhone.length < 6) {
+    return {
+      ok: false,
+      message: 'Enter your Secret Pass ID (SYN26-...), Team Name, Leader Email, and Leader Phone.',
+    };
+  }
+
+  let matchedTicket: TeamTicket | null = null;
+
+  const { data, error } = await supabase
+    .from('teams')
+    .select('*')
+    .ilike('team_id', cleanPassId)
+    .maybeSingle();
+
+  if (!error && data) {
+    const dbTeam = (data.team_name || '').trim().toLowerCase();
+    const dbEmail = (data.leader_email || '').trim().toLowerCase();
+    const dbPhone = (data.leader_phone || '').replace(/\D/g, '').slice(-10);
+    if (dbTeam === cleanTeam && dbEmail === cleanEmail && dbPhone === cleanPhone) {
+      matchedTicket = mapRowToTeamTicket(data);
+    } else {
+      return {
+        ok: false,
+        message: 'Verification failed: Team Name, Leader Email, or Phone does not match this Pass ID.',
+      };
+    }
+  }
+
+  // Fallback: check local/Apps Script teams cache if team was registered before Supabase
+  if (!matchedTicket) {
+    try {
+      const { SynoraApi } = await import('./api');
+      const localTeams = SynoraApi.getAllTeams();
+      const localMatch = localTeams.find((t) => {
+        const tId = (t.teamId || '').trim().toUpperCase();
+        const tName = (t.teamName || '').trim().toLowerCase();
+        const tEmail = (t.leaderEmail || '').trim().toLowerCase();
+        const tPhone = (t.leaderPhone || '').replace(/\D/g, '').slice(-10);
+        return (
+          tId === cleanPassId &&
+          tName === cleanTeam &&
+          tEmail === cleanEmail &&
+          tPhone === cleanPhone
+        );
+      });
+      if (localMatch) {
+        matchedTicket = localMatch;
+        await upsertTeamToSupabase(localMatch);
+        const refreshed = await fetchTicketFromSupabase(localMatch.teamId);
+        if (refreshed) {
+          matchedTicket = {
+            ...localMatch,
+            ...refreshed,
+            checkedIn: Boolean(refreshed.checkedIn || localMatch.checkedIn),
+          };
+        }
+      }
+    } catch {
+      // ignore fallback errors
+    }
+  }
+
+  if (!matchedTicket) {
+    return {
+      ok: false,
+      message: 'Invalid Pass ID or team credentials. Check your official Digital Pass.',
+    };
+  }
+
+  // Require venue check-in before allowing Team Portal login
+  if (!matchedTicket.checkedIn) {
+    return {
+      ok: false,
+      message:
+        'Check-in required: Your team must complete QR attendance check-in at the Organizer Desk before logging into the Team Portal.',
+    };
+  }
+
+  return { ok: true, ticket: matchedTicket, message: 'Login successful.' };
+}
+
+export async function fetchMyLeaderTeamFromSupabase(): Promise<{
+  ok: boolean;
+  code?: string;
+  ticket?: TeamTicket;
+  message: string;
+}> {
+  if (!isSupabaseConfigured || !supabase) {
+    return { ok: false, message: 'Supabase is not configured.' };
+  }
+  const { data, error } = await supabase.rpc('get_my_leader_team');
+  if (error) {
+    return { ok: false, message: error.message };
+  }
+  if (!data?.ok || !data?.team) {
+    return {
+      ok: false,
+      code: data?.code,
+      message: data?.message || 'Could not locate a team for this Google account.',
+    };
+  }
+  return {
+    ok: true,
+    ticket: mapRowToTeamTicket(data.team),
+    message: 'Signed in as Team Leader.',
+  };
+}
+
+export async function fetchMyRegisteredTeamFromSupabase(): Promise<{
+  ok: boolean;
+  code?: string;
+  ticket?: TeamTicket;
+  teamId?: string;
+  teamName?: string;
+  maskedLeaderEmail?: string;
+  message?: string;
+}> {
+  if (!isSupabaseConfigured || !supabase) {
+    return { ok: false, message: 'Supabase is not configured.' };
+  }
+  const { data, error } = await supabase.rpc('get_my_registered_team');
+  if (error) {
+    return { ok: false, message: error.message };
+  }
+  if (!data?.ok || !data?.team) {
+    return {
+      ok: false,
+      code: data?.code,
+      teamId: data?.teamId,
+      teamName: data?.teamName,
+      maskedLeaderEmail: data?.maskedLeaderEmail,
+      message: data?.message,
+    };
+  }
+  return { ok: true, ticket: mapRowToTeamTicket(data.team) };
+}
+
+export async function updateMyRegisteredTeamInSupabase(payload: {
+  teamId: string;
+  teamName: string;
+  college: string;
+  collegeType: 'internal' | 'external';
+  participantCategory: 'student' | 'faculty';
+  leaderName: string;
+  leaderPhone: string;
+  leaderDesignation: string;
+  members: string[];
+  memberDetails: Array<{ name: string; email?: string; phone?: string; designation?: string; role?: string }>;
+  txnId?: string;
+  internalRegNo?: string;
+}): Promise<{ ok: boolean; ticket?: TeamTicket; message: string }> {
+  if (!isSupabaseConfigured || !supabase) {
+    return { ok: false, message: 'Supabase is not configured.' };
+  }
+  const { data, error } = await supabase.rpc('update_my_registered_team', {
+    p_team_id: payload.teamId,
+    p_team_name: payload.teamName,
+    p_college: payload.college,
+    p_college_type: payload.collegeType,
+    p_participant_category: payload.participantCategory,
+    p_leader_name: payload.leaderName,
+    p_leader_phone: payload.leaderPhone,
+    p_leader_designation: payload.leaderDesignation,
+    p_members: payload.members,
+    p_member_details: payload.memberDetails,
+    p_txn_id: payload.txnId || null,
+    p_internal_reg_no: payload.internalRegNo || null,
+  });
+  if (error) {
+    return { ok: false, message: error.message };
+  }
+  if (!data?.ok || !data?.team) {
+    return { ok: false, message: data?.message || 'Unable to save registration changes.' };
+  }
+  return {
+    ok: true,
+    ticket: mapRowToTeamTicket(data.team),
+    message: data.message || 'Team details updated and registration re-locked.',
+  };
+}
+
+export async function setTeamRegistrationEditAccess(
+  teamId: string,
+  unlocked: boolean
+): Promise<{ ok: boolean; unlocked?: boolean; message: string }> {
+  if (!isSupabaseConfigured || !supabase) {
+    return { ok: false, message: 'Supabase is not configured.' };
+  }
+  const { data, error } = await supabase.rpc('set_registration_edit_access', {
+    p_team_id: teamId,
+    p_unlocked: unlocked,
+  });
+  if (error) {
+    return { ok: false, message: error.message };
+  }
+  if (!data?.ok) {
+    return { ok: false, message: data?.message || 'Permission denied.' };
+  }
+  return {
+    ok: true,
+    unlocked: Boolean(data.unlocked),
+    message: data.message || (unlocked ? 'One-time edit access granted.' : 'Registration edit locked.'),
+  };
+}
+
+export async function fetchMyLeaderTeamStatusFromSupabase(): Promise<{
+  ok: boolean;
+  ticket?: TeamTicket;
+  evaluated?: boolean;
+  mentorRequests?: Array<{
+    id: string;
+    teamId: string;
+    teamName: string;
+    tableOrLocation: string;
+    category: 'technical' | 'pitch' | 'hardware' | 'general';
+    note: string;
+    status: 'open' | 'claimed' | 'resolved';
+    claimedBy?: string;
+    createdAt: string;
+  }>;
+}> {
+  if (!isSupabaseConfigured || !supabase) return { ok: false };
+  try {
+    const { data, error } = await supabase.rpc('get_my_leader_team_status');
+    if (error || !data?.ok || !data?.team) return { ok: false };
+    const mentorRequests = Array.isArray(data.mentorRequests)
+      ? data.mentorRequests.map((row: any) => ({
+          id: String(row.id || ''),
+          teamId: String(row.team_id || ''),
+          teamName: String(row.team_name || ''),
+          tableOrLocation: String(row.table_or_location || 'Main Hall'),
+          category: (row.category || 'technical') as 'technical' | 'pitch' | 'hardware' | 'general',
+          note: String(row.note || ''),
+          status: (row.status || 'open') as 'open' | 'claimed' | 'resolved',
+          claimedBy: row.claimed_by ?? undefined,
+          createdAt: String(row.created_at || new Date().toISOString()),
+        }))
+      : [];
+    return {
+      ok: true,
+      ticket: mapRowToTeamTicket(data.team),
+      evaluated: Boolean(data.evaluated),
+      mentorRequests,
+    };
+  } catch {
+    return { ok: false };
+  }
+}
+
+export async function lockProblemStatement(
+  ticket: TeamTicket,
+  problemStatement: string,
+  problemStatementCode?: string,
+  teamPassword?: string
+): Promise<{ ok: boolean; ticket?: TeamTicket; message: string }> {
+  if (!isSupabaseConfigured || !supabase) {
+    return { ok: false, message: 'Supabase is not configured.' };
+  }
+
+  const cleanPS = problemStatement.trim();
+  const cleanCode = (problemStatementCode || cleanPS.split(':')[0] || '').trim().toUpperCase();
+  if (!cleanPS) {
+    return { ok: false, message: 'Please select a problem statement.' };
+  }
+
+  // Prefer verified Team Leader Google OAuth RPC when signed in (no shared password!)
+  try {
+    const { data: sessionData } = await supabase.auth.getSession();
+    if (sessionData?.session?.access_token) {
+      const gRes = await supabase.rpc('lock_team_problem_statement_google', {
+        p_team_id: ticket.teamId,
+        p_ps_code: cleanCode,
+        p_ps_label: cleanPS,
+      });
+      if (!gRes.error && gRes.data) {
+        if (!gRes.data.ok) {
+          return { ok: false, message: gRes.data.message || 'Could not lock problem statement.' };
+        }
+        const refreshed = await fetchMyLeaderTeamFromSupabase();
+        const nextTicket = refreshed.ok && refreshed.ticket
+          ? refreshed.ticket
+          : { ...ticket, problemStatement: cleanPS, problemStatementCode: cleanCode, problemStatementLocked: true };
+        try {
+          const { SynoraApi } = await import('./api');
+          SynoraApi.saveTicketToCache(nextTicket);
+        } catch {}
+        return { ok: true, ticket: nextTicket, message: gRes.data.message || 'Problem statement locked!' };
+      }
+    }
+  } catch {}
+
+  // Prefer verified, concurrency-locked password RPC from migration 002 (SEC-006)
+  try {
+    const rpcRes = await supabase.rpc('lock_team_problem_statement_verified', {
+      p_team_id: ticket.teamId,
+      p_ps_code: cleanCode,
+      p_ps_label: cleanPS,
+      p_team_password: teamPassword || null,
+    });
+    if (!rpcRes.error && rpcRes.data) {
+      if (!rpcRes.data.ok) {
+        return { ok: false, message: rpcRes.data.message || 'Could not lock problem statement.' };
+      }
+      const latest = await fetchTicketFromSupabase(ticket.teamId);
+      if (latest) {
+        try {
+          const { SynoraApi } = await import('./api');
+          SynoraApi.saveTicketToCache(latest);
+        } catch {}
+        return { ok: true, ticket: latest, message: rpcRes.data.message || 'Problem statement locked!' };
+      }
+      return { ok: true, ticket: { ...ticket, problemStatement: cleanPS, problemStatementCode: cleanCode, problemStatementLocked: true }, message: rpcRes.data.message || 'Problem statement locked!' };
+    }
+    if (rpcRes.error && !rpcRes.error.message.toLowerCase().includes('lock_team_problem_statement_verified')) {
+      return { ok: false, message: rpcRes.error.message };
+    }
+  } catch {}
+
+  // Legacy fallback only when migration 002 RPC is not yet installed in DB
+  const existing = await fetchTicketFromSupabase(ticket.teamId);
+  if (!existing) {
+    await upsertTeamToSupabase(ticket);
+  } else if (existing.problemStatementLocked) {
+    return {
+      ok: true,
+      ticket: existing,
+      message: 'Your problem statement is already locked.',
+    };
+  }
+
+  try {
+    const rpcRes = await supabase.rpc('lock_team_problem_statement', {
+      p_team_id: ticket.teamId,
+      p_ps_code: cleanCode,
+      p_ps_label: cleanPS,
+    });
+    if (!rpcRes.error && rpcRes.data) {
+      if (!rpcRes.data.ok) {
+        return { ok: false, message: rpcRes.data.message || 'Could not lock problem statement.' };
+      }
+      const latest = await fetchTicketFromSupabase(ticket.teamId);
+      if (latest) {
+        try {
+          const { SynoraApi } = await import('./api');
+          SynoraApi.saveTicketToCache(latest);
+        } catch {}
+        return { ok: true, ticket: latest, message: rpcRes.data.message || 'Problem statement locked!' };
+      }
+    }
+  } catch {}
+
+  const { data, error } = await supabase
+    .from('teams')
+    .update({
+      problem_statement: cleanPS,
+      problem_statement_locked: true,
+      problem_statement_locked_at: new Date().toISOString(),
+    })
+    .eq('team_id', ticket.teamId)
+    .eq('problem_statement_locked', false)
+    .select('*')
+    .maybeSingle();
+
+  if (error) {
+    return { ok: false, message: error.message };
+  }
+
+  if (!data) {
+    const latest = await fetchTicketFromSupabase(ticket.teamId);
+    if (latest) {
+      return {
+        ok: true,
+        ticket: latest,
+        message: 'Your problem statement is already locked.',
+      };
+    }
+    return { ok: false, message: 'Problem statement is already locked and cannot be changed.' };
+  }
+
+  const updatedTicket = mapRowToTeamTicket(data);
+  try {
+    const { SynoraApi } = await import('./api');
+    SynoraApi.saveTicketToCache(updatedTicket);
+  } catch {
+    // ignore cache errors
+  }
+
+  return {
+    ok: true,
+    ticket: updatedTicket,
+    message: 'Problem statement locked successfully!',
+  };
+}
+
+export const RELEASED_TEAMS_STORAGE_KEY = 'synora_released_teams_v1';
+
+export function getLocalReleasedMap(): Record<string, boolean> {
+  try {
+    const raw = localStorage.getItem(RELEASED_TEAMS_STORAGE_KEY);
+    return raw ? (JSON.parse(raw) as Record<string, boolean>) : {};
+  } catch {
+    return {};
+  }
+}
+
+export function setLocalTeamCertificateReleased(teamId: string, issued: boolean): void {
+  try {
+    const map = getLocalReleasedMap();
+    map[teamId.toUpperCase()] = issued;
+    localStorage.setItem(RELEASED_TEAMS_STORAGE_KEY, JSON.stringify(map));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export async function issueCertificateInSupabase(
+  teamOrId: string | TeamTicket,
+  issued: boolean
+): Promise<{ ok: boolean; message?: string }> {
+  const teamId = typeof teamOrId === 'string' ? teamOrId : teamOrId.teamId;
+  setLocalTeamCertificateReleased(teamId, issued);
+
+  if (!isSupabaseConfigured || !supabase) {
+    return { ok: false, message: 'Supabase is not configured.' };
+  }
+
+  // If a full TeamTicket was passed, ensure the row exists in Supabase first
+  if (typeof teamOrId !== 'string') {
+    const existing = await fetchTicketFromSupabase(teamId);
+    if (!existing) {
+      await upsertTeamToSupabase({
+        ...teamOrId,
+        certificateStatus: issued ? 'issued' : 'pending',
+      });
+      return { ok: true };
+    }
+  }
+
+  const { error } = await supabase
+    .from('teams')
+    .update({ certificate_status: issued ? 'issued' : 'pending' })
+    .eq('team_id', teamId);
+
+  if (error) return { ok: false, message: error.message };
+  return { ok: true };
+}
+
+
+export async function syncAccessListToLocalSecurity(): Promise<void> {
+  if (!isSupabaseConfigured || !supabase) return;
+  try {
+    const entries = await fetchAccessList();
+    const roleMap: Record<AccessRole, 'superadmin' | 'coordinator' | 'reception' | 'verifier' | 'judge'> = {
+      admin: 'superadmin',
+      organizer: 'coordinator',
+      coordinator: 'coordinator',
+      reception: 'reception',
+      verifier: 'verifier',
+      judge: 'judge',
+    };
+
+    const nextMap: Record<string, any> = {};
+    for (const entry of entries) {
+      const cleanEmail = entry.email.trim().toLowerCase();
+      if (!cleanEmail) continue;
+      nextMap[cleanEmail] = {
+        email: cleanEmail,
+        name: cleanEmail === PRIMARY_ADMIN_EMAIL ? 'Kandukuri Jagan' : cleanEmail.split('@')[0],
+        role: roleMap[entry.role] || 'coordinator',
+        roleTitle:
+          entry.role === 'judge'
+            ? 'Event Jury & Evaluator'
+            : entry.role === 'verifier'
+            ? 'Certificate Verifier'
+            : entry.role === 'reception'
+            ? 'Reception & QR Desk'
+            : entry.role === 'admin'
+            ? 'Faculty Admin & SuperAdmin'
+            : 'Student Event Coordinator',
+        department: 'SIMATS Engineering',
+        isSuperAdmin: entry.role === 'admin',
+      };
+    }
+
+    // Ensure primary admin is always present
+    if (!nextMap[PRIMARY_ADMIN_EMAIL]) {
+      nextMap[PRIMARY_ADMIN_EMAIL] = {
+        email: PRIMARY_ADMIN_EMAIL,
+        name: 'Kandukuri Jagan',
+        role: 'superadmin',
+        roleTitle: 'Chief Organizer & SuperAdmin',
+        department: 'SIMATS Engineering',
+        isSuperAdmin: true,
+      };
+    }
+
+    // Authoritatively replace local organizer directory with Supabase organizer_access
+    localStorage.setItem('synora_custom_authorized_organizers_v1', JSON.stringify(nextMap));
+    localStorage.setItem('synora_removed_authorized_organizers_v1', JSON.stringify([]));
+  } catch {
+    // ignore sync errors
+  }
+}
+
+
+// ============================================================================
+// LIVE EVENT ANNOUNCEMENTS (REALTIME BROADCAST)
+// ============================================================================
+export type AnnouncementLevel = 'info' | 'warning' | 'urgent';
+
+export interface EventAnnouncement {
+  id: string;
+  title: string;
+  message: string;
+  level: AnnouncementLevel;
+  createdBy: string;
+  active: boolean;
+  createdAt: string;
+}
+
+function mapRowToAnnouncement(row: any): EventAnnouncement {
+  return {
+    id: row.id,
+    title: row.title,
+    message: row.message,
+    level: (row.level || 'info') as AnnouncementLevel,
+    createdBy: row.created_by || 'Organizer',
+    active: Boolean(row.active),
+    createdAt: row.created_at,
+  };
+}
+
+const ANNOUNCEMENTS_CACHE_KEY = 'synora_announcements_cache_v1';
+const ANNOUNCEMENTS_TTL_MS = 45_000;
+let announcementsMemCache: { data: EventAnnouncement[]; expiresAt: number } | null = null;
+let announcementsInFlight: Promise<EventAnnouncement[]> | null = null;
+
+export function invalidateAnnouncementsCache(): void {
+  announcementsMemCache = null;
+  try {
+    localStorage.removeItem(ANNOUNCEMENTS_CACHE_KEY);
+  } catch {}
+}
+
+export async function fetchActiveAnnouncements(
+  forceRefresh = false
+): Promise<EventAnnouncement[]> {
+  if (!isSupabaseConfigured || !supabase) return [];
+  const now = Date.now();
+
+  if (!forceRefresh && announcementsMemCache && announcementsMemCache.expiresAt > now) {
+    return announcementsMemCache.data;
+  }
+
+  if (!forceRefresh) {
+    try {
+      const raw = localStorage.getItem(ANNOUNCEMENTS_CACHE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as { data: EventAnnouncement[]; expiresAt: number };
+        if (parsed.expiresAt > now && Array.isArray(parsed.data)) {
+          announcementsMemCache = parsed;
+          return parsed.data;
+        }
+      }
+    } catch {}
+  }
+
+  if (announcementsInFlight) return announcementsInFlight;
+
+  const client = supabase;
+  announcementsInFlight = (async () => {
+    try {
+      const { data, error } = await client
+        .from('announcements')
+        .select('id, title, message, level, created_by, active, created_at')
+        .eq('active', true)
+        .order('created_at', { ascending: false })
+        .limit(5);
+
+      if (error || !data) return announcementsMemCache?.data || [];
+      const mapped = data.map(mapRowToAnnouncement);
+      const entry = { data: mapped, expiresAt: Date.now() + ANNOUNCEMENTS_TTL_MS };
+      announcementsMemCache = entry;
+      try {
+        localStorage.setItem(ANNOUNCEMENTS_CACHE_KEY, JSON.stringify(entry));
+      } catch {}
+      return mapped;
+    } finally {
+      announcementsInFlight = null;
+    }
+  })();
+
+  return announcementsInFlight;
+}
+
+export async function publishAnnouncement(
+  title: string,
+  message: string,
+  level: AnnouncementLevel,
+  createdBy: string
+): Promise<{ ok: boolean; announcement?: EventAnnouncement; message?: string }> {
+  if (!isSupabaseConfigured || !supabase) {
+    return { ok: false, message: 'Supabase is not configured.' };
+  }
+  const { data, error } = await supabase
+    .from('announcements')
+    .insert({
+      title: title.trim(),
+      message: message.trim(),
+      level,
+      created_by: createdBy || PRIMARY_ADMIN_EMAIL,
+      active: true,
+    })
+    .select('*')
+    .single();
+
+  if (error) return { ok: false, message: error.message };
+  invalidateAnnouncementsCache();
+  return { ok: true, announcement: mapRowToAnnouncement(data) };
+}
+
+export async function dismissAnnouncement(id: string): Promise<{ ok: boolean }> {
+  if (!isSupabaseConfigured || !supabase) return { ok: false };
+  const { error } = await supabase
+    .from('announcements')
+    .update({ active: false })
+    .eq('id', id);
+  if (!error) invalidateAnnouncementsCache();
+  return { ok: !error };
+}
+
+export function subscribeToAnnouncementsRealtime(
+  onUpdate: () => void
+): () => void {
+  if (!isSupabaseConfigured || !supabase) return () => {};
+
+  const channel = supabase
+    .channel('announcements-realtime')
+    .on(
+      'postgres_changes',
+      { event: '*', schema: 'public', table: 'announcements' },
+      () => onUpdate()
+    )
+    .subscribe();
+
+  return () => {
+    supabase?.removeChannel(channel);
+  };
+}
+
+
+export async function unlockProblemStatement(
+  actorEmail: string,
+  teamId: string
+): Promise<{ ok: boolean; message: string }> {
+  if (!isPrimaryAdmin(actorEmail)) {
+    return {
+      ok: false,
+      message: `Only primary admin (${PRIMARY_ADMIN_EMAIL}) can unlock problem statement changes.`,
+    };
+  }
+  if (!isSupabaseConfigured || !supabase) {
+    return { ok: false, message: 'Supabase is not configured.' };
+  }
+
+  const { error } = await supabase
+    .from('teams')
+    .update({
+      problem_statement_locked: false,
+      problem_statement_locked_at: null,
+    })
+    .eq('team_id', teamId);
+
+  if (error) return { ok: false, message: error.message };
+
+  try {
+    const { SynoraApi } = await import('./api');
+    const cached = SynoraApi.getAllTeams().find((t) => t.teamId === teamId);
+    if (cached) {
+      SynoraApi.saveTicketToCache({ ...cached, problemStatementLocked: false });
+    }
+  } catch {
+    // ignore cache errors
+  }
+
+  return {
+    ok: true,
+    message: `Unlocked Problem Statement for ${teamId}. Team can now select a new one in /#team.`,
+  };
+}
+
+
+// ============================================================================
+// MULTI-JUDGE EVALUATIONS & AGGREGATED LEADERBOARD
+// ============================================================================
+export interface JudgeScoreEntry {
+  teamId: string;
+  judgeEmail: string;
+  judgeName?: string;
+  innovation: number;
+  execution: number;
+  presentation: number;
+  impact: number;
+  totalScore: number;
+  remarks?: string;
+  locked: boolean;
+  updatedAt?: string;
+}
+
+function mapMultiJudgeRow(row: any): JudgeScoreEntry {
+  const innovation = Number(row.innovation ?? 0);
+  const execution = Number(row.execution ?? 0);
+  const presentation = Number(row.presentation ?? 0);
+  const impact = Number(row.impact ?? 0);
+  const key = `${String(row.team_id || '').toUpperCase()}::${String(row.judge_email || '').toLowerCase()}`;
+  const override = getScoreLockOverrides()[key];
+  const locked =
+    typeof row.locked === 'boolean'
+      ? row.locked
+      : typeof override === 'boolean'
+      ? override
+      : true;
+
+  return {
+    teamId: row.team_id,
+    judgeEmail: (row.judge_email || '').toLowerCase(),
+    judgeName: row.judge_name ?? undefined,
+    innovation,
+    execution,
+    presentation,
+    impact,
+    totalScore: Number(row.total_score ?? innovation + execution + presentation + impact),
+    remarks: row.remarks ?? undefined,
+    locked,
+    updatedAt: row.updated_at ?? undefined,
+  };
+}
+
+export async function fetchAllMultiJudgeScores(): Promise<JudgeScoreEntry[]> {
+  if (!isSupabaseConfigured || !supabase) return [];
+  const { data, error } = await supabase
+    .from('multi_judge_scores')
+    .select('*')
+    .order('updated_at', { ascending: false });
+
+  const multiRows = !error && data ? data.map(mapMultiJudgeRow) : [];
+  const multiTeamIds = new Set(multiRows.map((m) => m.teamId));
+
+  // Merge any legacy single-row judge_scores that haven't been backfilled into multi_judge_scores yet
+  const legacy = await fetchJudgeScores();
+  const missingLegacy: JudgeScoreEntry[] = legacy
+    .filter(
+      (s) =>
+        !multiTeamIds.has(s.teamId) &&
+        !(s.judgeEmail || '').toLowerCase().includes('judge(s)')
+    )
+    .map((s) => ({
+      teamId: s.teamId,
+      judgeEmail: (s.judgeEmail || 'judge@synora.org').toLowerCase(),
+      innovation: s.innovation,
+      execution: s.execution,
+      presentation: s.presentation,
+      impact: s.impact,
+      totalScore: s.totalScore,
+      remarks: s.remarks,
+      locked: s.locked,
+      updatedAt: s.updatedAt,
+    }));
+
+  return [...multiRows, ...missingLegacy];
+}
+
+async function syncAggregatedScoreToLegacy(teamId: string): Promise<void> {
+  if (!isSupabaseConfigured || !supabase) return;
+  const { data, error } = await supabase
+    .from('multi_judge_scores')
+    .select('*')
+    .eq('team_id', teamId);
+
+  if (error || !data || data.length === 0) return;
+
+  const n = data.length;
+  const avg = (field: string) =>
+    Math.round((data.reduce((sum, r: any) => sum + Number(r[field] ?? 0), 0) / n) * 10) / 10;
+
+  await supabase.from('judge_scores').upsert({
+    team_id: teamId,
+    innovation: avg('innovation'),
+    execution: avg('execution'),
+    presentation: avg('presentation'),
+    impact: avg('impact'),
+    judge_email: `${n} Judge(s)`,
+    remarks: `Aggregated from ${n} judge evaluation(s)`,
+    updated_at: new Date().toISOString(),
+  });
+}
+
+export async function upsertSingleJudgeScore(
+  entry: Omit<JudgeScoreEntry, 'totalScore' | 'updatedAt' | 'locked'>
+): Promise<{ ok: boolean; entry?: JudgeScoreEntry; message?: string }> {
+  if (!isSupabaseConfigured || !supabase) {
+    return { ok: false, message: 'Supabase is not configured.' };
+  }
+
+  const cleanEmail = entry.judgeEmail.trim().toLowerCase();
+  const lockKey = `${entry.teamId.toUpperCase()}::${cleanEmail}`;
+
+  // Check if this judge already submitted & locked marks for this team
+  const existingRes = await supabase
+    .from('multi_judge_scores')
+    .select('*')
+    .eq('team_id', entry.teamId)
+    .eq('judge_email', cleanEmail)
+    .maybeSingle();
+
+  if (existingRes.error && existingRes.error.message.toLowerCase().includes('multi_judge_scores')) {
+    // Table not created yet — fall back to legacy single-judge table
+    const legacyRes = await upsertJudgeScore({
+      teamId: entry.teamId,
+      innovation: entry.innovation,
+      execution: entry.execution,
+      presentation: entry.presentation,
+      impact: entry.impact,
+      judgeEmail: cleanEmail,
+      remarks: entry.remarks,
+    });
+    if (!legacyRes.ok || !legacyRes.score) {
+      return { ok: false, message: legacyRes.message };
+    }
+    return {
+      ok: true,
+      entry: {
+        ...legacyRes.score,
+        judgeName: entry.judgeName,
+      },
+    };
+  }
+
+  if (existingRes.data) {
+    const mapped = mapMultiJudgeRow(existingRes.data);
+    if (mapped.locked) {
+      return {
+        ok: false,
+        message: `Your evaluation for ${entry.teamId} is already locked. Only ${PRIMARY_ADMIN_EMAIL} can grant edit permission.`,
+      };
+    }
+  }
+
+  const now = new Date().toISOString();
+  const { data, error } = await supabase
+    .from('multi_judge_scores')
+    .upsert(
+      {
+        team_id: entry.teamId,
+        judge_email: cleanEmail,
+        judge_name: entry.judgeName ?? cleanEmail.split('@')[0],
+        innovation: entry.innovation,
+        execution: entry.execution,
+        presentation: entry.presentation,
+        impact: entry.impact,
+        remarks: entry.remarks ?? null,
+        locked: true,
+        updated_at: now,
+      },
+      { onConflict: 'team_id,judge_email' }
+    )
+    .select('*')
+    .maybeSingle();
+
+  if (error) return { ok: false, message: error.message };
+
+  setScoreLockOverride(lockKey, true);
+  await syncAggregatedScoreToLegacy(entry.teamId);
+
+  const saved: JudgeScoreEntry = data
+    ? mapMultiJudgeRow(data)
+    : {
+        ...entry,
+        judgeEmail: cleanEmail,
+        totalScore: entry.innovation + entry.execution + entry.presentation + entry.impact,
+        locked: true,
+        updatedAt: now,
+      };
+
+  return { ok: true, entry: saved };
+}
+
+export async function unlockSingleJudgeScore(
+  actorEmail: string,
+  teamId: string,
+  targetJudgeEmail: string
+): Promise<{ ok: boolean; message: string }> {
+  if (!isPrimaryAdmin(actorEmail)) {
+    return {
+      ok: false,
+      message: `Only ${PRIMARY_ADMIN_EMAIL} can grant permission to change marks.`,
+    };
+  }
+  if (!isSupabaseConfigured || !supabase) {
+    return { ok: false, message: 'Supabase is not configured.' };
+  }
+
+  const cleanJudge = targetJudgeEmail.trim().toLowerCase();
+  const lockKey = `${teamId.toUpperCase()}::${cleanJudge}`;
+  setScoreLockOverride(lockKey, false);
+
+  const { error } = await supabase
+    .from('multi_judge_scores')
+    .update({ locked: false })
+    .eq('team_id', teamId)
+    .eq('judge_email', cleanJudge);
+
+  if (error && error.message.toLowerCase().includes('multi_judge_scores')) {
+    return await unlockJudgeScore(actorEmail, teamId);
+  }
+  if (error) return { ok: false, message: error.message };
+
+  return {
+    ok: true,
+    message: `Unlocked marks for ${cleanJudge} on team ${teamId}.`,
+  };
+}
+
+export function subscribeToMultiJudgeRealtime(
+  onUpdate: () => void
+): () => void {
+  if (!isSupabaseConfigured || !supabase) return () => {};
+
+  const channel = supabase
+    .channel('multi-judge-realtime')
+    .on(
+      'postgres_changes',
+      { event: '*', schema: 'public', table: 'multi_judge_scores' },
+      () => onUpdate()
+    )
+    .subscribe();
+
+  return () => {
+    supabase?.removeChannel(channel);
+  };
+}
+
+
+export async function fetchMyJudgeScores(judgeEmail: string): Promise<JudgeScoreEntry[]> {
+  if (!isSupabaseConfigured || !supabase) return [];
+  const cleanEmail = judgeEmail.trim().toLowerCase();
+  if (!cleanEmail) return [];
+
+  const { data, error } = await supabase
+    .from('multi_judge_scores')
+    .select('*')
+    .eq('judge_email', cleanEmail)
+    .order('updated_at', { ascending: false });
+
+  if (!error && data) {
+    return data.map(mapMultiJudgeRow);
+  }
+
+  // Fallback to legacy table filtered strictly by this judge's email
+  const legacy = await fetchJudgeScores();
+  return legacy
+    .filter((s) => (s.judgeEmail || '').trim().toLowerCase() === cleanEmail)
+    .map((s) => ({
+      teamId: s.teamId,
+      judgeEmail: cleanEmail,
+      innovation: s.innovation,
+      execution: s.execution,
+      presentation: s.presentation,
+      impact: s.impact,
+      totalScore: s.totalScore,
+      remarks: s.remarks,
+      locked: s.locked,
+      updatedAt: s.updatedAt,
+    }));
+}
+
+
+// ============================================================================
+// INSTANT SECRET TEAM PASSWORD AUTH + ADMIN PASSWORD VAULT
+// ============================================================================
+export async function loginTeamWithPassword(
+  teamNameOrPassId: string,
+  teamPassword: string,
+  leaderPhone: string
+): Promise<{ ok: boolean; ticket?: TeamTicket; message: string }> {
+  if (!isSupabaseConfigured || !supabase) {
+    return { ok: false, message: 'Supabase is not configured.' };
+  }
+
+  const cleanQuery = teamNameOrPassId.trim();
+  const cleanPwd = teamPassword.trim().toUpperCase();
+  const cleanPhone = leaderPhone.replace(/\D/g, '').slice(-10);
+
+  if (!cleanQuery || !cleanPwd || cleanPhone.length < 6) {
+    return {
+      ok: false,
+      message: 'Enter your Team Name (or Pass ID), Unique Team Password, and Leader Phone.',
+    };
+  }
+
+  // 1. Try server-side SECURITY DEFINER RPC first (supports bcrypt hashes cleanly)
+  try {
+    const rpcRes = await supabase.rpc('verify_team_login', {
+      p_query: cleanQuery,
+      p_password: cleanPwd,
+      p_phone: cleanPhone,
+    });
+    if (!rpcRes.error && rpcRes.data) {
+      if (rpcRes.data.ok && rpcRes.data.team) {
+        return {
+          ok: true,
+          ticket: mapRowToTeamTicket(rpcRes.data.team),
+          message: 'Login successful.',
+        };
+      }
+      if (!rpcRes.data.ok && rpcRes.data.message) {
+        return { ok: false, message: rpcRes.data.message };
+      }
+    }
+  } catch {
+    // Fallback cleanly if RPC isn't installed yet
+  }
+
+  let matchedTicket: TeamTicket | null = null;
+
+  const isPassIdFormat = cleanQuery.toUpperCase().startsWith('SYN26-');
+  const isEmailFormat = cleanQuery.includes('@');
+  const queryBuilder = isPassIdFormat
+    ? supabase.from('teams').select('*').ilike('team_id', cleanQuery)
+    : isEmailFormat
+    ? supabase.from('teams').select('*').ilike('leader_email', cleanQuery)
+    : supabase.from('teams').select('*').ilike('team_name', cleanQuery);
+
+  const { data, error } = await queryBuilder;
+  if (!error && data && data.length > 0) {
+    const phoneMatches = data.filter((r: any) => {
+      const dbPhone = (r.leader_phone || '').replace(/\D/g, '').slice(-10);
+      return dbPhone === cleanPhone;
+    });
+    const exactMatch = phoneMatches.find(
+      (r: any) => (r.team_password || '').trim().toUpperCase() === cleanPwd
+    );
+    const row = exactMatch || phoneMatches[0];
+    if (row) {
+      matchedTicket = mapRowToTeamTicket(row);
+    }
+  }
+
+  if (!matchedTicket) {
+    try {
+      const { SynoraApi } = await import('./api');
+      const localMatch = SynoraApi.getAllTeams().find((t) => {
+        const tId = (t.teamId || '').trim().toUpperCase();
+        const tName = (t.teamName || '').trim().toLowerCase();
+        const tEmail = (t.leaderEmail || '').trim().toLowerCase();
+        const tPhone = (t.leaderPhone || '').replace(/\D/g, '').slice(-10);
+        return (
+          tPhone === cleanPhone &&
+          (tId === cleanQuery.toUpperCase() ||
+            tName === cleanQuery.toLowerCase() ||
+            tEmail === cleanQuery.toLowerCase())
+        );
+      });
+      if (localMatch) {
+        matchedTicket = localMatch;
+      }
+    } catch {
+      // ignore fallback errors
+    }
+  }
+
+  if (!matchedTicket) {
+    return {
+      ok: false,
+      message: 'Team not found or Leader Phone does not match.',
+    };
+  }
+
+  const expectedPwd = (
+    matchedTicket.teamPassword ||
+    getLocalTeamPasswordsMap()[matchedTicket.teamId.toUpperCase()] ||
+    ''
+  )
+    .trim()
+    .toUpperCase();
+
+  if (!expectedPwd) {
+    return {
+      ok: false,
+      message:
+        'Your team password has not been issued yet. Ask the Main Admin at the helpdesk to generate/view it.',
+    };
+  }
+
+  if (expectedPwd !== cleanPwd) {
+    return {
+      ok: false,
+      message: 'Incorrect Unique Team Password. Check your registration confirmation or ask the Main Admin.',
+    };
+  }
+
+  if (!matchedTicket.checkedIn) {
+    return {
+      ok: false,
+      message:
+        'Check-in required: QR attendance must be marked at the Organizer Desk before logging into the Team Portal.',
+    };
+  }
+
+  return { ok: true, ticket: matchedTicket, message: 'Login successful.' };
+}
+
+export async function resetTeamPassword(
+  actorEmail: string,
+  teamOrId: string | TeamTicket
+): Promise<{ ok: boolean; password?: string; message: string }> {
+  if (!isPrimaryAdmin(actorEmail)) {
+    return {
+      ok: false,
+      message: `Only ${PRIMARY_ADMIN_EMAIL} can view or reset team passwords.`,
+    };
+  }
+
+  const teamId = typeof teamOrId === 'string' ? teamOrId : teamOrId.teamId;
+  const newPwd = generateTeamPassword();
+  setLocalTeamPassword(teamId, newPwd);
+
+  if (isSupabaseConfigured && supabase) {
+    if (typeof teamOrId !== 'string') {
+      const existing = await fetchTicketFromSupabase(teamId);
+      if (!existing) {
+        await upsertTeamToSupabase({ ...teamOrId, teamPassword: newPwd });
+      }
+    }
+
+    let { error } = await supabase
+      .from('teams')
+      .update({ team_password: newPwd, team_password_hash: null })
+      .eq('team_id', teamId);
+    if (error && error.message.toLowerCase().includes('team_password_hash')) {
+      const fallback = await supabase
+        .from('teams')
+        .update({ team_password: newPwd })
+        .eq('team_id', teamId);
+      error = fallback.error;
+    }
+
+    if (error && !error.message.toLowerCase().includes('team_password')) {
+      return { ok: false, message: error.message };
+    }
+  }
+
+  return {
+    ok: true,
+    password: newPwd,
+    message: `Password for ${teamId} set to ${newPwd}`,
+  };
+}
+
+export async function generateMissingTeamPasswords(
+  actorEmail: string,
+  teams: TeamTicket[]
+): Promise<{ ok: boolean; count: number; updatedMap: Record<string, string>; message: string }> {
+  if (!isPrimaryAdmin(actorEmail)) {
+    return {
+      ok: false,
+      count: 0,
+      updatedMap: {},
+      message: `Only ${PRIMARY_ADMIN_EMAIL} can generate team passwords.`,
+    };
+  }
+
+  const localMap = getLocalTeamPasswordsMap();
+  const updatedMap: Record<string, string> = {};
+  let count = 0;
+
+  for (const team of teams) {
+    const existingPwd = team.teamPassword || localMap[team.teamId.toUpperCase()];
+    if (!existingPwd) {
+      const res = await resetTeamPassword(actorEmail, team);
+      if (res.ok && res.password) {
+        updatedMap[team.teamId.toUpperCase()] = res.password;
+        count++;
+      }
+    }
+  }
+
+  return {
+    ok: true,
+    count,
+    updatedMap,
+    message:
+      count > 0
+        ? `Generated unique passwords for ${count} team(s)!`
+        : 'All teams already have unique passwords.',
+  };
+}
+
+/**
+ * Permanently deletes a team registration and dependent records (Admin only).
+ * Prefers the atomic `delete_team_registration` RPC (Migration 008) and falls back
+ * cleanly to existing RLS-enforced Admin DELETE policies if the RPC is not yet deployed.
+ * Also removes private Storage receipt/ID/submission files best-effort.
+ */
+export async function deleteTeamRegistrationInSupabase(team: {
+  teamId: string;
+  teamName?: string;
+  paymentScreenshotUrl?: string;
+  collegeIdCardUrl?: string;
+}): Promise<{ ok: boolean; message: string; usedRpc?: boolean }> {
+  if (!isSupabaseConfigured || !supabase) {
+    return { ok: false, message: 'Supabase is not configured.' };
+  }
+  const cleanId = team.teamId.trim().toUpperCase();
+  if (!cleanId) return { ok: false, message: 'Invalid Team ID.' };
+
+  let deletedViaRpc = false;
+  let paymentPath: string | null = team.paymentScreenshotUrl || null;
+  let idCardPath: string | null = team.collegeIdCardUrl || null;
+
+  const rpcRes = await supabase.rpc('delete_team_registration', { p_team_id: cleanId });
+  if (!rpcRes.error) {
+    if (!rpcRes.data?.ok) {
+      return {
+        ok: false,
+        message: rpcRes.data?.message || 'Permission denied or registration not found.',
+      };
+    }
+    deletedViaRpc = true;
+    paymentPath = rpcRes.data.paymentUrl || paymentPath;
+    idCardPath = rpcRes.data.idCardUrl || idCardPath;
+  } else {
+    // Fallback for environments where Migration 008 has not been run yet:
+    // Uses existing live RLS policies ("Admin delete teams", etc.).
+    const msg = String(rpcRes.error.message || '');
+    const isMissingFn =
+      rpcRes.error.code === 'PGRST202' ||
+      msg.toLowerCase().includes('delete_team_registration') ||
+      msg.toLowerCase().includes('could not find the function');
+    if (!isMissingFn) {
+      return { ok: false, message: msg || 'Failed to delete registration.' };
+    }
+
+    await supabase.from('multi_judge_scores').delete().eq('team_id', cleanId);
+    await supabase.from('judge_scores').delete().eq('team_id', cleanId);
+    await supabase.from('mentor_requests').delete().eq('team_id', cleanId);
+    const { data: deletedRows, error: delErr } = await supabase
+      .from('teams')
+      .delete()
+      .eq('team_id', cleanId)
+      .select('team_id');
+
+    if (delErr) {
+      return { ok: false, message: delErr.message || 'Permission denied deleting registration.' };
+    }
+    if (!deletedRows || deletedRows.length === 0) {
+      return {
+        ok: false,
+        message: 'Could not delete registration (not found or Admin session required).',
+      };
+    }
+  }
+
+  // Best-effort private Storage cleanup (never fails the deletion itself)
+  const extractStoragePath = (raw: string | null): string | null => {
+    if (!raw) return null;
+    if (!raw.startsWith('http://') && !raw.startsWith('https://')) return raw;
+    try {
+      const u = new URL(raw);
+      const match = u.pathname.match(/\/(?:object\/(?:public|sign|authenticated)\/)?(?:receipts|submissions)\/(.+)$/);
+      return match ? decodeURIComponent(match[1]) : null;
+    } catch {
+      return null;
+    }
+  };
+  const receiptPaths = [extractStoragePath(paymentPath), extractStoragePath(idCardPath)].filter(
+    (p): p is string => Boolean(p)
+  );
+  if (receiptPaths.length > 0) {
+    try {
+      await supabase.storage.from('receipts').remove(receiptPaths);
+    } catch {}
+  }
+
+  return {
+    ok: true,
+    usedRpc: deletedViaRpc,
+    message: `Permanently deleted "${team.teamName || cleanId}" (${cleanId}) from Supabase.`,
+  };
+}

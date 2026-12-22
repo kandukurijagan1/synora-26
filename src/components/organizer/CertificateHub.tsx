@@ -1,0 +1,1015 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  Award,
+  Download,
+  CheckCircle2,
+  Send,
+  Eye,
+  X,
+  Search,
+  Lock,
+  MailCheck,
+  Trophy,
+} from 'lucide-react';
+import { TeamTicket } from '../../types';
+import {
+  JudgeScore,
+  JudgeScoreEntry,
+  fetchAllMultiJudgeScores,
+  fetchJudgeScores,
+  getLocalReleasedMap,
+  issueCertificateInSupabase,
+  subscribeToScoresRealtime,
+} from '../../services/supabaseApi';
+import {
+  dispatchCertificateEmailViaEdge,
+  fetchEventConfig,
+  getLocalEmailedMap,
+} from '../../services/platformService';
+import {
+  buildTeamCertificatesZip,
+  buildTeamCertificatesZipAttachment,
+  canvasToPdfBlob,
+  preloadCertificateTemplate,
+  renderCertificateCanvas,
+} from '../../utils/certificateGenerator';
+
+interface CertificateHubProps {
+  teams: TeamTicket[];
+  adminKey: string;
+  canBulkMail?: boolean;
+  onUpdateTeamCertificateStatus?: (teamId: string, issued: boolean) => void;
+}
+
+export const CertificateHub: React.FC<CertificateHubProps> = ({
+  teams,
+  adminKey: _adminKey,
+  canBulkMail = true,
+  onUpdateTeamCertificateStatus,
+}) => {
+  const [scoresMap, setScoresMap] = useState<Record<string, JudgeScore>>({});
+  const [multiScores, setMultiScores] = useState<JudgeScoreEntry[]>([]);
+  const [autoStampWinners, setAutoStampWinners] = useState(true);
+  const [allowIneligible, setAllowIneligible] = useState(false);
+  const [confirmBulkAction, setConfirmBulkAction] = useState<null | {
+    title: string;
+    description: string;
+    confirmLabel: string;
+    run: () => Promise<void>;
+  }>(null);
+  const [releasingAll, setReleasingAll] = useState(false);
+  const [mailingAll, setMailingAll] = useState(false);
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [statusMsg, setStatusMsg] = useState<string | null>(null);
+  const [filterMode, setFilterMode] = useState<
+    'all' | 'qualified' | 'released' | 'sent' | 'unsent' | 'ineligible'
+  >('all');
+  const [search, setSearch] = useState('');
+  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  const [previewTitle, setPreviewTitle] = useState('');
+  const [previewCanvas, setPreviewCanvas] = useState<HTMLCanvasElement | null>(null);
+  const [previewFileBase, setPreviewFileBase] = useState('certificate');
+  const [batchLimit, setBatchLimit] = useState(500);
+  const [templateUrl, setTemplateUrl] = useState('/certificate-template.png');
+  const [eventName, setEventName] = useState("CRISPR '26");
+  const [emailedMap, setEmailedMap] = useState<Record<string, string>>(() => getLocalEmailedMap());
+  const [failedMsgMap, setFailedMsgMap] = useState<Record<string, string>>({});
+  const [batchProgress, setBatchProgress] = useState<{
+    done: number;
+    total: number;
+    sent: number;
+    failed: number;
+    startedAt: number;
+    remainingQuota?: number;
+  } | null>(null);
+  const [failedQueue, setFailedQueue] = useState<TeamTicket[]>([]);
+  const [releasedAllFlag, setReleasedAllFlag] = useState(
+    localStorage.getItem('synora_certificates_released_all') === 'true'
+  );
+
+  useEffect(() => {
+    preloadCertificateTemplate('/certificate-template.png');
+    void fetchEventConfig().then((cfg) => {
+      if (cfg.certificateTemplateUrl) {
+        setTemplateUrl(cfg.certificateTemplateUrl);
+        preloadCertificateTemplate(cfg.certificateTemplateUrl);
+      }
+      if (cfg.eventName) setEventName(cfg.eventName);
+    });
+  }, []);
+
+  useEffect(() => {
+    const loadScores = () => {
+      fetchJudgeScores().then((list) => {
+        const map: Record<string, JudgeScore> = {};
+        list.forEach((s) => {
+          map[s.teamId] = s;
+        });
+        setScoresMap(map);
+      });
+      fetchAllMultiJudgeScores().then(setMultiScores).catch(() => {});
+    };
+    loadScores();
+    const unsub = subscribeToScoresRealtime((updated) => {
+      setScoresMap((prev) => ({ ...prev, [updated.teamId]: updated }));
+      fetchAllMultiJudgeScores().then(setMultiScores).catch(() => {});
+    });
+    return () => unsub();
+  }, []);
+
+  const topRankMap = useMemo(() => {
+    const avgScores: Array<{ teamId: string; avg: number }> = [];
+    if (multiScores.length > 0) {
+      const grouped: Record<string, number[]> = {};
+      multiScores.forEach((entry) => {
+        if (!grouped[entry.teamId]) grouped[entry.teamId] = [];
+        grouped[entry.teamId].push(entry.totalScore);
+      });
+      Object.entries(grouped).forEach(([teamId, vals]) => {
+        const avg = vals.reduce((s, v) => s + v, 0) / vals.length;
+        avgScores.push({ teamId, avg });
+      });
+    } else {
+      Object.values(scoresMap).forEach((s) => {
+        avgScores.push({ teamId: s.teamId, avg: s.totalScore });
+      });
+    }
+
+    const eligibleIds = new Set(
+      teams.filter((t) => Boolean(t.checkedIn && t.problemStatementLocked)).map((t) => t.teamId)
+    );
+    const ranked = avgScores
+      .filter((r) => eligibleIds.has(r.teamId) && r.avg > 0)
+      .sort((a, b) => b.avg - a.avg);
+
+    const labels: Record<string, { rank: number; label: string; avg: number }> = {};
+    const names = [
+      'WINNER — 1ST PLACE',
+      'RUNNER-UP — 2ND PLACE',
+      'SECOND RUNNER-UP — 3RD PLACE',
+    ];
+    ranked.slice(0, 3).forEach((item, idx) => {
+      labels[item.teamId] = {
+        rank: idx + 1,
+        label: names[idx],
+        avg: Math.round(item.avg * 10) / 10,
+      };
+    });
+    return labels;
+  }, [multiScores, scoresMap, teams]);
+
+  const getRankLabel = (teamId: string): string | undefined =>
+    autoStampWinners ? topRankMap[teamId]?.label : undefined;
+
+  const getMailSentAt = (t: TeamTicket): string | undefined =>
+    t.certificateEmailedAt || emailedMap[t.teamId.toUpperCase()];
+
+  const isTeamQualified = (t: TeamTicket) =>
+    Boolean(t.checkedIn && t.problemStatementLocked && (scoresMap[t.teamId] || topRankMap[t.teamId]));
+
+  const filteredTeams = useMemo(() => {
+    const localReleased = getLocalReleasedMap();
+    const q = search.trim().toLowerCase();
+    return teams.filter((t) => {
+      const qualified = isTeamQualified(t);
+      const isIssued =
+        qualified &&
+        (t.certificateStatus === 'issued' ||
+          Boolean(localReleased[t.teamId.toUpperCase()]) ||
+          releasedAllFlag);
+      const sentAt = getMailSentAt(t);
+      if (filterMode === 'qualified' && !qualified) return false;
+      if (filterMode === 'released' && !isIssued) return false;
+      if (filterMode === 'sent' && !sentAt) return false;
+      if (filterMode === 'unsent' && (!qualified || Boolean(sentAt))) return false;
+      if (filterMode === 'ineligible' && qualified) return false;
+      if (!q) return true;
+      return (
+        t.teamName.toLowerCase().includes(q) ||
+        t.teamId.toLowerCase().includes(q) ||
+        t.leaderName.toLowerCase().includes(q) ||
+        t.leaderEmail.toLowerCase().includes(q)
+      );
+    });
+  }, [teams, filterMode, search, releasedAllFlag, scoresMap, emailedMap]);
+
+  const mailSentCount = useMemo(
+    () => teams.filter((t) => Boolean(getMailSentAt(t))).length,
+    [teams, emailedMap]
+  );
+
+  const qualifiedCount = useMemo(
+    () => teams.filter((t) => isTeamQualified(t)).length,
+    [teams, scoresMap]
+  );
+
+  const releasedCount = useMemo(() => {
+    const localReleased = getLocalReleasedMap();
+    return teams.filter(
+      (t) =>
+        isTeamQualified(t) &&
+        (t.certificateStatus === 'issued' ||
+          Boolean(localReleased[t.teamId.toUpperCase()]) ||
+          releasedAllFlag)
+    ).length;
+  }, [teams, releasedAllFlag, scoresMap]);
+
+  const handleReleaseQualified = async () => {
+    const targets = teams.filter((t) => isTeamQualified(t));
+    if (targets.length === 0) {
+      setStatusMsg(
+        'No teams qualify yet. A team must complete Attendance Check-In + Problem Statement Lock + Judge Evaluation first.'
+      );
+      return;
+    }
+    setReleasingAll(true);
+    setStatusMsg(null);
+    for (const t of targets) {
+      await issueCertificateInSupabase(t, true);
+      onUpdateTeamCertificateStatus?.(t.teamId, true);
+    }
+    setReleasingAll(false);
+    setStatusMsg(
+      `Released certificates for ${targets.length} qualified team(s)! Un-evaluated teams remain locked.`
+    );
+  };
+
+  const handleToggleTeamRelease = async (team: TeamTicket) => {
+    if (!isTeamQualified(team)) {
+      setStatusMsg(
+        `Cannot release for "${team.teamName}": requires Attendance + Problem Statement + Judge Evaluation.`
+      );
+      return;
+    }
+    const localReleased = getLocalReleasedMap();
+    const currentlyIssued =
+      team.certificateStatus === 'issued' || Boolean(localReleased[team.teamId.toUpperCase()]);
+    const nextState = !currentlyIssued;
+    setBusyId(team.teamId);
+    const res = await issueCertificateInSupabase(team, nextState);
+    if (!nextState) {
+      localStorage.removeItem('synora_certificates_released_all');
+      setReleasedAllFlag(false);
+    }
+    onUpdateTeamCertificateStatus?.(team.teamId, nextState);
+    setBusyId(null);
+    setStatusMsg(
+      res.ok
+        ? `${nextState ? 'Released' : 'Held'} certificates for ${team.teamName}.`
+        : `${nextState ? 'Released' : 'Held'} locally for ${team.teamName}.`
+    );
+  };
+
+  const handlePreview = async (team: TeamTicket) => {
+    setBusyId(team.teamId);
+    try {
+      const rankLabel = getRankLabel(team.teamId);
+      const canvas = await renderCertificateCanvas(team.leaderName, team.teamName, team.college, {
+        rankLabel,
+        templateUrl,
+      });
+      setPreviewTitle(`${team.leaderName} (${team.teamName})${rankLabel ? ` · ${rankLabel}` : ''}`);
+      setPreviewCanvas(canvas);
+      setPreviewFileBase(
+        `${team.leaderName.replace(/[^a-zA-Z0-9_-]/g, '_')}${
+          rankLabel ? `-${rankLabel.replace(/[^a-zA-Z0-9]+/g, '_')}` : ''
+        }-certificate`
+      );
+      setPreviewUrl(canvas.toDataURL('image/png'));
+    } catch (err: any) {
+      setStatusMsg(err?.message || 'Could not generate preview.');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleDownloadZip = async (team: TeamTicket) => {
+    const canDownload = isTeamQualified(team) || allowIneligible || Boolean(getMailSentAt(team));
+    if (!canDownload) {
+      setStatusMsg(
+        `"${team.teamName}" is not eligible yet. Turn on "Allow Non-Eligible" to download anyway.`
+      );
+      return;
+    }
+    setBusyId(team.teamId);
+    try {
+      const zipBlob = await buildTeamCertificatesZip(team, getRankLabel(team.teamId), templateUrl);
+      const url = URL.createObjectURL(zipBlob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${team.teamId}-certificates.zip`;
+      a.click();
+      URL.revokeObjectURL(url);
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const pendingEligibleCount = useMemo(
+    () =>
+      teams.filter(
+        (t) =>
+          isTeamQualified(t) &&
+          t.leaderEmail &&
+          !getMailSentAt(t)
+      ).length,
+    [teams, scoresMap, topRankMap, emailedMap]
+  );
+
+  const pendingAllWithEmailCount = useMemo(
+    () =>
+      teams.filter(
+        (t) =>
+          t.leaderEmail &&
+          t.leaderEmail.includes('@') &&
+          !getMailSentAt(t)
+      ).length,
+    [teams, emailedMap]
+  );
+
+  const dispatchOneTeamEmail = async (
+    team: TeamTicket,
+    autoReleaseIfNeeded = false,
+    options?: { allowIneligible?: boolean; forceResend?: boolean }
+  ): Promise<{ ok: boolean; msg: string; remainingQuota?: number }> => {
+    const qualified = isTeamQualified(team);
+    const shouldOverride = Boolean(options?.allowIneligible) || !qualified;
+    const shouldForceResend = Boolean(options?.forceResend);
+
+    // Auto-release eligible team inside 1-click flow so Edge Function DB eligibility check passes
+    if (autoReleaseIfNeeded && qualified && team.certificateStatus !== 'issued') {
+      await issueCertificateInSupabase(team, true);
+      onUpdateTeamCertificateStatus?.(team.teamId, true);
+    }
+
+    const zipAttachment = await buildTeamCertificatesZipAttachment(
+      team,
+      getRankLabel(team.teamId),
+      templateUrl
+    );
+
+    const edgeRes = await dispatchCertificateEmailViaEdge({
+      teamId: team.teamId,
+      eventName,
+      attachments: [zipAttachment],
+      allowIneligible: shouldOverride,
+      forceResend: shouldForceResend,
+    });
+    if (edgeRes.ok) {
+      setEmailedMap(getLocalEmailedMap());
+      setFailedMsgMap((prev) => {
+        if (!prev[team.teamId.toUpperCase()]) return prev;
+        const next = { ...prev };
+        delete next[team.teamId.toUpperCase()];
+        return next;
+      });
+      const qMatch = edgeRes.message.match(/\((\d+)\s+emails?\s+left/i);
+      return {
+        ok: true,
+        msg: edgeRes.message,
+        remainingQuota: qMatch ? Number(qMatch[1]) : undefined,
+      };
+    }
+    const failMsg =
+      edgeRes.message ||
+      'Could not dispatch certificate ZIP. Check College Mailer secrets in Supabase Edge Functions.';
+    setFailedMsgMap((prev) => ({ ...prev, [team.teamId.toUpperCase()]: failMsg }));
+    return {
+      ok: false,
+      msg: failMsg,
+    };
+  };
+
+  const handleSendMail = async (team: TeamTicket, isResend = false) => {
+    const qualified = isTeamQualified(team);
+    const alreadySent = Boolean(getMailSentAt(team));
+    const allowThisOverride = allowIneligible || (isResend && alreadySent);
+    if (!qualified && !allowThisOverride) {
+      setStatusMsg(
+        `Cannot email "${team.teamName}": not yet eligible. Turn on "Allow Non-Eligible" to send anyway.`
+      );
+      return;
+    }
+    setBusyId(team.teamId);
+    setStatusMsg(null);
+    try {
+      const t0 = performance.now();
+      const outcome = await dispatchOneTeamEmail(team, true, {
+        allowIneligible: !qualified,
+        forceResend: isResend || alreadySent,
+      });
+      const secs = ((performance.now() - t0) / 1000).toFixed(1);
+      setStatusMsg(`${outcome.msg} (${secs}s)`);
+    } catch (err: any) {
+      setStatusMsg(err?.message || `Failed to generate/send certificates for ${team.teamName}.`);
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  // Controlled parallel worker pool (5 concurrent sends = ~4-5x faster, safe under Apps Script's 30 limit)
+  const runParallelBatch = async (
+    targets: TeamTicket[],
+    autoRelease: boolean,
+    options?: { allowIneligible?: boolean; forceResend?: boolean }
+  ) => {
+    if (targets.length === 0) {
+      setStatusMsg('No matching teams to send right now.');
+      return;
+    }
+    const CONCURRENCY = Math.min(5, targets.length);
+    const startedAt = Date.now();
+    let cursor = 0;
+    let done = 0;
+    let sent = 0;
+    let failed = 0;
+    let latestQuota: number | undefined;
+    const failedTeams: TeamTicket[] = [];
+    const errorsSample: string[] = [];
+
+    setMailingAll(true);
+    setFailedQueue([]);
+    setBatchProgress({ done: 0, total: targets.length, sent: 0, failed: 0, startedAt });
+    setStatusMsg(`Sending ${targets.length} certificate ZIP(s) in parallel (${CONCURRENCY} at a time)...`);
+
+    const worker = async () => {
+      while (true) {
+        const idx = cursor++;
+        if (idx >= targets.length) break;
+        const team = targets[idx];
+        try {
+          const outcome = await dispatchOneTeamEmail(team, autoRelease, options);
+          if (outcome.ok) {
+            sent++;
+            if (typeof outcome.remainingQuota === 'number') {
+              latestQuota =
+                typeof latestQuota === 'number'
+                  ? Math.min(latestQuota, outcome.remainingQuota)
+                  : outcome.remainingQuota;
+            }
+          } else {
+            failed++;
+            failedTeams.push(team);
+            if (errorsSample.length < 2) errorsSample.push(`${team.teamName}: ${outcome.msg}`);
+          }
+        } catch (err: any) {
+          failed++;
+          failedTeams.push(team);
+          if (errorsSample.length < 2) {
+            errorsSample.push(`${team.teamName}: ${err?.message || 'Error'}`);
+          }
+        } finally {
+          done++;
+          setBatchProgress({
+            done,
+            total: targets.length,
+            sent,
+            failed,
+            startedAt,
+            remainingQuota: latestQuota,
+          });
+        }
+      }
+    };
+
+    await Promise.all(Array.from({ length: CONCURRENCY }, () => worker()));
+    const elapsedSec = ((Date.now() - startedAt) / 1000).toFixed(1);
+    setFailedQueue(failedTeams);
+    setMailingAll(false);
+    setStatusMsg(
+      `1-Click dispatch finished in ${elapsedSec}s: ${sent}/${targets.length} sent` +
+        `${failed > 0 ? `, ${failed} failed` : ''}` +
+        `${typeof latestQuota === 'number' ? ` · ${latestQuota} emails left today` : ''}.` +
+        `${errorsSample.length > 0 ? ` (${errorsSample[0]})` : ''}`
+    );
+  };
+
+  // TRUE 1-CLICK: Auto-releases + sends certificate ZIP to EVERY un-emailed eligible team in parallel
+  // (or ALL unsent teams including non-eligible when the Admin enables "Allow Non-Eligible")
+  const handleSendAllOneClick = async () => {
+    const targets = teams
+      .filter(
+        (t) =>
+          (allowIneligible || isTeamQualified(t)) &&
+          t.leaderEmail &&
+          t.leaderEmail.includes('@') &&
+          !getMailSentAt(t)
+      )
+      .slice(0, Math.max(1, batchLimit));
+
+    if (allowIneligible && targets.length > 0) {
+      setConfirmBulkAction({
+        title: `Send to ${targets.length} Team(s) Including Not Eligible?`,
+        description:
+          'Allow Non-Eligible is ON. This will generate and email 300 DPI certificate ZIPs to ALL unsent teams listed — even those missing Attendance, Problem Statement, or Evaluation.',
+        confirmLabel: `Send All (${targets.length})`,
+        run: async () => {
+          await runParallelBatch(targets, true, { allowIneligible: true });
+        },
+      });
+      return;
+    }
+    await runParallelBatch(targets, true, { allowIneligible: false });
+  };
+
+  const handleResendAllSent = () => {
+    const sentTargets = teams
+      .filter((t) => Boolean(getMailSentAt(t)) && t.leaderEmail && t.leaderEmail.includes('@'))
+      .slice(0, Math.max(1, batchLimit));
+    if (sentTargets.length === 0) {
+      setStatusMsg('No previously sent teams found to resend.');
+      return;
+    }
+    setConfirmBulkAction({
+      title: `Resend Certificates to ${sentTargets.length} Already-Sent Team(s)?`,
+      description:
+        'Each listed Team Leader will receive a fresh copy of their team certificate ZIP (bypasses the 2-minute duplicate cooldown for Admin).',
+      confirmLabel: `Resend All (${sentTargets.length})`,
+      run: async () => {
+        await runParallelBatch(sentTargets, true, { allowIneligible: true, forceResend: true });
+      },
+    });
+  };
+
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 bg-slate-900/70 border border-amber-500/30 rounded-xl p-4">
+        <div className="flex items-center gap-3">
+          <div className="p-2.5 rounded-lg bg-amber-500/15 text-amber-400">
+            <Award className="w-5 h-5" />
+          </div>
+          <div>
+            <h3 className="text-white font-semibold">Certificates, Eligibility & Mail Hub</h3>
+            <p className="text-xs text-slate-400">
+              {qualifiedCount} qualified (Att ✓ + PS ✓ + Eval ✓) · {releasedCount} released ·{' '}
+              <span className="text-emerald-300 font-semibold">{mailSentCount} mail sent</span> ·{' '}
+              <span className="text-amber-300 font-semibold">{pendingEligibleCount} pending</span>
+            </p>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setAutoStampWinners((v) => !v)}
+            className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold border transition ${
+              autoStampWinners
+                ? 'bg-amber-500/20 text-amber-300 border-amber-500/40'
+                : 'bg-slate-900 text-slate-400 border-slate-700 hover:text-white'
+            }`}
+            title="Automatically stamp 1st / 2nd / 3rd Place merit badges onto certificates based on live judge panel scores"
+          >
+            <Trophy className="w-3.5 h-3.5" />
+            Winner Badges: {autoStampWinners ? 'ON' : 'OFF'}
+          </button>
+
+          <button
+            type="button"
+            onClick={handleReleaseQualified}
+            disabled={releasingAll || mailingAll}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 border border-emerald-500/40 font-semibold text-xs disabled:opacity-50"
+          >
+            <CheckCircle2 className="w-4 h-4" />
+            {releasingAll ? 'Releasing...' : `Release Qualified (${qualifiedCount})`}
+          </button>
+
+          {canBulkMail && (
+            <button
+              type="button"
+              onClick={() => setAllowIneligible((v) => !v)}
+              className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold border transition cursor-pointer ${
+                allowIneligible
+                  ? 'bg-rose-500/20 text-rose-200 border-rose-500/50'
+                  : 'bg-slate-900 text-slate-400 border-slate-700 hover:text-white'
+              }`}
+              title="Admin override: allow downloading, mailing, and resending certificates for teams missing Attendance, PS, or Evaluation"
+            >
+              <Lock className="w-3.5 h-3.5" />
+              Allow Non-Eligible: {allowIneligible ? 'ON' : 'OFF'}
+            </button>
+          )}
+
+          {canBulkMail && (
+            <div className="inline-flex flex-wrap items-center gap-1.5">
+              <input
+                type="number"
+                min={1}
+                max={1500}
+                value={batchLimit}
+                onChange={(e) => setBatchLimit(Number(e.target.value) || 500)}
+                className="w-16 px-2 py-2 rounded-lg bg-slate-950 border border-slate-700 text-xs text-cyan-300 text-center font-mono"
+                title="Max teams per 1-click run (college mail limit: 1,500/day)"
+              />
+              <button
+                type="button"
+                onClick={() => void handleSendAllOneClick()}
+                disabled={
+                  mailingAll ||
+                  releasingAll ||
+                  (allowIneligible ? pendingAllWithEmailCount === 0 : pendingEligibleCount === 0)
+                }
+                className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-lg font-bold text-xs shadow-lg disabled:opacity-50 cursor-pointer ${
+                  allowIneligible
+                    ? 'bg-gradient-to-r from-amber-500 to-rose-500 hover:from-amber-400 hover:to-rose-400 text-slate-950'
+                    : 'bg-gradient-to-r from-cyan-500 to-emerald-500 hover:from-cyan-400 hover:to-emerald-400 text-slate-950'
+                }`}
+                title="Automatically releases & emails 300 DPI certificate ZIPs in parallel (5 workers)"
+              >
+                <MailCheck className="w-4 h-4" />
+                {mailingAll
+                  ? `Sending ${batchProgress?.done ?? 0}/${batchProgress?.total ?? 0}...`
+                  : allowIneligible
+                    ? `Send All (${pendingAllWithEmailCount})`
+                    : `Send All Eligible (${pendingEligibleCount})`}
+              </button>
+              {mailSentCount > 0 && (
+                <button
+                  type="button"
+                  onClick={handleResendAllSent}
+                  disabled={mailingAll || releasingAll}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-600 font-semibold text-xs disabled:opacity-50 cursor-pointer"
+                  title="Resend certificate ZIPs to teams already marked Sent"
+                >
+                  <Send className="w-3.5 h-3.5" />
+                  Resend Sent ({mailSentCount})
+                </button>
+              )}
+              {failedQueue.length > 0 && !mailingAll && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    void runParallelBatch(failedQueue, true, {
+                      allowIneligible,
+                      forceResend: true,
+                    })
+                  }
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 text-rose-200 border border-rose-500/40 font-semibold text-xs cursor-pointer"
+                >
+                  Retry Failed ({failedQueue.length})
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="flex flex-wrap gap-1.5">
+          {(
+            [
+              ['all', `All (${teams.length})`],
+              ['qualified', `Qualified (${qualifiedCount})`],
+              ['released', `Released (${releasedCount})`],
+              ['sent', `Mail Sent (${mailSentCount})`],
+              ['unsent', `Mail Pending (${pendingEligibleCount})`],
+              ['ineligible', 'Not Qualified'],
+            ] as const
+          ).map(([key, label]) => (
+            <button
+              key={key}
+              type="button"
+              onClick={() => setFilterMode(key)}
+              className={`px-3 py-1.5 rounded-lg text-xs font-semibold border ${
+                filterMode === key
+                  ? 'bg-amber-500/20 text-amber-300 border-amber-500/40'
+                  : 'bg-slate-900 text-slate-400 border-slate-800 hover:text-white'
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+
+        <div className="relative w-full sm:w-64">
+          <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+          <input
+            type="text"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Search team, leader, email..."
+            className="w-full pl-9 pr-3 py-1.5 text-sm bg-slate-950/80 border border-slate-700 rounded-lg text-white placeholder-slate-500 focus:outline-none focus:border-amber-400"
+          />
+        </div>
+      </div>
+
+      {batchProgress && (mailingAll || batchProgress.done === batchProgress.total) && (
+        <div className="bg-slate-900/80 border border-cyan-500/30 rounded-xl p-3 space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span className="text-cyan-200 font-semibold">
+              {mailingAll ? 'Parallel 1-Click Dispatch in Progress' : 'Dispatch Summary'}:{' '}
+              {batchProgress.done} / {batchProgress.total} teams
+            </span>
+            <span className="text-slate-300 font-mono text-[11px]">
+              Sent {batchProgress.sent} · Failed {batchProgress.failed}
+              {typeof batchProgress.remainingQuota === 'number'
+                ? ` · ${batchProgress.remainingQuota} left today`
+                : ''}
+            </span>
+          </div>
+          <div className="w-full h-2 rounded-full bg-slate-950 overflow-hidden">
+            <div
+              className="h-full bg-gradient-to-r from-cyan-400 to-emerald-400 transition-all duration-300"
+              style={{
+                width: `${Math.round(
+                  (batchProgress.done / Math.max(1, batchProgress.total)) * 100
+                )}%`,
+              }}
+            />
+          </div>
+        </div>
+      )}
+
+      {statusMsg && (
+        <div className="text-xs text-emerald-300 bg-emerald-500/10 border border-emerald-500/30 rounded-lg px-3 py-2">
+          {statusMsg}
+        </div>
+      )}
+
+      {previewUrl && (
+        <div className="bg-slate-900 border-2 border-amber-400/50 rounded-2xl p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-sm font-semibold text-white">Preview: {previewTitle}</span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  const a = document.createElement('a');
+                  a.href = previewUrl;
+                  a.download = `${previewFileBase}.png`;
+                  a.click();
+                }}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-300 text-xs font-semibold border border-cyan-500/30"
+              >
+                <Download className="w-3.5 h-3.5" />
+                PNG (HD)
+              </button>
+              {previewCanvas && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const pdfBlob = canvasToPdfBlob(previewCanvas);
+                    const url = URL.createObjectURL(pdfBlob);
+                    const a = document.createElement('a');
+                    a.href = url;
+                    a.download = `${previewFileBase}.pdf`;
+                    a.click();
+                    URL.revokeObjectURL(url);
+                  }}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 text-xs font-semibold border border-amber-500/30"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  A4 PDF
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setPreviewUrl(null);
+                  setPreviewCanvas(null);
+                }}
+                className="text-slate-400 hover:text-white p-1"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+          <img
+            src={previewUrl}
+            alt={previewTitle}
+            className="w-full max-h-[420px] object-contain rounded-lg border border-slate-800 bg-slate-950"
+          />
+          <p className="text-[11px] text-slate-400 text-center">
+            Rendered at {previewCanvas?.width || 3509} × {previewCanvas?.height || 2481} px (300 DPI A4 landscape, original quality preserved).
+          </p>
+        </div>
+      )}
+
+      <div className="overflow-x-auto bg-slate-900/60 border border-slate-800 rounded-xl">
+        <table className="w-full text-left text-sm">
+          <thead className="bg-slate-950/80 text-slate-400 text-xs uppercase">
+            <tr>
+              <th className="px-4 py-3">Team</th>
+              <th className="px-4 py-3">Leader & Email</th>
+              <th className="px-4 py-3 text-center">Qualification Pipeline</th>
+              <th className="px-4 py-3 text-center">Certificate</th>
+              <th className="px-4 py-3 text-center">Mail Status</th>
+              <th className="px-4 py-3 text-right">Actions</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-slate-800/80">
+            {filteredTeams.map((team) => {
+              const localReleased = getLocalReleasedMap();
+              const hasAtt = Boolean(team.checkedIn);
+              const hasPS = Boolean(team.problemStatementLocked);
+              const evalScore = scoresMap[team.teamId];
+              const hasEval = Boolean(evalScore);
+              const qualified = hasAtt && hasPS && hasEval;
+              const isIssued =
+                qualified &&
+                (team.certificateStatus === 'issued' ||
+                  Boolean(localReleased[team.teamId.toUpperCase()]) ||
+                  releasedAllFlag);
+              const sentAt = getMailSentAt(team);
+              const failReason = failedMsgMap[team.teamId.toUpperCase()];
+
+              return (
+                <tr key={team.teamId} className="hover:bg-slate-800/40">
+                  <td className="px-4 py-3">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="font-medium text-white">{team.teamName}</span>
+                      {topRankMap[team.teamId] && (
+                        <span
+                          className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-bold border ${
+                            topRankMap[team.teamId].rank === 1
+                              ? 'bg-amber-500/20 text-amber-300 border-amber-500/40'
+                              : topRankMap[team.teamId].rank === 2
+                              ? 'bg-slate-300/20 text-slate-200 border-slate-300/40'
+                              : 'bg-orange-500/20 text-orange-300 border-orange-500/40'
+                          }`}
+                        >
+                          <Trophy className="w-2.5 h-2.5" />
+                          #{topRankMap[team.teamId].rank} ({topRankMap[team.teamId].avg})
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-xs text-slate-400">{team.teamId}</div>
+                  </td>
+                  <td className="px-4 py-3">
+                    <div className="text-slate-200">{team.leaderName}</div>
+                    <div className="text-xs text-slate-400">{team.leaderEmail}</div>
+                  </td>
+                  <td className="px-4 py-3 text-center">
+                    <div className="inline-flex items-center gap-1 text-[10px] font-semibold">
+                      <span
+                        className={`px-1.5 py-0.5 rounded ${
+                          hasAtt ? 'bg-emerald-500/20 text-emerald-300' : 'bg-slate-800 text-slate-500'
+                        }`}
+                      >
+                        Att {hasAtt ? '✓' : '✗'}
+                      </span>
+                      <span
+                        className={`px-1.5 py-0.5 rounded ${
+                          hasPS ? 'bg-emerald-500/20 text-emerald-300' : 'bg-slate-800 text-slate-500'
+                        }`}
+                      >
+                        PS {hasPS ? '✓' : '✗'}
+                      </span>
+                      <span
+                        className={`px-1.5 py-0.5 rounded ${
+                          hasEval ? 'bg-emerald-500/20 text-emerald-300' : 'bg-slate-800 text-slate-500'
+                        }`}
+                      >
+                        Eval {hasEval ? `(${evalScore.totalScore})` : '✗'}
+                      </span>
+                    </div>
+                  </td>
+                  <td className="px-4 py-3 text-center">
+                    {qualified ? (
+                      <button
+                        type="button"
+                        disabled={busyId === team.teamId}
+                        onClick={() => handleToggleTeamRelease(team)}
+                        className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-semibold border cursor-pointer ${
+                          isIssued
+                            ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30 hover:bg-rose-500/15 hover:text-rose-300'
+                            : 'bg-slate-800 text-slate-300 border-slate-700 hover:bg-emerald-500/15 hover:text-emerald-300'
+                        }`}
+                      >
+                        {isIssued ? (
+                          <CheckCircle2 className="w-3 h-3" />
+                        ) : (
+                          <Lock className="w-3 h-3" />
+                        )}
+                        {isIssued ? 'Released' : 'Ready'}
+                      </button>
+                    ) : (
+                      <span className="inline-block px-2 py-0.5 rounded-full text-[11px] bg-rose-500/10 text-rose-300 border border-rose-500/20">
+                        Not Eligible
+                      </span>
+                    )}
+                  </td>
+                  <td className="px-4 py-3 text-center whitespace-nowrap">
+                    {sentAt ? (
+                      <div className="inline-flex flex-col items-center">
+                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-500/15 text-emerald-300 border border-emerald-500/35">
+                          <MailCheck className="w-3 h-3" />
+                          Sent ✓
+                        </span>
+                        <span className="text-[10px] text-slate-400 mt-0.5 font-mono">
+                          {new Date(sentAt).toLocaleString([], {
+                            day: '2-digit',
+                            month: 'short',
+                            hour: '2-digit',
+                            minute: '2-digit',
+                          })}
+                        </span>
+                      </div>
+                    ) : failReason ? (
+                      <span
+                        className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-rose-500/15 text-rose-300 border border-rose-500/35"
+                        title={failReason}
+                      >
+                        Failed ✗
+                      </span>
+                    ) : qualified ? (
+                      <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-amber-500/15 text-amber-300 border border-amber-500/35">
+                        Not Sent
+                      </span>
+                    ) : (
+                      <span className="text-xs text-slate-500">—</span>
+                    )}
+                  </td>
+                  <td className="px-4 py-3 text-right space-x-1.5 whitespace-nowrap">
+                    <button
+                      type="button"
+                      disabled={busyId === team.teamId}
+                      onClick={() => handlePreview(team)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs"
+                    >
+                      <Eye className="w-3.5 h-3.5" />
+                      Preview
+                    </button>
+                    <button
+                      type="button"
+                      disabled={(!qualified && !allowIneligible && !sentAt) || busyId === team.teamId}
+                      onClick={() => handleDownloadZip(team)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-300 text-xs border border-cyan-500/30 disabled:opacity-40 cursor-pointer"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      ZIP
+                    </button>
+                    {canBulkMail && (
+                      <button
+                        type="button"
+                        disabled={
+                          (!qualified && !allowIneligible && !sentAt) ||
+                          !team.leaderEmail ||
+                          busyId === team.teamId ||
+                          mailingAll
+                        }
+                        onClick={() => void handleSendMail(team, Boolean(sentAt))}
+                        className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs border disabled:opacity-40 cursor-pointer ${
+                          sentAt
+                            ? 'bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-200 border-emerald-500/35'
+                            : !qualified && allowIneligible
+                              ? 'bg-rose-500/15 hover:bg-rose-500/25 text-rose-200 border-rose-500/40'
+                              : 'bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border-amber-500/30'
+                        }`}
+                        title={
+                          sentAt
+                            ? 'Resend certificate ZIP to Team Leader (bypasses cooldown)'
+                            : !qualified && allowIneligible
+                              ? 'Send certificate ZIP via Admin override (non-eligible team)'
+                              : 'Send certificate ZIP to Team Leader'
+                        }
+                      >
+                        <Send className="w-3.5 h-3.5" />
+                        {busyId === team.teamId ? 'Sending...' : sentAt ? 'Resend' : 'Mail'}
+                      </button>
+                    )}
+                  </td>
+                </tr>
+              );
+            })}
+            {filteredTeams.length === 0 && (
+              <tr>
+                <td colSpan={6} className="px-4 py-8 text-center text-slate-500">
+                  No teams match this filter.
+                </td>
+              </tr>
+            )}
+          </tbody>
+        </table>
+      </div>
+
+      {confirmBulkAction && (
+        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="max-w-md w-full bg-slate-900 border border-amber-500/40 rounded-2xl p-6 space-y-4 shadow-2xl">
+            <h4 className="text-lg font-bold text-white">{confirmBulkAction.title}</h4>
+            <p className="text-xs text-slate-300 leading-relaxed">{confirmBulkAction.description}</p>
+            <div className="flex items-center justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setConfirmBulkAction(null)}
+                className="px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold border border-slate-700 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const fn = confirmBulkAction.run;
+                  setConfirmBulkAction(null);
+                  void fn();
+                }}
+                className="px-4 py-2 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-bold cursor-pointer"
+              >
+                {confirmBulkAction.confirmLabel}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
