@@ -1003,6 +1003,23 @@ export async function signInForRegistrationWithGoogleOAuth(): Promise<{ ok: bool
   return { ok: true };
 }
 
+export async function signInForPassLookupWithGoogleOAuth(): Promise<{ ok: boolean; message?: string }> {
+  if (!isSupabaseConfigured || !supabase) {
+    return { ok: false, message: 'Supabase is not configured.' };
+  }
+  try {
+    sessionStorage.setItem('synora_oauth_return_view', 'pass');
+  } catch {}
+  const { error } = await supabase.auth.signInWithOAuth({
+    provider: 'google',
+    options: {
+      redirectTo: `${window.location.origin}${window.location.pathname}?pass=1`,
+    },
+  });
+  if (error) return { ok: false, message: error.message };
+  return { ok: true };
+}
+
 export async function signOutSupabaseAuth(): Promise<void> {
   if (!isSupabaseConfigured || !supabase) return;
   try {

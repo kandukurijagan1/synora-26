@@ -10,6 +10,8 @@ import {
   MessageSquare,
   Inbox,
   Clock,
+  Copy,
+  Check,
 } from 'lucide-react';
 import {
   SupportTicket,
@@ -20,6 +22,7 @@ import {
   fetchMySupportTickets,
   submitSupportTicket,
 } from '../../services/platformService';
+import { fetchMyRegisteredTeamFromSupabase } from '../../services/supabaseApi';
 import { supabase, isSupabaseConfigured } from '../../services/supabaseClient';
 
 export const OPEN_CONTACT_ADMIN_EVENT = 'synora-open-contact-admin';
@@ -84,10 +87,14 @@ export const ContactAdminModal: React.FC<ContactAdminModalProps> = ({
 
   const [myTickets, setMyTickets] = useState<SupportTicket[]>([]);
   const [loadingHistory, setLoadingHistory] = useState(false);
+  const [knownPassId, setKnownPassId] = useState('');
+  const [copiedKnownPass, setCopiedKnownPass] = useState(false);
 
   useEffect(() => {
     if (!isOpen) return;
     setResult(null);
+    setKnownPassId('');
+    setCopiedKnownPass(false);
     setTab(prefill?.tab || 'compose');
     setCategory(prefill?.category || 'other');
     setUrgency(prefill?.urgency || 'normal');
@@ -106,6 +113,13 @@ export const ContactAdminModal: React.FC<ContactAdminModalProps> = ({
             (user.user_metadata?.name as string) ||
             '';
           if (metaName) setName((prev) => prev || metaName);
+          void fetchMyRegisteredTeamFromSupabase(false).then((teamRes) => {
+            const foundId = teamRes.ok && teamRes.ticket?.teamId ? teamRes.ticket.teamId : teamRes.teamId || '';
+            if (foundId) {
+              setKnownPassId(foundId);
+              setTeamId((prev) => prev || foundId);
+            }
+          });
         } else {
           setSignedInEmail('');
         }
@@ -231,6 +245,31 @@ export const ContactAdminModal: React.FC<ContactAdminModalProps> = ({
         <div className="p-4 sm:p-5 overflow-y-auto overscroll-contain space-y-4 pb-[max(1rem,env(safe-area-inset-bottom))]">
           {tab === 'compose' ? (
             <>
+              {knownPassId && (
+                <div className="rounded-xl border border-emerald-500/40 bg-emerald-950/35 p-3.5 text-xs flex flex-wrap items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="text-[10px] font-bold uppercase tracking-wider text-emerald-300">
+                      Your Entry Pass ID (Found Automatically)
+                    </div>
+                    <div className="font-mono font-bold text-sm text-white break-all mt-0.5">
+                      {knownPassId}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      navigator.clipboard?.writeText(knownPassId);
+                      setCopiedKnownPass(true);
+                      setTimeout(() => setCopiedKnownPass(false), 1800);
+                    }}
+                    className="px-3 py-1.5 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/40 text-emerald-100 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+                  >
+                    {copiedKnownPass ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                    <span>{copiedKnownPass ? 'Copied' : 'Copy Pass ID'}</span>
+                  </button>
+                </div>
+              )}
+
               {result && (
                 <div
                   className={`rounded-xl border p-3.5 text-xs flex items-start gap-2.5 ${
@@ -246,13 +285,16 @@ export const ContactAdminModal: React.FC<ContactAdminModalProps> = ({
                   )}
                   <div className="min-w-0">
                     <div className="font-semibold">
-                      {result.ok && result.ticketCode
-                        ? `Ticket ${result.ticketCode} Sent`
-                        : result.ok
-                          ? 'Sent Successfully'
-                          : 'Could Not Send'}
+                      {result.ok ? 'Message Sent to Admin' : 'Could Not Send'}
                     </div>
                     <p className="mt-0.5 text-white/85 break-words">{result.message}</p>
+                    {result.ok && result.ticketCode && (
+                      <p className="mt-1.5 text-[11px] text-emerald-200/80 leading-relaxed">
+                        Message Tracking Ref: <span className="font-mono text-white/90">{result.ticketCode}</span>{' '}
+                        — this is <strong>not</strong> your Entry Pass ID. Real Pass IDs start with{' '}
+                        <span className="font-mono text-white/90">SYN26-</span>.
+                      </p>
+                    )}
                   </div>
                 </div>
               )}
@@ -432,7 +474,9 @@ export const ContactAdminModal: React.FC<ContactAdminModalProps> = ({
                   className="rounded-xl border border-white/10 bg-slate-900/70 p-4 space-y-2 text-xs"
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="font-mono text-cyan-300 font-semibold">{t.ticketCode}</div>
+                    <div className="text-[10px] font-mono text-slate-400">
+                      Support Ref #{t.ticketCode} <span className="text-slate-500">(not Pass ID)</span>
+                    </div>
                     <span
                       className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase border ${
                         STATUS_BADGES[t.status] || STATUS_BADGES.open

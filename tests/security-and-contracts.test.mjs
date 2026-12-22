@@ -726,3 +726,19 @@ test('Mobile viewport, safe-area, overflow-x clip, iOS zoom guard, and responsiv
   assert.match(orgSrc, /flex-nowrap mobile-scroll-x sm:flex-wrap/);
   assert.match(orgSrc, /max-h-\[92dvh\]/);
 });
+
+test('Digital Pass and Contact Admin clearly separate Support Ref SUP- from Pass ID SYN26- and support Google self-lookup', () => {
+  const passSrc = readText('src/components/pass/DigitalPassView.tsx');
+  assert.match(passSrc, /\^SUP-\/i/);
+  assert.match(passSrc, /fetchMyRegisteredTeamFromSupabase/);
+  assert.match(passSrc, /signInForPassLookupWithGoogleOAuth/);
+  assert.match(passSrc, /Find My Pass ID with Google/);
+
+  const modalSrc = readText('src/components/common/ContactAdminModal.tsx');
+  assert.match(modalSrc, /Support Ref #\{t\.ticketCode\}/);
+  assert.match(modalSrc, /not.*Entry Pass ID/);
+  assert.match(modalSrc, /fetchMyRegisteredTeamFromSupabase/);
+
+  const appSrc = readText('src/App.tsx');
+  assert.match(appSrc, /if \(oauthReturn === 'pass'\)/);
+});

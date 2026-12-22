@@ -285,6 +285,10 @@ export const App: React.FC = () => {
             }, 250);
             return;
           }
+          if (oauthReturn === 'pass') {
+            setActiveView('pass');
+            return;
+          }
         }
       } catch {}
 

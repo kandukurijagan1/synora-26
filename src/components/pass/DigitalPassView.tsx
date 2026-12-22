@@ -29,6 +29,9 @@ import { soundFX } from '../../utils/audio';
 import { emitLiveStage } from '../../utils/liveStage';
 import { getGoogleCalendarUrl, downloadIcsWithReminders } from '../../utils/calendarHelper';
 import { openContactAdminModal } from '../common/ContactAdminModal';
+import { supabase, isSupabaseConfigured } from '../../services/supabaseClient';
+import { fetchMyRegisteredTeamFromSupabase } from '../../services/supabaseApi';
+import { signInForPassLookupWithGoogleOAuth } from '../../services/platformService';
 
 interface DigitalPassViewProps {
   onBack: () => void;
@@ -64,6 +67,58 @@ export const DigitalPassView: React.FC<DigitalPassViewProps> = ({
 
   // Copied state
   const [copiedId, setCopiedId] = useState(false);
+
+  // Instant self-recovery for signed-in Google participants who forgot their SYN26 Pass ID
+  const [signedInEmail, setSignedInEmail] = useState('');
+  const [myRecoveredPassId, setMyRecoveredPassId] = useState('');
+  const [myRecoveredTeamName, setMyRecoveredTeamName] = useState('');
+  const [myRecoveredTicket, setMyRecoveredTicket] = useState<TeamTicket | null>(null);
+  const [checkingMyPass, setCheckingMyPass] = useState(false);
+  const [signingInGoogle, setSigningInGoogle] = useState(false);
+  const [copiedRecoveredId, setCopiedRecoveredId] = useState(false);
+
+  useEffect(() => {
+    if (!isSupabaseConfigured || !supabase) return;
+    let active = true;
+    const checkSignedInPass = async () => {
+      try {
+        const { data } = await supabase!.auth.getSession();
+        const email = String(data?.session?.user?.email || '').trim().toLowerCase();
+        if (!active) return;
+        setSignedInEmail(email);
+        if (!email) {
+          setMyRecoveredPassId('');
+          setMyRecoveredTeamName('');
+          setMyRecoveredTicket(null);
+          return;
+        }
+        setCheckingMyPass(true);
+        const res = await fetchMyRegisteredTeamFromSupabase(false);
+        if (!active) return;
+        if (res.ok && res.ticket) {
+          setMyRecoveredTicket(res.ticket);
+          setMyRecoveredPassId(res.ticket.teamId);
+          setMyRecoveredTeamName(res.ticket.teamName || '');
+        } else if (res.teamId) {
+          setMyRecoveredTicket(null);
+          setMyRecoveredPassId(res.teamId);
+          setMyRecoveredTeamName(res.teamName || '');
+        } else {
+          setMyRecoveredTicket(null);
+          setMyRecoveredPassId('');
+          setMyRecoveredTeamName('');
+        }
+      } catch {
+        // Non-blocking: fall back to manual Pass ID lookup
+      } finally {
+        if (active) setCheckingMyPass(false);
+      }
+    };
+    void checkSignedInPass();
+    return () => {
+      active = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (lockoutTimer > 0) {
@@ -163,6 +218,13 @@ export const DigitalPassView: React.FC<DigitalPassViewProps> = ({
     }
 
     const cleanId = extractTeamIdFromQr(rawId);
+    if (/^SUP-/i.test(cleanId)) {
+      setErrorMsg(
+        `"${cleanId}" is a Support Message Reference Number (for tracking a message you sent to Admin), NOT your Digital Entry Pass ID. Real Entry Pass IDs always start with "SYN26-" (e.g. SYN26-XXXX-XXXX). Use "Find My Pass ID with Google" below or check your registration confirmation email.`
+      );
+      return;
+    }
+
     setLoading(true);
     setErrorMsg(null);
 
@@ -615,6 +677,57 @@ export const DigitalPassView: React.FC<DigitalPassViewProps> = ({
           </p>
         </div>
 
+        {/* Instant Self-Recovery Banner for Signed-in Registered Participants */}
+        {myRecoveredPassId && (
+          <div className="mb-5 p-4 sm:p-5 rounded-2xl bg-emerald-950/45 border border-emerald-500/40 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="min-w-0">
+              <div className="text-[11px] font-bold uppercase tracking-wider text-emerald-300 mb-0.5">
+                Found Your Registration ({signedInEmail})
+              </div>
+              <div className="text-xs sm:text-sm text-emerald-100">
+                Your real Entry Pass ID is{' '}
+                <strong className="font-mono text-white bg-black/35 px-2 py-0.5 rounded-md break-all">
+                  {myRecoveredPassId}
+                </strong>
+                {myRecoveredTeamName ? <span className="text-emerald-200/85"> ({myRecoveredTeamName})</span> : null}
+              </div>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  soundFX.playClick();
+                  navigator.clipboard?.writeText(myRecoveredPassId);
+                  setCopiedRecoveredId(true);
+                  setTimeout(() => setCopiedRecoveredId(false), 1800);
+                }}
+                className="px-3.5 py-2 min-h-[40px] rounded-xl bg-white/10 hover:bg-white/15 text-emerald-100 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                {copiedRecoveredId ? <Check className="w-3.5 h-3.5 text-emerald-300" /> : <Copy className="w-3.5 h-3.5" />}
+                <span>{copiedRecoveredId ? 'Copied' : 'Copy ID'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  soundFX.playClick();
+                  setTeamIdInput(myRecoveredPassId);
+                  setErrorMsg(null);
+                  if (myRecoveredTicket) {
+                    setTicket(myRecoveredTicket);
+                    soundFX.playSuccess();
+                    triggerPassConfetti();
+                  } else {
+                    void loadPass(myRecoveredPassId, signedInEmail);
+                  }
+                }}
+                className="px-4 py-2 min-h-[40px] rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <span>Open My Pass</span>
+              </button>
+            </div>
+          </div>
+        )}
+
         {/* Search / Verification Query Box */}
         <div className="glass-card rounded-2xl p-5 sm:p-6 border border-white/10 shadow-2xl mb-8">
           <form
@@ -667,20 +780,67 @@ export const DigitalPassView: React.FC<DigitalPassViewProps> = ({
                   <Lock className="w-3.5 h-3.5 text-amber-400" />
                   <span>Privacy-protected: exact Pass ID only (contact details masked publicly)</span>
                 </span>
+                {!myRecoveredPassId && (
+                  <button
+                    type="button"
+                    disabled={signingInGoogle || checkingMyPass}
+                    onClick={async () => {
+                      soundFX.playClick();
+                      if (signedInEmail) {
+                        setCheckingMyPass(true);
+                        const res = await fetchMyRegisteredTeamFromSupabase(true);
+                        setCheckingMyPass(false);
+                        if (res.ok && res.ticket) {
+                          setMyRecoveredTicket(res.ticket);
+                          setMyRecoveredPassId(res.ticket.teamId);
+                          setMyRecoveredTeamName(res.ticket.teamName || '');
+                          setTeamIdInput(res.ticket.teamId);
+                        } else if (res.teamId) {
+                          setMyRecoveredPassId(res.teamId);
+                          setMyRecoveredTeamName(res.teamName || '');
+                          setTeamIdInput(res.teamId);
+                        } else {
+                          setErrorMsg(
+                            `No registration was found for ${signedInEmail}. Make sure you sign in with the Google account used during registration.`
+                          );
+                        }
+                        return;
+                      }
+                      setSigningInGoogle(true);
+                      const res = await signInForPassLookupWithGoogleOAuth();
+                      if (!res.ok) {
+                        setSigningInGoogle(false);
+                        setErrorMsg(res.message || 'Could not start Google sign-in.');
+                      }
+                    }}
+                    className="inline-flex items-center gap-1.5 text-emerald-300 hover:text-emerald-200 underline underline-offset-2 font-semibold cursor-pointer disabled:opacity-60"
+                  >
+                    <KeyRound className="w-3.5 h-3.5" />
+                    <span>
+                      {checkingMyPass
+                        ? 'Checking your registration...'
+                        : signingInGoogle
+                          ? 'Opening Google...'
+                          : signedInEmail
+                            ? `Recheck Pass ID for ${signedInEmail}`
+                            : 'Find My Pass ID with Google'}
+                    </span>
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() =>
                     openContactAdminModal({
                       category: 'pass',
                       pageContext: 'pass',
-                      teamId: teamIdInput.trim() || undefined,
+                      teamId: teamIdInput.trim() && !/^SUP-/i.test(teamIdInput.trim()) ? teamIdInput.trim() : undefined,
                       subject: 'Need help locating my Digital Pass ID',
                     })
                   }
                   className="inline-flex items-center gap-1 text-cyan-300 hover:text-cyan-200 underline underline-offset-2 font-semibold cursor-pointer"
                 >
                   <Mail className="w-3.5 h-3.5" />
-                  <span>Forgot Pass ID? Contact Admin</span>
+                  <span>Contact Admin</span>
                 </button>
               </div>
 
