@@ -214,7 +214,18 @@ export async function registerTeamInSupabase(
   }
 
   if (error) {
-    return { success: false, message: error.message };
+    const rawMsg = error.message || '';
+    if (
+      rawMsg.includes('REGISTRATIONS_CLOSED') ||
+      rawMsg.toLowerCase().includes('row-level security policy')
+    ) {
+      return {
+        success: false,
+        message:
+          'REGISTRATIONS_CLOSED: Registrations are officially closed by the organizer. No new submissions can be accepted. If you already completed payment while registration was closing, please contact the organizers with your UTR/transaction ID and screenshot.',
+      };
+    }
+    return { success: false, message: rawMsg };
   }
 
   // If direct private-bucket upload was blocked by strict RLS, finish securely via Edge Function

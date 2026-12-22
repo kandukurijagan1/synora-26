@@ -4,9 +4,15 @@ import { EVENT_DETAILS } from '../../data/hackathonData';
 
 interface RegistrationClosedProps {
   onOpenPass: () => void;
+  hasPendingPayment?: boolean;
+  pendingTxnId?: string;
 }
 
-export const RegistrationClosed: React.FC<RegistrationClosedProps> = ({ onOpenPass }) => {
+export const RegistrationClosed: React.FC<RegistrationClosedProps> = ({
+  onOpenPass,
+  hasPendingPayment = false,
+  pendingTxnId,
+}) => {
   return (
     <section id="register" className="py-24 bg-gradient-to-b from-[#03000a] to-[#090514] relative z-10">
       <div className="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8">
@@ -23,9 +29,25 @@ export const RegistrationClosed: React.FC<RegistrationClosedProps> = ({ onOpenPa
           </p>
           <div className="inline-flex items-center gap-2 px-4 py-1.5 rounded-full bg-red-500/10 border border-red-500/30 text-xs font-semibold text-red-300">
             <span className="w-2 h-2 rounded-full bg-red-500 animate-ping" />
-            <span>Capacity Reached · {EVENT_DETAILS.registrationClosedDate}</span>
+            <span>Closed by Organizer</span>
           </div>
         </div>
+
+        {hasPendingPayment && (
+          <div className="mb-6 p-4 rounded-2xl bg-amber-950/50 border border-amber-500/40 text-amber-100 text-xs sm:text-sm leading-relaxed text-left">
+            <strong className="text-amber-300 block mb-1">
+              Already paid just before registrations closed?
+            </strong>
+            Keep your payment screenshot and transaction ID
+            {pendingTxnId ? (
+              <>
+                {' '}
+                (<code className="text-white font-mono bg-black/40 px-1.5 py-0.5 rounded">{pendingTxnId}</code>)
+              </>
+            ) : null}{' '}
+            safe, and contact the organizers immediately through the WhatsApp group below for manual verification.
+          </div>
+        )}
 
         {/* Central Closed Card */}
         <div className="p-8 sm:p-10 rounded-3xl glass-card border border-red-500/30 shadow-[0_15px_50px_rgba(239,68,68,0.15)] text-center relative overflow-hidden">

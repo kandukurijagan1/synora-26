@@ -36,9 +36,11 @@ import confetti from 'canvas-confetti';
 import { EVENT_DETAILS } from '../../data/hackathonData';
 import { SynoraApi } from '../../services/api';
 import {
+  fetchEventConfig,
   signInForRegistrationWithGoogleOAuth,
   signOutSupabaseAuth,
 } from '../../services/platformService';
+import { RegistrationClosed } from './RegistrationClosed';
 import {
   fetchMyRegisteredTeamFromSupabase,
   updateMyRegisteredTeamInSupabase,
@@ -50,15 +52,19 @@ import { soundFX } from '../../utils/audio';
 interface RegistrationSectionProps {
   onPassGenerated: (teamId: string, leaderEmail?: string) => void;
   onOpenTerms: () => void;
+  onRegistrationStepChange?: (step: number | null) => void;
 }
 
 export const RegistrationSection: React.FC<RegistrationSectionProps> = ({
   onPassGenerated,
-  onOpenTerms
+  onOpenTerms,
+  onRegistrationStepChange,
 }) => {
   const [currentStep, setCurrentStep] = useState(1);
   const [copiedUpi, setCopiedUpi] = useState(false);
   const [copiedTeamId, setCopiedTeamId] = useState(false);
+  const [registrationOpen, setRegistrationOpen] = useState(true);
+  const [registrationStatusLoaded, setRegistrationStatusLoaded] = useState(false);
 
   // Quick Pass Search Input
   const [quickSearchInput, setQuickSearchInput] = useState('');
@@ -233,6 +239,45 @@ export const RegistrationSection: React.FC<RegistrationSectionProps> = ({
     return () => {
       active = false;
       subData?.subscription?.unsubscribe();
+    };
+  }, []);
+
+  // Live registration-open sync (instant event + visibility + 45s poll)
+  useEffect(() => {
+    let active = true;
+    const syncRegOpen = (force = false) => {
+      void fetchEventConfig(force).then((cfg) => {
+        if (!active) return;
+        setRegistrationOpen(cfg.registrationOpen !== false);
+        setRegistrationStatusLoaded(true);
+      });
+    };
+    syncRegOpen(true);
+
+    const onConfigUpdated = (e: Event) => {
+      const detail = (e as CustomEvent<{ registrationOpen?: boolean }>).detail;
+      if (detail && typeof detail.registrationOpen === 'boolean') {
+        setRegistrationOpen(detail.registrationOpen);
+        setRegistrationStatusLoaded(true);
+      } else {
+        syncRegOpen(true);
+      }
+    };
+    const onVis = () => {
+      if (!document.hidden) syncRegOpen(true);
+    };
+
+    window.addEventListener('synora-event-config-updated', onConfigUpdated);
+    document.addEventListener('visibilitychange', onVis);
+    const poll = setInterval(() => {
+      if (!document.hidden) syncRegOpen(true);
+    }, 45000);
+
+    return () => {
+      active = false;
+      clearInterval(poll);
+      window.removeEventListener('synora-event-config-updated', onConfigUpdated);
+      document.removeEventListener('visibilitychange', onVis);
     };
   }, []);
 
@@ -733,6 +778,19 @@ export const RegistrationSection: React.FC<RegistrationSectionProps> = ({
     setIsSubmitting(true);
     setSubmitError(null);
 
+    // Re-check live registration status right before submitting
+    try {
+      const latestCfg = await fetchEventConfig(true);
+      if (latestCfg.registrationOpen === false) {
+        setIsSubmitting(false);
+        setRegistrationOpen(false);
+        setSubmitError(
+          'Registrations were just closed by the organizer. If you already completed payment, save your UTR/transaction ID and screenshot and contact the organizers immediately.'
+        );
+        return;
+      }
+    } catch {}
+
     const finalTxnId = collegeType === 'internal' ? `SIMATS-${internalRegNo.trim() || 'VERIFIED'}` : txnId.trim();
     const finalFee = collegeType === 'internal' ? 0 : totalFee;
 
@@ -800,6 +858,46 @@ export const RegistrationSection: React.FC<RegistrationSectionProps> = ({
   ];
 
   const upiPayUrl = `upi://pay?pa=9014978716@indus&pn=CRISPR%20Workshop%20SIMATS&am=${totalFee}&cu=INR&tn=CRISPR26%20Registration`;
+
+  // Report current registration step to centralized presence heartbeat in App.tsx
+  useEffect(() => {
+    if (!onRegistrationStepChange) return;
+    const activeInForm =
+      Boolean(verifiedGoogleEmail) &&
+      registrationOpen &&
+      !submittedTeamId &&
+      !existingTeam &&
+      !teammateNotice;
+    onRegistrationStepChange(activeInForm ? currentStep : null);
+    return () => {
+      onRegistrationStepChange(null);
+    };
+  }, [
+    onRegistrationStepChange,
+    verifiedGoogleEmail,
+    registrationOpen,
+    submittedTeamId,
+    existingTeam,
+    teammateNotice,
+    currentStep,
+  ]);
+
+  // Hard UI lock: once Admin closes registration, block new registrations immediately
+  if (
+    registrationStatusLoaded &&
+    !registrationOpen &&
+    !submittedTeamId &&
+    !existingTeam &&
+    !teammateNotice
+  ) {
+    return (
+      <RegistrationClosed
+        onOpenPass={() => onPassGenerated('')}
+        hasPendingPayment={Boolean(txnId.trim() || paymentScreenshotBase64)}
+        pendingTxnId={txnId.trim()}
+      />
+    );
+  }
 
   return (
     <section id="register" className="py-24 relative z-10">

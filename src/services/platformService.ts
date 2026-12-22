@@ -1,6 +1,7 @@
 import { supabase, isSupabaseConfigured } from './supabaseClient';
 import { EVENT_DETAILS } from '../data/hackathonData';
 import {
+  ActiveSessionsSnapshot,
   EventConfig,
   JudgingRubricItem,
   ProblemStatementItem,
@@ -997,6 +998,112 @@ export async function signInForRegistrationWithGoogleOAuth(): Promise<{ ok: bool
 export async function signOutSupabaseAuth(): Promise<void> {
   if (!isSupabaseConfigured || !supabase) return;
   try {
+    await clearMyActiveSession();
+  } catch {}
+  try {
     await supabase.auth.signOut();
   } catch {}
+}
+
+// ============================================================================
+// 8. LIVE PRESENCE HEARTBEAT & ADMIN ACTIVE USERS SNAPSHOT (ZERO WEBSOCKETS)
+// ============================================================================
+export async function heartbeatActiveSession(
+  currentView: string,
+  registrationStep?: number | null
+): Promise<void> {
+  if (!isSupabaseConfigured || !supabase) return;
+  try {
+    const { data: sessData } = await supabase.auth.getSession();
+    if (!sessData?.session?.user) return;
+    await supabase.rpc('heartbeat_active_session', {
+      p_current_view: currentView,
+      p_registration_step:
+        typeof registrationStep === 'number' && registrationStep >= 1 && registrationStep <= 5
+          ? registrationStep
+          : null,
+    });
+  } catch {
+    // Non-blocking telemetry (gracefully no-ops before migration 012 is run)
+  }
+}
+
+export async function clearMyActiveSession(): Promise<void> {
+  if (!isSupabaseConfigured || !supabase) return;
+  try {
+    const { data: sessData } = await supabase.auth.getSession();
+    if (!sessData?.session?.user) return;
+    await supabase.rpc('clear_my_active_session');
+  } catch {}
+}
+
+export async function fetchActiveSessions(
+  windowSeconds = 180
+): Promise<ActiveSessionsSnapshot> {
+  const emptySummary = {
+    totalActive: 0,
+    inRegistration: 0,
+    onPaymentStep: 0,
+    unregisteredActive: 0,
+    alreadyRegistered: 0,
+  };
+  if (!isSupabaseConfigured || !supabase) {
+    return {
+      ok: false,
+      message: 'Supabase is not configured.',
+      windowSeconds,
+      summary: emptySummary,
+      sessions: [],
+    };
+  }
+  try {
+    const { data, error } = await supabase.rpc('get_active_sessions', {
+      p_window_seconds: windowSeconds,
+    });
+    if (error) {
+      const msg = error.message || '';
+      const missingMigration =
+        msg.toLowerCase().includes('get_active_sessions') ||
+        msg.toLowerCase().includes('could not find the function') ||
+        error.code === 'PGRST202' ||
+        error.code === '42883';
+      return {
+        ok: false,
+        missingMigration,
+        message: missingMigration
+          ? 'Run supabase/migrations/012_registration_lock_and_presence.sql in Supabase SQL Editor to activate live logged-in tracking and server-side registration locking.'
+          : msg,
+        windowSeconds,
+        summary: emptySummary,
+        sessions: [],
+      };
+    }
+    if (!data || typeof data !== 'object') {
+      return {
+        ok: false,
+        message: 'Unexpected response from get_active_sessions.',
+        windowSeconds,
+        summary: emptySummary,
+        sessions: [],
+      };
+    }
+    return {
+      ok: Boolean((data as any).ok),
+      windowSeconds: Number((data as any).windowSeconds || windowSeconds),
+      checkedAt: (data as any).checkedAt,
+      summary: {
+        ...emptySummary,
+        ...((data as any).summary || {}),
+      },
+      sessions: Array.isArray((data as any).sessions) ? (data as any).sessions : [],
+    };
+  } catch (err: any) {
+    return {
+      ok: false,
+      message: err?.message || 'Failed to load active sessions.',
+      windowSeconds,
+      summary: emptySummary,
+      sessions: [],
+    };
+  }
 }

@@ -1,7 +1,7 @@
 import { TeamTicket, DeskStats, EmailConfig, RegistrationFormData, RegistrationResponse } from '../types';
 import { EVENT_DETAILS } from '../data/hackathonData';
 import { getOrganizerSessionSync } from '../utils/security';
-import { isSupabaseConfigured } from './supabaseClient';
+import { isSupabaseConfigured, supabase } from './supabaseClient';
 import {
   registerTeamInSupabase,
   fetchTicketFromSupabase,
@@ -1174,6 +1174,26 @@ export class SynoraApi {
     const totalParticipants = Math.max(1, membersArr.length + 1);
     const teamPassword = generateTeamPassword();
 
+    // 0b. Live server-side gate: never post to Apps Script if registrations are closed in Supabase
+    if (isSupabaseConfigured && supabase) {
+      try {
+        const { data: cfgRow } = await supabase
+          .from('event_config')
+          .select('registration_open')
+          .eq('id', 'default')
+          .maybeSingle();
+        if (cfgRow && cfgRow.registration_open === false) {
+          return {
+            success: false,
+            message:
+              'REGISTRATIONS_CLOSED: Registrations are officially closed by the organizer. No new submissions can be accepted. If you already completed payment while registration was closing, contact the organizers with your UTR/transaction ID and screenshot.',
+          };
+        }
+      } catch {
+        // Proceed to DB trigger/RLS enforcement if transient read fails
+      }
+    }
+
     // 1. Build backend request payload
     const params = new URLSearchParams();
     params.append('action', 'register');
@@ -1267,10 +1287,18 @@ export class SynoraApi {
 
     if (isSupabaseConfigured) {
       try {
-        await Promise.race([
+        const sbRes = await Promise.race([
           registerTeamInSupabase(secureId, formData, finalPassword),
-          new Promise((resolve) => setTimeout(resolve, 6000)),
+          new Promise<RegistrationResponse>((resolve) =>
+            setTimeout(() => resolve({ success: true }), 6000)
+          ),
         ]);
+        if (sbRes && sbRes.success === false && (sbRes.message || '').includes('REGISTRATIONS_CLOSED')) {
+          return {
+            success: false,
+            message: sbRes.message,
+          };
+        }
       } catch {}
     }
 

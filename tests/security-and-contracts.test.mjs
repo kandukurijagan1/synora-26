@@ -414,3 +414,19 @@ test('platformService.ts removes client-controlled bypassDeadline and editUnlock
   assert.match(src, /supabase\.rpc\('submit_team_project'/);
   assert.match(src, /isValidHttpUrl/);
 });
+
+test('Migration 012 enforces registration_open server-side and locks down live presence RPCs', () => {
+  const sql = readText('supabase/migrations/012_registration_lock_and_presence.sql');
+  assert.match(sql, /trg_enforce_registration_open/);
+  assert.match(sql, /REGISTRATIONS_CLOSED/);
+  assert.match(sql, /revoke all on table public\.active_sessions from public, anon, authenticated/i);
+  assert.match(sql, /heartbeat_active_session/);
+  assert.match(sql, /get_active_sessions/);
+  assert.match(sql, /public\.auth_has_role\(array\['admin'\]\)/);
+
+  const apiSrc = readText('src/services/api.ts');
+  const regMethodSrc = apiSrc.slice(apiSrc.indexOf('public static async registerTeam('));
+  const gateIdx = regMethodSrc.indexOf("from('event_config')");
+  const appsScriptPostIdx = regMethodSrc.indexOf('fetch(this.getScriptUrl()');
+  assert.ok(gateIdx > 0 && appsScriptPostIdx > 0 && gateIdx < appsScriptPostIdx, 'registerTeam must check registration_open before posting to Apps Script');
+});

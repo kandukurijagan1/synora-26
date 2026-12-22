@@ -198,3 +198,35 @@ export interface EmailConfig {
   remainingDailyQuota: number | string;
 }
 
+export interface ActiveUserSession {
+  userId: string;
+  email: string;
+  fullName?: string;
+  currentView: 'home' | 'register' | 'team' | 'pass' | 'organizer' | 'stage' | string;
+  registrationStep?: number | null;
+  lastSeenAt: string;
+  secondsAgo: number;
+  isRegistered: boolean;
+  teamId?: string | null;
+  teamName?: string | null;
+  totalFee?: number | null;
+  txnId?: string | null;
+  collegeType?: 'internal' | 'external' | string | null;
+}
+
+export interface ActiveSessionsSnapshot {
+  ok: boolean;
+  missingMigration?: boolean;
+  message?: string;
+  windowSeconds: number;
+  checkedAt?: string;
+  summary: {
+    totalActive: number;
+    inRegistration: number;
+    onPaymentStep: number;
+    unregisteredActive: number;
+    alreadyRegistered: number;
+  };
+  sessions: ActiveUserSession[];
+}
+

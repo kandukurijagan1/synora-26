@@ -16,12 +16,21 @@ import {
   CheckCircle2,
   AlertTriangle,
   Copy,
+  Lock,
+  Unlock,
+  X,
 } from 'lucide-react';
-import { EventConfig, JudgingRubricItem, ProblemStatementItem } from '../../types';
+import {
+  ActiveSessionsSnapshot,
+  EventConfig,
+  JudgingRubricItem,
+  ProblemStatementItem,
+} from '../../types';
 import {
   DatabaseHealthItem,
   DEFAULT_EVENT_CONFIG,
   checkDatabaseHealth,
+  fetchActiveSessions,
   fetchEventConfig,
   fetchJudgingRubrics,
   fetchProblemStatements,
@@ -35,6 +44,10 @@ import {
 import migrationSql from '../../../supabase/migrations/001_production_upgrade.sql?raw';
 import { uploadFileToStorage } from '../../services/storageService';
 import { isPrimaryAdmin, PRIMARY_ADMIN_EMAIL } from '../../services/supabaseApi';
+import {
+  LivePresencePanel,
+  formatRegistrationStepLabel,
+} from './LivePresencePanel';
 
 interface EventConfigManagerProps {
   currentUserEmail: string;
@@ -66,7 +79,25 @@ export const EventConfigManager: React.FC<EventConfigManagerProps> = ({
   const [healthAllReady, setHealthAllReady] = useState(false);
   const [healthCheckedAt, setHealthCheckedAt] = useState<string | null>(null);
   const [checkingHealth, setCheckingHealth] = useState(false);
+  const [closeModalOpen, setCloseModalOpen] = useState(false);
+  const [closeCheckLoading, setCloseCheckLoading] = useState(false);
+  const [closeSnapshot, setCloseSnapshot] = useState<ActiveSessionsSnapshot | null>(null);
+  const [presenceRefreshSignal, setPresenceRefreshSignal] = useState(0);
   const tplInputRef = useRef<HTMLInputElement>(null);
+
+  const handleRequestCloseRegistration = async () => {
+    setCloseModalOpen(true);
+    setCloseCheckLoading(true);
+    const snap = await fetchActiveSessions(180);
+    setCloseSnapshot(snap);
+    setCloseCheckLoading(false);
+  };
+
+  const handleConfirmCloseRegistration = async () => {
+    setCloseModalOpen(false);
+    await handleSaveConfig({ registrationOpen: false });
+    setPresenceRefreshSignal((n) => n + 1);
+  };
 
   const runHealthCheck = async () => {
     setCheckingHealth(true);
@@ -325,6 +356,58 @@ export const EventConfigManager: React.FC<EventConfigManagerProps> = ({
             </div>
           </div>
           <div className="sm:col-span-2 lg:col-span-3 space-y-3 pt-1">
+            {/* Registration Open / Closed Control (Hard Server-Side Lock) */}
+            <div
+              className={`flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-xl p-3.5 border ${
+                config.registrationOpen
+                  ? 'bg-emerald-950/25 border-emerald-500/35'
+                  : 'bg-rose-950/35 border-rose-500/45'
+              }`}
+            >
+              <div>
+                <div className="text-xs font-semibold text-white flex flex-wrap items-center gap-2">
+                  Workshop Registration Gate
+                  <span
+                    className={`px-2 py-0.5 rounded-full text-[10px] font-semibold border ${
+                      config.registrationOpen
+                        ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                        : 'bg-rose-500/20 text-rose-200 border-rose-500/40'
+                    }`}
+                  >
+                    {config.registrationOpen
+                      ? 'Open (Accepting Teams)'
+                      : 'Closed (Blocked on UI & Database)'}
+                  </span>
+                </div>
+                <p className="text-[11px] text-slate-300 mt-1">
+                  {config.registrationOpen
+                    ? 'Closing registration checks active logged-in users first, then blocks all new registrations on both the website and Supabase/Apps Script.'
+                    : 'No new registrations can be submitted. Already-registered teams can still view their Digital Pass and locked team details.'}
+                </p>
+              </div>
+              {config.registrationOpen ? (
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={() => void handleRequestCloseRegistration()}
+                  className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold border shrink-0 disabled:opacity-50 bg-rose-600 hover:bg-rose-500 text-white border-rose-400"
+                >
+                  <Lock className="w-3.5 h-3.5" />
+                  Close Registration
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={() => void handleSaveConfig({ registrationOpen: true })}
+                  className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold border shrink-0 disabled:opacity-50 bg-emerald-500 hover:bg-emerald-400 text-slate-950 border-emerald-300"
+                >
+                  <Unlock className="w-3.5 h-3.5" />
+                  Re-open Registration
+                </button>
+              )}
+            </div>
+
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-xl bg-slate-950/70 border border-cyan-500/30 p-3.5">
               <div>
                 <div className="text-xs font-semibold text-white flex flex-wrap items-center gap-2">
@@ -436,6 +519,9 @@ export const EventConfigManager: React.FC<EventConfigManagerProps> = ({
           </div>
         </div>
       </div>
+
+      {/* 1b. Live Logged-In Users Monitor (Zero WebSockets) */}
+      <LivePresencePanel refreshSignal={presenceRefreshSignal} />
 
       {/* 2. Dynamic Problem Statements & Quotas */}
       <div className="bg-slate-900/60 border border-slate-800 rounded-xl p-4 space-y-4">
@@ -711,6 +797,118 @@ export const EventConfigManager: React.FC<EventConfigManagerProps> = ({
           Link Supabase Auth JWT
         </button>
       </div>
+
+      {/* Confirm Close Registration Modal (shows active users on Payment step!) */}
+      {closeModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
+          <div className="max-w-lg w-full rounded-2xl bg-slate-900 border border-rose-500/40 shadow-2xl overflow-hidden">
+            <div className="flex items-center justify-between px-5 py-3.5 bg-rose-950/40 border-b border-rose-500/30">
+              <div className="flex items-center gap-2 text-rose-200 font-semibold text-sm">
+                <Lock className="w-4 h-4 text-rose-400" />
+                <span>Confirm Closing Registration</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCloseModalOpen(false)}
+                className="p-1 rounded-lg hover:bg-white/10 text-slate-300"
+                aria-label="Close dialog"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4 text-xs">
+              <p className="text-slate-300 leading-relaxed">
+                Once closed, <strong>no new teams can register</strong> (blocked on the live form, before Google Sheets sync, and inside the Supabase database).
+              </p>
+
+              {closeCheckLoading ? (
+                <div className="p-4 rounded-xl bg-slate-950/70 border border-slate-800 text-slate-400 text-center">
+                  Checking who is currently logged in...
+                </div>
+              ) : closeSnapshot && closeSnapshot.ok ? (
+                <div className="space-y-3">
+                  {closeSnapshot.summary.onPaymentStep > 0 ? (
+                    <div className="p-3.5 rounded-xl bg-rose-950/50 border border-rose-500/50 text-rose-100 flex items-start gap-2.5">
+                      <AlertTriangle className="w-5 h-5 text-rose-400 shrink-0 mt-0.5" />
+                      <div>
+                        <strong className="text-rose-200 block mb-0.5">
+                          {closeSnapshot.summary.onPaymentStep}{' '}
+                          {closeSnapshot.summary.onPaymentStep === 1 ? 'user is' : 'users are'} currently on Payment / Final Submit!
+                        </strong>
+                        <span>
+                          Wait 2–3 minutes if they might already be transferring the fee.
+                        </span>
+                      </div>
+                    </div>
+                  ) : closeSnapshot.summary.inRegistration > 0 ? (
+                    <div className="p-3.5 rounded-xl bg-amber-950/40 border border-amber-500/40 text-amber-100 flex items-start gap-2.5">
+                      <AlertTriangle className="w-4 h-4 text-amber-300 shrink-0 mt-0.5" />
+                      <span>
+                        {closeSnapshot.summary.inRegistration} unregistered{' '}
+                        {closeSnapshot.summary.inRegistration === 1 ? 'user is' : 'users are'} currently filling out the registration form.
+                      </span>
+                    </div>
+                  ) : (
+                    <div className="p-3.5 rounded-xl bg-emerald-950/35 border border-emerald-500/35 text-emerald-200 flex items-start gap-2">
+                      <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+                      <span>
+                        Safe to close: 0 unregistered users are currently inside the registration form ({closeSnapshot.summary.totalActive} total logged in).
+                      </span>
+                    </div>
+                  )}
+
+                  {closeSnapshot.sessions.filter((s) => !s.isRegistered && s.currentView === 'register').length > 0 && (
+                    <div className="max-h-40 overflow-y-auto rounded-lg border border-slate-800 bg-slate-950/70 divide-y divide-slate-800">
+                      {closeSnapshot.sessions
+                        .filter((s) => !s.isRegistered && s.currentView === 'register')
+                        .map((s) => (
+                          <div key={s.userId} className="px-3 py-2 flex items-center justify-between gap-2">
+                            <div className="min-w-0">
+                              <div className="text-white font-semibold truncate">{s.fullName || s.email}</div>
+                              <div className="text-[11px] font-mono text-slate-400 truncate">{s.email}</div>
+                            </div>
+                            <span
+                              className={`text-[10px] font-semibold shrink-0 px-2 py-0.5 rounded-full border ${
+                                (s.registrationStep || 0) >= 4
+                                  ? 'bg-rose-500/20 text-rose-200 border-rose-500/40'
+                                  : 'bg-amber-500/15 text-amber-200 border-amber-500/30'
+                              }`}
+                            >
+                              {formatRegistrationStepLabel(s.registrationStep)}
+                            </span>
+                          </div>
+                        ))}
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <div className="p-3 rounded-xl bg-amber-950/30 border border-amber-500/30 text-amber-200">
+                  {closeSnapshot?.message || 'Live session check unavailable (migration 012 pending).'}
+                </div>
+              )}
+
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-800">
+                <button
+                  type="button"
+                  onClick={() => setCloseModalOpen(false)}
+                  className="px-4 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold"
+                >
+                  Cancel &amp; Wait
+                </button>
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={() => void handleConfirmCloseRegistration()}
+                  className="px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-semibold disabled:opacity-50"
+                >
+                  Close Registration Now
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

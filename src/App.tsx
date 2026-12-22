@@ -18,7 +18,7 @@ import { LiveAnnouncementBanner } from './components/home/LiveAnnouncementBanner
 import { ErrorBoundary } from './components/common/ErrorBoundary';
 import { Ticket, Loader2 } from 'lucide-react';
 import { soundFX } from './utils/audio';
-import { fetchEventConfig } from './services/platformService';
+import { fetchEventConfig, heartbeatActiveSession } from './services/platformService';
 
 // Route-level code splitting keeps the landing page fast for 500+ concurrent visitors
 const DigitalPassView = lazy(() =>
@@ -53,6 +53,35 @@ export const App: React.FC = () => {
   const [selectedPassId, setSelectedPassId] = useState<string>('');
   const [selectedPassEmail, setSelectedPassEmail] = useState<string>('');
   const [teamPortalEnabled, setTeamPortalEnabled] = useState<boolean>(false);
+  const [registrationStep, setRegistrationStep] = useState<number | null>(null);
+
+  // Zero-WebSocket presence heartbeat for signed-in users (55-65s jittered; safe for 500+ users)
+  useEffect(() => {
+    const viewForPresence = registrationStep !== null && activeView === 'home' ? 'register' : activeView;
+    const stepForPresence = viewForPresence === 'register' ? registrationStep : null;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let interval: ReturnType<typeof setInterval> | undefined;
+
+    const sendBeat = () => {
+      if (document.hidden) return;
+      void heartbeatActiveSession(viewForPresence, stepForPresence);
+    };
+
+    timer = setTimeout(sendBeat, 800);
+    const jitterMs = 55000 + Math.floor(Math.random() * 10000);
+    interval = setInterval(sendBeat, jitterMs);
+
+    const onVis = () => {
+      if (!document.hidden) sendBeat();
+    };
+    document.addEventListener('visibilitychange', onVis);
+
+    return () => {
+      if (timer) clearTimeout(timer);
+      if (interval) clearInterval(interval);
+      document.removeEventListener('visibilitychange', onVis);
+    };
+  }, [activeView, registrationStep]);
 
   useEffect(() => {
     let active = true;
@@ -208,6 +237,7 @@ export const App: React.FC = () => {
                 navigateToView('pass');
               }}
               onOpenTerms={() => setIsTermsOpen(true)}
+              onRegistrationStepChange={setRegistrationStep}
             />
             <FacultyCoordinators />
             <FacultyOrganizers />
