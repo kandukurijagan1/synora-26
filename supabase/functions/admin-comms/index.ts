@@ -320,7 +320,46 @@ async function sendEmail(params: {
   const brevoKey = (Deno.env.get('BREVO_API_KEY') || '').trim();
   const fromEmail = (Deno.env.get('FROM_EMAIL') || `${senderName} <noreply@example.com>`).trim();
 
-  // 1. Try Brevo / Resend first for fast instant alerts, OR CollegeMailer when configured with allowNoAttachments
+  // 1. Primary mailer: Google Apps Script (CollegeMailer.gs) when configured
+  if (collegeMailerUrl && collegeMailerSecret) {
+    try {
+      const res = await fetch(collegeMailerUrl, {
+        method: 'POST',
+        redirect: 'follow',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          secret: collegeMailerSecret,
+          allowNoAttachments: true,
+          to,
+          replyTo,
+          senderName,
+          subject,
+          text: params.text,
+          html: params.html,
+          attachments: [],
+        }),
+      });
+      const raw = await res.text();
+      let parsed: { status?: string; message?: string } = {};
+      try {
+        parsed = JSON.parse(raw);
+      } catch {}
+      if (res.ok && parsed.status === 'success') {
+        return { ok: true, provider: 'college_apps_script' };
+      }
+      console.error('admin-comms college mailer error:', res.status, (parsed.message || raw).slice(0, 200));
+      return {
+        ok: false,
+        provider: 'college_apps_script',
+        error: parsed.message || 'Apps Script mailer rejected notification.',
+      };
+    } catch (e) {
+      console.error('admin-comms college mailer exception:', String(e).slice(0, 200));
+      return { ok: false, provider: 'college_apps_script', error: 'Could not reach Apps Script mailer.' };
+    }
+  }
+
+  // 2. Optional fallbacks (only used when CollegeMailer Apps Script secrets are not set)
   if (brevoKey) {
     try {
       const [fromNameRaw, fromAddrRaw] = fromEmail.includes('<')
@@ -365,39 +404,6 @@ async function sendEmail(params: {
       console.error('admin-comms resend error:', res.status, (await res.text()).slice(0, 200));
     } catch (e) {
       console.error('admin-comms resend exception:', String(e).slice(0, 200));
-    }
-  }
-
-  if (collegeMailerUrl && collegeMailerSecret) {
-    try {
-      const res = await fetch(collegeMailerUrl, {
-        method: 'POST',
-        redirect: 'follow',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          secret: collegeMailerSecret,
-          allowNoAttachments: true,
-          to,
-          replyTo,
-          senderName,
-          subject,
-          text: params.text,
-          html: params.html,
-          attachments: [],
-        }),
-      });
-      const raw = await res.text();
-      let parsed: { status?: string; message?: string } = {};
-      try {
-        parsed = JSON.parse(raw);
-      } catch {}
-      if (res.ok && parsed.status === 'success') {
-        return { ok: true, provider: 'college_apps_script' };
-      }
-      console.error('admin-comms college mailer error:', res.status, (parsed.message || raw).slice(0, 200));
-      return { ok: false, provider: 'college_apps_script', error: 'College mailer rejected notification.' };
-    } catch (e) {
-      console.error('admin-comms college mailer exception:', String(e).slice(0, 200));
     }
   }
 
@@ -1096,7 +1102,7 @@ Deno.serve(async (req: Request) => {
           {
             ok: false,
             emailSent: false,
-            message: sendRes.error || 'Email provider rejected dispatch. Check Brevo/Resend/CollegeMailer settings in Supabase.',
+            message: sendRes.error || 'Apps Script mailer rejected dispatch. Check COLLEGE_MAILER_URL and COLLEGE_MAILER_SECRET in Supabase Secrets.',
           },
           502
         );
