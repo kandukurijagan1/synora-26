@@ -21,8 +21,8 @@ export const ContactSection: React.FC = () => {
         </div>
 
         {/* Main Tech Lead & Overall Event Head Card */}
-        <div className="mb-12 p-6 sm:p-8 rounded-3xl glass-card border border-amber-500/40 shadow-[0_10px_40px_rgba(245,158,11,0.15)] flex flex-col md:flex-row items-center justify-between gap-6">
-          <div className="flex items-center gap-5 text-left">
+        <div className="mb-12 p-5 sm:p-8 rounded-3xl glass-card border border-amber-500/40 shadow-[0_10px_40px_rgba(245,158,11,0.15)] flex flex-col md:flex-row items-center justify-between gap-5 sm:gap-6">
+          <div className="flex flex-col sm:flex-row items-center sm:items-start gap-4 sm:gap-5 text-center sm:text-left min-w-0">
             <div className="w-16 h-16 rounded-full bg-gradient-to-tr from-amber-500/30 to-red-600/30 border-2 border-amber-400 flex items-center justify-center text-xl font-black text-amber-300 shrink-0 shadow-[0_0_20px_rgba(245,158,11,0.3)]">
               {MAIN_TECH_LEAD.initials}
             </div>
@@ -118,7 +118,7 @@ export const ContactSection: React.FC = () => {
           <button
             type="button"
             onClick={() => openContactAdminModal({ pageContext: 'contact' })}
-            className="shrink-0 inline-flex items-center gap-2 px-5 py-2.5 rounded-full text-xs font-bold bg-gradient-to-r from-cyan-500 to-sky-500 hover:from-cyan-400 hover:to-sky-400 text-slate-950 shadow-[0_0_20px_rgba(6,182,212,0.3)] transition cursor-pointer"
+            className="w-full sm:w-auto justify-center min-h-[44px] shrink-0 inline-flex items-center gap-2 px-5 py-2.5 rounded-full text-xs font-bold bg-gradient-to-r from-cyan-500 to-sky-500 hover:from-cyan-400 hover:to-sky-400 text-slate-950 shadow-[0_0_20px_rgba(6,182,212,0.3)] transition cursor-pointer"
           >
             <Mail className="w-4 h-4" />
             <span>Contact Admin</span>

@@ -849,7 +849,7 @@ export const TeamPortalView: React.FC<TeamPortalViewProps> = ({ onBackHome }) =>
                 )}
               </div>
 
-              <div className="grid grid-cols-3 gap-2 pt-3 border-t border-slate-800 text-[11px] font-semibold text-center">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-3 border-t border-slate-800 text-[11px] font-semibold text-center">
                 <div
                   className={`px-2 py-1.5 rounded-lg border ${
                     ticket.checkedIn

@@ -11,15 +11,15 @@ export const TermsModal: React.FC<TermsModalProps> = ({ isOpen, onClose }) => {
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-md animate-in fade-in duration-200"
+      className="fixed inset-0 z-50 flex items-center justify-center p-2.5 sm:p-4 bg-black/80 backdrop-blur-md animate-in fade-in duration-200"
       onClick={onClose}
     >
       <div
-        className="relative w-full max-w-xl max-h-[85vh] rounded-3xl glass-card border border-red-500/40 shadow-[0_25px_60px_rgba(0,0,0,0.9),0_0_40px_rgba(124,58,237,0.3)] overflow-hidden flex flex-col"
+        className="relative w-full max-w-xl max-h-[90dvh] rounded-2xl sm:rounded-3xl glass-card border border-red-500/40 shadow-[0_25px_60px_rgba(0,0,0,0.9),0_0_40px_rgba(124,58,237,0.3)] overflow-hidden flex flex-col"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Modal Header */}
-        <div className="p-6 bg-gradient-to-r from-[#0f0728] to-[#1e1035] border-b border-red-500/40 flex items-center justify-between">
+        <div className="p-4 sm:p-6 bg-gradient-to-r from-[#0f0728] to-[#1e1035] border-b border-red-500/40 flex items-center justify-between gap-2 shrink-0">
           <div>
             <div className="text-[11px] font-bold text-orange-300 uppercase tracking-widest">
               CRISPR WORKSHOP GUIDELINES
@@ -38,7 +38,7 @@ export const TermsModal: React.FC<TermsModalProps> = ({ isOpen, onClose }) => {
         </div>
 
         {/* Modal Scrollable Content */}
-        <div className="p-6 overflow-y-auto space-y-4 text-xs sm:text-sm text-gray-300 leading-relaxed">
+        <div className="p-4 sm:p-6 overflow-y-auto overscroll-contain space-y-4 text-xs sm:text-sm text-gray-300 leading-relaxed">
           {/* Term 1 */}
           <div className="p-4 rounded-xl bg-white/[0.02] border border-white/5">
             <div className="font-bold text-orange-400 mb-1 flex items-center gap-2">

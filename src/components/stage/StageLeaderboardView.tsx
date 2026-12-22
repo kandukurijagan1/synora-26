@@ -78,7 +78,7 @@ export const StageLeaderboardView: React.FC<StageLeaderboardViewProps> = ({ onBa
   };
 
   return (
-    <div className="min-h-screen bg-gradient-to-br from-slate-950 via-[#070b1f] to-slate-950 text-white px-6 py-8">
+    <div className="min-h-[100svh] bg-gradient-to-br from-slate-950 via-[#070b1f] to-slate-950 text-white px-3 py-5 sm:px-6 sm:py-8 overflow-x-clip">
       <div className="max-w-6xl mx-auto space-y-8">
         {/* Top Stage Bar */}
         <div className="flex flex-wrap items-center justify-between gap-4 border-b border-white/10 pb-5">
@@ -87,7 +87,7 @@ export const StageLeaderboardView: React.FC<StageLeaderboardViewProps> = ({ onBa
               <Trophy className="w-8 h-8" />
             </div>
             <div>
-              <h1 className="text-3xl sm:text-4xl font-extrabold tracking-tight">
+              <h1 className="text-2xl sm:text-4xl font-extrabold tracking-tight leading-tight">
                 {config.eventName} <span className="text-cyan-400">Live Leaderboard</span>
               </h1>
               <p className="text-xs sm:text-sm text-slate-400 mt-1">
@@ -172,32 +172,32 @@ export const StageLeaderboardView: React.FC<StageLeaderboardViewProps> = ({ onBa
               </div>
             )}
 
-            <div className="rounded-2xl bg-slate-900/70 border border-slate-800 overflow-hidden">
-              <table className="w-full text-left">
+            <div className="rounded-2xl bg-slate-900/70 border border-slate-800 overflow-x-auto mobile-scroll-x">
+              <table className="w-full min-w-[560px] text-left">
                 <thead className="bg-slate-950 text-slate-400 text-xs uppercase">
                   <tr>
-                    <th className="px-6 py-4">Rank</th>
-                    <th className="px-6 py-4">Team</th>
-                    <th className="px-6 py-4">Problem Statement</th>
-                    <th className="px-6 py-4 text-center">Judges</th>
-                    <th className="px-6 py-4 text-right">Panel Score</th>
+                    <th className="px-3 sm:px-6 py-3 sm:py-4">Rank</th>
+                    <th className="px-3 sm:px-6 py-3 sm:py-4">Team</th>
+                    <th className="px-3 sm:px-6 py-3 sm:py-4">Problem Statement</th>
+                    <th className="px-3 sm:px-6 py-3 sm:py-4 text-center">Judges</th>
+                    <th className="px-3 sm:px-6 py-3 sm:py-4 text-right">Panel Score</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-800/80 text-base">
+                <tbody className="divide-y divide-slate-800/80 text-sm sm:text-base">
                   {ranked.map((r, i) => (
                     <tr key={r.team.teamId} className="hover:bg-slate-800/30">
-                      <td className="px-6 py-4 font-extrabold text-amber-300">#{i + 1}</td>
-                      <td className="px-6 py-4">
+                      <td className="px-3 sm:px-6 py-3 sm:py-4 font-extrabold text-amber-300">#{i + 1}</td>
+                      <td className="px-3 sm:px-6 py-3 sm:py-4">
                         <div className="font-bold text-white">{r.team.teamName}</div>
                         <div className="text-xs text-slate-400">{r.team.college}</div>
                       </td>
-                      <td className="px-6 py-4 text-sm text-cyan-200 max-w-md truncate">
+                      <td className="px-3 sm:px-6 py-3 sm:py-4 text-xs sm:text-sm text-cyan-200 max-w-xs sm:max-w-md truncate">
                         {r.team.problemStatement || '—'}
                       </td>
-                      <td className="px-6 py-4 text-center text-sm text-slate-300">
+                      <td className="px-3 sm:px-6 py-3 sm:py-4 text-center text-xs sm:text-sm text-slate-300">
                         {r.judgeCount}
                       </td>
-                      <td className="px-6 py-4 text-right font-black text-cyan-300 text-xl">
+                      <td className="px-3 sm:px-6 py-3 sm:py-4 text-right font-black text-cyan-300 text-lg sm:text-xl">
                         {r.avg}
                       </td>
                     </tr>

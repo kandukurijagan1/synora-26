@@ -345,7 +345,7 @@ export const App: React.FC = () => {
   const hideChrome = activeView === 'organizer' || activeView === 'stage';
 
   return (
-    <div className="relative min-h-screen bg-transparent text-white selection:bg-orange-500 selection:text-black">
+    <div className="relative min-h-[100svh] overflow-x-clip bg-transparent text-white selection:bg-orange-500 selection:text-black">
       {activeView !== 'stage' && <CanvasBackground />}
       {activeView !== 'stage' && <CustomCursor />}
 
@@ -361,7 +361,7 @@ export const App: React.FC = () => {
 
       <main>
         {activeView === 'home' && (
-          <div className="max-w-6xl mx-auto px-4 pt-24">
+          <div className="max-w-6xl mx-auto px-3 sm:px-4 pt-20 sm:pt-24">
             <LiveAnnouncementBanner />
           </div>
         )}
@@ -445,11 +445,11 @@ export const App: React.FC = () => {
       )}
 
       {activeView === 'home' && (
-        <div className="sm:hidden fixed bottom-4 right-4 z-40">
+        <div className="sm:hidden fixed bottom-[max(1rem,env(safe-area-inset-bottom))] right-[max(1rem,env(safe-area-inset-right))] z-40">
           <button
             type="button"
             onClick={() => navigateToView('pass')}
-            className="flex items-center gap-2 px-4 py-2.5 rounded-full font-bold text-xs bg-gradient-to-r from-red-600 to-orange-600 text-white shadow-[0_4px_20px_rgba(249,115,22,0.4)] border border-orange-400/50 cursor-pointer"
+            className="flex items-center gap-2 px-4 py-2.5 min-h-[44px] rounded-full font-bold text-xs bg-gradient-to-r from-red-600 to-orange-600 text-white shadow-[0_4px_20px_rgba(249,115,22,0.4)] border border-orange-400/50 cursor-pointer"
           >
             <Ticket className="w-4 h-4 text-orange-300" />
             <span>Digital Pass</span>

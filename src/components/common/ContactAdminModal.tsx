@@ -164,18 +164,18 @@ export const ContactAdminModal: React.FC<ContactAdminModalProps> = ({
 
   return createPortal(
     <div
-      className="fixed inset-0 z-[130] flex items-center justify-center bg-black/75 backdrop-blur-sm p-4"
+      className="fixed inset-0 z-[130] flex items-center justify-center bg-black/75 backdrop-blur-sm p-2.5 sm:p-4"
       onClick={onClose}
     >
       <div
-        className="w-full max-w-lg rounded-2xl border border-cyan-500/35 bg-slate-950/95 shadow-2xl overflow-hidden max-h-[90vh] flex flex-col"
+        className="w-full max-w-lg rounded-2xl border border-cyan-500/35 bg-slate-950/95 shadow-2xl overflow-hidden max-h-[92dvh] flex flex-col"
         onClick={(e) => e.stopPropagation()}
         role="dialog"
         aria-modal="true"
         aria-labelledby="contact-admin-title"
       >
         {/* Header */}
-        <div className="px-5 py-4 border-b border-white/10 flex items-center justify-between gap-3 bg-gradient-to-r from-cyan-950/40 via-slate-900 to-slate-900">
+        <div className="px-4 sm:px-5 py-3.5 sm:py-4 border-b border-white/10 flex items-center justify-between gap-3 bg-gradient-to-r from-cyan-950/40 via-slate-900 to-slate-900 shrink-0">
           <div className="flex items-center gap-2.5 min-w-0">
             <div className="p-2 rounded-xl bg-cyan-500/15 text-cyan-300 border border-cyan-500/30 shrink-0">
               <Mail className="w-4 h-4" />
@@ -200,7 +200,7 @@ export const ContactAdminModal: React.FC<ContactAdminModalProps> = ({
         </div>
 
         {/* Tabs */}
-        <div className="px-5 pt-3 flex items-center gap-2 border-b border-white/5">
+        <div className="px-4 sm:px-5 pt-2.5 flex items-center gap-2 border-b border-white/5 shrink-0">
           <button
             type="button"
             onClick={() => setTab('compose')}
@@ -228,7 +228,7 @@ export const ContactAdminModal: React.FC<ContactAdminModalProps> = ({
         </div>
 
         {/* Body */}
-        <div className="p-5 overflow-y-auto space-y-4">
+        <div className="p-4 sm:p-5 overflow-y-auto overscroll-contain space-y-4 pb-[max(1rem,env(safe-area-inset-bottom))]">
           {tab === 'compose' ? (
             <>
               {result && (
@@ -387,18 +387,18 @@ export const ContactAdminModal: React.FC<ContactAdminModalProps> = ({
                   />
                 </div>
 
-                <div className="flex items-center justify-end gap-2 pt-1">
+                <div className="flex flex-col-reverse sm:flex-row sm:items-center justify-end gap-2 pt-1">
                   <button
                     type="button"
                     onClick={onClose}
-                    className="px-4 py-2 rounded-xl bg-white/5 hover:bg-white/10 text-xs font-semibold text-slate-300 cursor-pointer"
+                    className="w-full sm:w-auto min-h-[42px] px-4 py-2 rounded-xl bg-white/5 hover:bg-white/10 text-xs font-semibold text-slate-300 cursor-pointer"
                   >
                     Close
                   </button>
                   <button
                     type="submit"
                     disabled={sending}
-                    className="inline-flex items-center gap-2 px-5 py-2 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold text-xs transition disabled:opacity-50 cursor-pointer"
+                    className="w-full sm:w-auto min-h-[42px] justify-center inline-flex items-center gap-2 px-5 py-2 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold text-xs transition disabled:opacity-50 cursor-pointer"
                   >
                     {sending ? (
                       <Loader2 className="w-3.5 h-3.5 animate-spin" />

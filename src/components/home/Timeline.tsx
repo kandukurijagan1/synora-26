@@ -199,8 +199,8 @@ export const Timeline: React.FC = () => {
   return (
     <section id="timeline" className="py-24 relative z-10 overflow-hidden">
       {/* Subtle Background Glows */}
-      <div className="absolute top-1/3 left-1/2 -translate-x-1/2 w-[500px] h-[500px] bg-orange-600/10 rounded-full blur-[140px] pointer-events-none -z-10" />
-      <div className="absolute bottom-10 right-1/4 w-[400px] h-[400px] bg-red-600/10 rounded-full blur-[130px] pointer-events-none -z-10" />
+      <div className="absolute top-1/3 left-1/2 -translate-x-1/2 w-[260px] h-[260px] sm:w-[500px] sm:h-[500px] bg-orange-600/10 rounded-full blur-[90px] sm:blur-[140px] pointer-events-none -z-10" />
+      <div className="absolute bottom-10 right-1/4 w-[220px] h-[220px] sm:w-[400px] sm:h-[400px] bg-red-600/10 rounded-full blur-[80px] sm:blur-[130px] pointer-events-none -z-10" />
 
       <div className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8">
         

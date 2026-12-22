@@ -41,8 +41,9 @@ export const CanvasBackground: React.FC = () => {
     window.addEventListener('resize', handleResize);
     window.addEventListener('mousemove', handleMouseMove);
 
-    // Floating background particle constellation
-    const particleCount = Math.min(Math.floor((width * height) / 22000), 55);
+    // Fewer particles on compact mobile devices keeps scrolling smooth & saves battery
+    const particleCount =
+      width < 640 ? 22 : Math.min(Math.floor((width * height) / 22000), 55);
     const particles: Particle[] = [];
     const colors = ['#38bdf8', '#7dd3fc', '#bae6fd', '#0ea5e9', '#e0f2fe'];
 
@@ -59,6 +60,10 @@ export const CanvasBackground: React.FC = () => {
     }
 
     const render = () => {
+      if (document.hidden) {
+        animationFrameId = requestAnimationFrame(render);
+        return;
+      }
       ctx.clearRect(0, 0, width, height);
 
       // --- 1. Render Background Particles & Web Connections ---

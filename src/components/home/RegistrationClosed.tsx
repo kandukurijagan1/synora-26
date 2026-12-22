@@ -71,7 +71,7 @@ export const RegistrationClosed: React.FC<RegistrationClosedProps> = ({
         )}
 
         {/* Central Closed Card */}
-        <div className="p-8 sm:p-10 rounded-3xl glass-card border border-red-500/30 shadow-[0_15px_50px_rgba(239,68,68,0.15)] text-center relative overflow-hidden">
+        <div className="p-5 sm:p-10 rounded-3xl glass-card border border-red-500/30 shadow-[0_15px_50px_rgba(239,68,68,0.15)] text-center relative overflow-hidden">
           <div className="w-16 h-16 rounded-full bg-red-500/10 border border-red-500/40 flex items-center justify-center text-3xl mx-auto mb-5 shadow-[0_0_25px_rgba(239,68,68,0.25)]">
             🔒
           </div>
@@ -123,7 +123,7 @@ export const RegistrationClosed: React.FC<RegistrationClosedProps> = ({
             <button
               type="button"
               onClick={onOpenPass}
-              className="px-5 py-2.5 rounded-full text-xs font-bold bg-orange-500 hover:bg-orange-400 text-black shadow-[0_0_15px_rgba(249,115,22,0.4)] transition cursor-pointer whitespace-nowrap"
+              className="w-full sm:w-auto px-5 py-2.5 min-h-[44px] rounded-full text-xs font-bold bg-orange-500 hover:bg-orange-400 text-black shadow-[0_0_15px_rgba(249,115,22,0.4)] transition cursor-pointer shrink-0"
             >
               🪪 Access Digital Pass
             </button>

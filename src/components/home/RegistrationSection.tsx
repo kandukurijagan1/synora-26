@@ -1453,7 +1453,7 @@ export const RegistrationSection: React.FC<RegistrationSectionProps> = ({
           <div className="space-y-6 animate-in fade-in zoom-in-95 duration-500">
             
             {/* 1. Main Celebration & Hero Pass Card */}
-            <div className="p-8 sm:p-10 rounded-3xl glass-card border border-amber-500/40 text-center shadow-[0_20px_60px_rgba(245,158,11,0.25)] relative overflow-hidden">
+            <div className="p-5 sm:p-10 rounded-3xl glass-card border border-amber-500/40 text-center shadow-[0_20px_60px_rgba(245,158,11,0.25)] relative overflow-hidden">
               <div className="absolute top-0 left-0 right-0 h-1 bg-gradient-to-r from-amber-400 via-orange-400 to-red-500 animate-pulse" />
               
               {/* Success Badge with Glowing Ripple Animation */}
@@ -1761,7 +1761,7 @@ export const RegistrationSection: React.FC<RegistrationSectionProps> = ({
               </div>
             </div>
 
-            <div className="p-6 sm:p-8 space-y-6">
+            <div className="p-4 sm:p-8 space-y-6">
               {/* Header */}
               <div className="flex flex-wrap items-start justify-between gap-4 border-b border-white/10 pb-5">
                 <div>
@@ -2406,18 +2406,18 @@ export const RegistrationSection: React.FC<RegistrationSectionProps> = ({
           </div>
         ) : teammateNotice ? (
           /* ==================== TEAMMATE ALREADY REGISTERED NOTICE (NO EDIT / NO PORTAL LOGIN) ==================== */
-          <div className="p-8 sm:p-10 rounded-3xl glass-card border border-amber-500/40 shadow-[0_20px_60px_rgba(0,0,0,0.85)] space-y-5 relative overflow-hidden">
+          <div className="p-5 sm:p-10 rounded-3xl glass-card border border-amber-500/40 shadow-[0_20px_60px_rgba(0,0,0,0.85)] space-y-5 relative overflow-hidden">
             <div className="absolute top-0 left-0 right-0 h-1 bg-gradient-to-r from-amber-500 via-orange-500 to-rose-500" />
             <div className="flex flex-wrap items-start justify-between gap-3">
-              <div className="flex items-center gap-3">
+              <div className="flex items-center gap-3 min-w-0">
                 <div className="w-12 h-12 rounded-2xl bg-amber-500/15 border border-amber-500/35 flex items-center justify-center text-amber-300 shrink-0">
                   <Lock className="w-6 h-6" />
                 </div>
-                <div>
+                <div className="min-w-0">
                   <h3 className="font-display font-extrabold text-xl sm:text-2xl text-white">
                     Already Registered as Team Member
                   </h3>
-                  <p className="text-xs text-gray-300 mt-0.5 font-mono">{verifiedGoogleEmail}</p>
+                  <p className="text-xs text-gray-300 mt-0.5 font-mono break-all">{verifiedGoogleEmail}</p>
                 </div>
               </div>
               <button
@@ -2474,7 +2474,7 @@ export const RegistrationSection: React.FC<RegistrationSectionProps> = ({
           </div>
         ) : !verifiedGoogleEmail ? (
           /* ==================== GOOGLE SIGN-IN GATE BEFORE REGISTRATION ==================== */
-          <div className="p-8 sm:p-10 rounded-3xl glass-card border border-orange-500/40 shadow-[0_20px_60px_rgba(0,0,0,0.85)] text-center space-y-5 relative overflow-hidden">
+          <div className="p-5 sm:p-10 rounded-3xl glass-card border border-orange-500/40 shadow-[0_20px_60px_rgba(0,0,0,0.85)] text-center space-y-5 relative overflow-hidden">
             <div className="absolute top-0 left-0 right-0 h-1 bg-gradient-to-r from-orange-500 via-red-500 to-amber-500" />
             <div className="w-16 h-16 rounded-2xl bg-gradient-to-tr from-orange-600/30 via-red-600/30 to-amber-600/30 border border-orange-500/40 flex items-center justify-center mx-auto shadow-[0_0_30px_rgba(249,115,22,0.3)]">
               <ShieldCheck className="w-8 h-8 text-orange-300" />
@@ -2574,8 +2574,8 @@ export const RegistrationSection: React.FC<RegistrationSectionProps> = ({
             )}
             
             {/* Step Progress Indicators Header */}
-            <div className="p-5 bg-[#0a0518] border-b border-white/10">
-              <div className="flex items-center justify-between max-w-3xl mx-auto relative">
+            <div className="px-3 py-4 sm:p-5 bg-[#0a0518] border-b border-white/10">
+              <div className="flex items-center justify-between gap-1 max-w-3xl mx-auto relative">
                 {stepLabels.map((step) => {
                   const isActive = currentStep === step.num;
                   const isDone = currentStep > step.num;
@@ -2610,7 +2610,7 @@ export const RegistrationSection: React.FC<RegistrationSectionProps> = ({
             </div>
 
             {/* Form Steps Body */}
-            <form onSubmit={handleSubmit} className="p-6 sm:p-10 space-y-6">
+            <form onSubmit={handleSubmit} className="p-4 sm:p-10 space-y-5 sm:space-y-6">
               
               {/* ==================== STEP 1: CATEGORY & TEAM PROFILE (TEAM NAME IS MUST) ==================== */}
               {currentStep === 1 && (
@@ -3403,7 +3403,7 @@ export const RegistrationSection: React.FC<RegistrationSectionProps> = ({
                   <div className="p-4 rounded-2xl bg-white/[0.03] border border-white/10 flex flex-col sm:flex-row items-center justify-between gap-4">
                     <div className="space-y-1 text-center sm:text-left">
                       <div className="text-xs text-gray-400">Official Event UPI ID:</div>
-                      <div className="font-mono font-bold text-base text-orange-400 select-all">
+                      <div className="font-mono font-bold text-base text-orange-400 select-all break-all">
                         9014978716@indus
                       </div>
                       <div className="text-[11px] text-gray-500">Department of Medical Biotechnology / Synora</div>
@@ -3529,22 +3529,22 @@ export const RegistrationSection: React.FC<RegistrationSectionProps> = ({
                   </div>
 
                   {/* Summary Box */}
-                  <div className="p-5 rounded-2xl bg-white/[0.02] border border-white/10 space-y-3 text-xs">
-                    <div className="flex justify-between py-1 border-b border-white/5">
-                      <span className="text-gray-400">Workshop Title:</span>
-                      <span className="font-bold text-white text-right">CRISPR Gene Editing Technologies</span>
+                  <div className="p-4 sm:p-5 rounded-2xl bg-white/[0.02] border border-white/10 space-y-3 text-xs">
+                    <div className="flex flex-col sm:flex-row sm:justify-between gap-0.5 sm:gap-4 py-1 border-b border-white/5">
+                      <span className="text-gray-400 shrink-0">Workshop Title:</span>
+                      <span className="font-bold text-white sm:text-right break-words">CRISPR Gene Editing Technologies</span>
                     </div>
-                    <div className="flex justify-between py-1 border-b border-white/5">
-                      <span className="text-gray-400">Team / Delegate Name:</span>
-                      <span className="font-bold text-orange-300">{teamName}</span>
+                    <div className="flex flex-col sm:flex-row sm:justify-between gap-0.5 sm:gap-4 py-1 border-b border-white/5">
+                      <span className="text-gray-400 shrink-0">Team / Delegate Name:</span>
+                      <span className="font-bold text-orange-300 sm:text-right break-words">{teamName}</span>
                     </div>
-                    <div className="flex justify-between py-1 border-b border-white/5">
-                      <span className="text-gray-400">Sponsor:</span>
-                      <span className="font-bold text-amber-300">IET (Institute of Engineering and Technology)</span>
+                    <div className="flex flex-col sm:flex-row sm:justify-between gap-0.5 sm:gap-4 py-1 border-b border-white/5">
+                      <span className="text-gray-400 shrink-0">Sponsor:</span>
+                      <span className="font-bold text-amber-300 sm:text-right">IET (Institute of Engineering and Technology)</span>
                     </div>
-                    <div className="flex justify-between py-1 border-b border-white/5">
-                      <span className="text-gray-400">Delegate Category:</span>
-                      <span className="font-bold text-orange-300">
+                    <div className="flex flex-col sm:flex-row sm:justify-between gap-0.5 sm:gap-4 py-1 border-b border-white/5">
+                      <span className="text-gray-400 shrink-0">Delegate Category:</span>
+                      <span className="font-bold text-orange-300 sm:text-right">
                         {collegeType === 'internal'
                           ? 'SIMATS Student Delegate (100% Fee Exemption · ₹0)'
                           : participantCategory === 'faculty'
@@ -3552,22 +3552,22 @@ export const RegistrationSection: React.FC<RegistrationSectionProps> = ({
                           : 'Student Delegate (₹200/person)'}
                       </span>
                     </div>
-                    <div className="flex justify-between py-1 border-b border-white/5">
-                      <span className="text-gray-400">Institution:</span>
-                      <span className="font-bold text-white">{collegeName} ({collegeType === 'internal' ? 'SIMATS Internal' : 'External'})</span>
+                    <div className="flex flex-col sm:flex-row sm:justify-between gap-0.5 sm:gap-4 py-1 border-b border-white/5">
+                      <span className="text-gray-400 shrink-0">Institution:</span>
+                      <span className="font-bold text-white sm:text-right break-words">{collegeName} ({collegeType === 'internal' ? 'SIMATS Internal' : 'External'})</span>
                     </div>
 
                     {collegeType === 'internal' && (
                       <div className="py-2 border-b border-white/5 bg-orange-950/30 px-3 rounded-lg flex flex-col sm:flex-row justify-between gap-1">
                         <span className="text-orange-300 font-bold">🏛️ SIMATS Student Reg No:</span>
-                        <span className="font-mono font-bold text-white">{internalRegNo || 'N/A'} (ID Card: {collegeIdCardName ? 'Attached' : 'Pending'})</span>
+                        <span className="font-mono font-bold text-white break-all">{internalRegNo || 'N/A'} (ID Card: {collegeIdCardName ? 'Attached' : 'Pending'})</span>
                       </div>
                     )}
 
                     {/* Team Leader Line */}
                     <div className="py-2 border-b border-white/5 bg-orange-950/20 px-3 rounded-lg">
                       <div className="font-bold text-orange-300 mb-0.5">👤 Team Leader:</div>
-                      <div className="text-gray-200">{leaderName} · 📞 {leaderPhone} · ✉️ {leaderEmail}</div>
+                      <div className="text-gray-200 break-anywhere">{leaderName} · 📞 {leaderPhone} · ✉️ {leaderEmail}</div>
                       <div className="text-[11px] text-gray-400">{leaderDesignation}</div>
                     </div>
 
@@ -3575,38 +3575,38 @@ export const RegistrationSection: React.FC<RegistrationSectionProps> = ({
                     {hasMember1 && (
                       <div className="py-1.5 border-b border-white/5 px-3">
                         <div className="font-bold text-red-300 mb-0.5">👤 Member 2:</div>
-                        <div className="text-gray-200">{member1Name} · 📞 {member1Phone} · ✉️ {member1Email}</div>
+                        <div className="text-gray-200 break-anywhere">{member1Name} · 📞 {member1Phone} · ✉️ {member1Email}</div>
                         <div className="text-[11px] text-gray-400">{member1Year}</div>
                       </div>
                     )}
                     {hasMember2 && (
                       <div className="py-1.5 border-b border-white/5 px-3">
                         <div className="font-bold text-orange-300 mb-0.5">👤 Member 3:</div>
-                        <div className="text-gray-200">{member2Name} · 📞 {member2Phone} · ✉️ {member2Email}</div>
+                        <div className="text-gray-200 break-anywhere">{member2Name} · 📞 {member2Phone} · ✉️ {member2Email}</div>
                         <div className="text-[11px] text-gray-400">{member2Year}</div>
                       </div>
                     )}
                     {hasMember3 && (
                       <div className="py-1.5 border-b border-white/5 px-3">
                         <div className="font-bold text-pink-300 mb-0.5">👤 Member 4:</div>
-                        <div className="text-gray-200">{member3Name} · 📞 {member3Phone} · ✉️ {member3Email}</div>
+                        <div className="text-gray-200 break-anywhere">{member3Name} · 📞 {member3Phone} · ✉️ {member3Email}</div>
                         <div className="text-[11px] text-gray-400">{member3Year}</div>
                       </div>
                     )}
 
-                    <div className="flex justify-between py-1 border-b border-white/5">
-                      <span className="text-gray-400">Venue & Date:</span>
-                      <span className="font-bold text-red-300">RB Seminar Hall · November 20, 2026 (09:00 AM)</span>
+                    <div className="flex flex-col sm:flex-row sm:justify-between gap-0.5 sm:gap-4 py-1 border-b border-white/5">
+                      <span className="text-gray-400 shrink-0">Venue & Date:</span>
+                      <span className="font-bold text-red-300 sm:text-right">RB Seminar Hall · November 20, 2026 (09:00 AM)</span>
                     </div>
-                    <div className="flex justify-between py-1 border-b border-white/5">
-                      <span className="text-gray-400">Total Delegates / Amount:</span>
-                      <span className="font-bold text-amber-400">
+                    <div className="flex flex-col sm:flex-row sm:justify-between gap-0.5 sm:gap-4 py-1 border-b border-white/5">
+                      <span className="text-gray-400 shrink-0">Total Delegates / Amount:</span>
+                      <span className="font-bold text-amber-400 sm:text-right">
                         {collegeType === 'internal' ? `${totalDelegates} Delegate(s) · Free Entry (₹0)` : `${totalDelegates} Delegate(s) · ₹${totalFee}`}
                       </span>
                     </div>
-                    <div className="flex justify-between py-1">
-                      <span className="text-gray-400">{collegeType === 'internal' ? 'Verification Status:' : 'UPI Ref / UTR ID:'}</span>
-                      <span className="font-mono font-bold text-orange-400">
+                    <div className="flex flex-col sm:flex-row sm:justify-between gap-0.5 sm:gap-4 py-1">
+                      <span className="text-gray-400 shrink-0">{collegeType === 'internal' ? 'Verification Status:' : 'UPI Ref / UTR ID:'}</span>
+                      <span className="font-mono font-bold text-orange-400 sm:text-right break-all">
                         {collegeType === 'internal' ? `SIMATS-VERIFIED (${internalRegNo})` : txnId}
                       </span>
                     </div>
@@ -3647,23 +3647,23 @@ export const RegistrationSection: React.FC<RegistrationSectionProps> = ({
               )}
 
               {/* Navigation Actions */}
-              <div className="flex items-center justify-between pt-4 border-t border-white/10">
+              <div className="flex flex-col-reverse sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-3 pt-4 border-t border-white/10">
                 {currentStep > 1 ? (
                   <button
                     type="button"
                     onClick={prevStep}
-                    className="px-5 py-2.5 rounded-full text-xs font-semibold bg-white/5 hover:bg-white/10 text-gray-300 border border-white/10 transition flex items-center gap-1.5 cursor-pointer"
+                    className="w-full sm:w-auto justify-center min-h-[44px] px-5 py-2.5 rounded-full text-xs font-semibold bg-white/5 hover:bg-white/10 text-gray-300 border border-white/10 transition flex items-center gap-1.5 cursor-pointer"
                   >
                     <ArrowLeft className="w-4 h-4" />
                     <span>Previous</span>
                   </button>
-                ) : <div />}
+                ) : <div className="hidden sm:block" />}
 
                 {currentStep < 5 ? (
                   <button
                     type="button"
                     onClick={nextStep}
-                    className="px-6 py-2.5 rounded-full font-bold text-xs bg-gradient-to-r from-red-600 to-orange-600 hover:from-red-500 hover:to-orange-500 text-white shadow-[0_0_15px_rgba(249,115,22,0.3)] transition flex items-center gap-1.5 cursor-pointer"
+                    className="w-full sm:w-auto justify-center min-h-[44px] px-6 py-2.5 rounded-full font-bold text-xs bg-gradient-to-r from-red-600 to-orange-600 hover:from-red-500 hover:to-orange-500 text-white shadow-[0_0_15px_rgba(249,115,22,0.3)] transition flex items-center gap-1.5 cursor-pointer"
                   >
                     <span>Next Step</span>
                     <ArrowRight className="w-4 h-4" />
@@ -3672,7 +3672,7 @@ export const RegistrationSection: React.FC<RegistrationSectionProps> = ({
                   <button
                     type="submit"
                     disabled={isSubmitting || !termsAccepted}
-                    className="px-8 py-3 rounded-full font-bold text-sm bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-400 hover:to-orange-400 text-black shadow-[0_0_20px_rgba(245,158,11,0.4)] disabled:opacity-50 transition flex items-center gap-2 cursor-pointer"
+                    className="w-full sm:w-auto justify-center min-h-[46px] px-6 sm:px-8 py-3 rounded-full font-bold text-sm bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-400 hover:to-orange-400 text-black shadow-[0_0_20px_rgba(245,158,11,0.4)] disabled:opacity-50 transition flex items-center gap-2 cursor-pointer"
                   >
                     {isSubmitting ? (
                       <>

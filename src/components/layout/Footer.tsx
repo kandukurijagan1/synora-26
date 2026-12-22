@@ -10,7 +10,7 @@ interface FooterProps {
 
 export const Footer: React.FC<FooterProps> = ({ onOpenTerms, onOpenPass, onOpenOrganizer }) => {
   return (
-    <footer className="border-t border-white/10 bg-[#060211] text-gray-400 py-12 relative z-10">
+    <footer className="border-t border-white/10 bg-[#060211] text-gray-400 pt-10 pb-[max(5.25rem,calc(env(safe-area-inset-bottom)+4.5rem))] sm:py-12 relative z-10">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 text-center">
         {/* Brand */}
         <div className="flex items-center justify-center gap-3 mb-4">
@@ -36,7 +36,7 @@ export const Footer: React.FC<FooterProps> = ({ onOpenTerms, onOpenPass, onOpenO
         </p>
 
         {/* Quick Footer Links */}
-        <div className="flex flex-wrap items-center justify-center gap-6 text-xs text-gray-400 mb-6">
+        <div className="flex flex-wrap items-center justify-center gap-x-5 gap-y-3 text-xs text-gray-400 mb-6">
           <a
             href="#register"
             onClick={(e) => {

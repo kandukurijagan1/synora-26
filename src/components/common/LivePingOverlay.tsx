@@ -21,7 +21,7 @@ export const LivePingOverlay: React.FC<LivePingOverlayProps> = ({
 
   return (
     <div
-      className="fixed bottom-4 left-4 right-4 sm:left-auto sm:right-5 sm:bottom-5 z-[120] flex flex-col gap-2.5 sm:max-w-sm pointer-events-none"
+      className="fixed bottom-[max(4.75rem,calc(env(safe-area-inset-bottom)+4rem))] left-3 right-3 sm:left-auto sm:right-5 sm:bottom-5 z-[120] flex flex-col gap-2.5 sm:max-w-sm pointer-events-none"
       role="status"
       aria-live="polite"
     >

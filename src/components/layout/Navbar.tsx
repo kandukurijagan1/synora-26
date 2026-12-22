@@ -70,11 +70,11 @@ export const Navbar: React.FC<NavbarProps> = ({
       <header
         className={`fixed top-0 left-0 right-0 z-50 transition-all duration-300 ${
           isScrolled
-            ? 'bg-stone-900/90 backdrop-blur-md border-b border-white/10 shadow-lg shadow-red-950/20 py-3'
-            : 'bg-transparent py-5'
+            ? 'bg-stone-900/90 backdrop-blur-md border-b border-white/10 shadow-lg shadow-red-950/20 py-2.5 sm:py-3'
+            : 'bg-transparent py-3.5 sm:py-5'
         }`}
       >
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex items-center justify-between">
+        <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 flex items-center justify-between gap-2">
           {/* Logo & Title */}
           <button
             type="button"
@@ -82,24 +82,24 @@ export const Navbar: React.FC<NavbarProps> = ({
               soundFX.playClick();
               onNavigateHome();
             }}
-            className="flex items-center gap-3 group text-left cursor-pointer"
+            className="flex items-center gap-2.5 sm:gap-3 group text-left cursor-pointer min-w-0 flex-1 md:flex-initial"
           >
-            <div className="relative">
+            <div className="relative shrink-0">
               <div className="absolute -inset-1 rounded-full bg-gradient-to-r from-red-600 to-orange-500 opacity-60 group-hover:opacity-100 blur transition duration-300" />
               <img
                 src="./logo.jpg"
                 alt="CRISPR Logo"
-                className="relative w-9 h-9 rounded-full object-cover border border-orange-400/80 shadow-[0_0_10px_rgba(249,115,22,0.4)]"
+                className="relative w-8 h-8 sm:w-9 sm:h-9 rounded-full object-cover border border-orange-400/80 shadow-[0_0_10px_rgba(249,115,22,0.4)]"
                 onError={(e) => {
                   (e.target as HTMLElement).style.display = 'none';
                 }}
               />
             </div>
-            <div>
-              <span className="font-display font-extrabold text-lg tracking-tight text-white flex items-center">
+            <div className="min-w-0">
+              <span className="font-display font-extrabold text-base sm:text-lg tracking-tight text-white flex items-center leading-tight">
                 CRISPR<span className="text-orange-400 ml-1">'26</span>
               </span>
-              <span className="text-[10px] text-gray-400 font-medium block leading-none -mt-0.5">
+              <span className="text-[10px] text-gray-400 font-medium block leading-tight truncate max-w-[165px] sm:max-w-[260px] md:max-w-none">
                 {EVENT_DETAILS.department} · {EVENT_DETAILS.institution}
               </span>
             </div>
@@ -181,7 +181,7 @@ export const Navbar: React.FC<NavbarProps> = ({
           </div>
 
           {/* Mobile Hamburger & Controls */}
-          <div className="flex md:hidden items-center gap-2">
+          <div className="flex md:hidden items-center gap-1.5 sm:gap-2 shrink-0">
             {onOpenOrganizer && (
               <button
                 type="button"
@@ -189,7 +189,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                   soundFX.playClick();
                   onOpenOrganizer();
                 }}
-                className="p-2 rounded-full bg-red-950/40 border border-red-500/40 text-red-300 cursor-pointer"
+                className="w-10 h-10 flex items-center justify-center rounded-full bg-red-950/40 border border-red-500/40 text-red-300 cursor-pointer"
                 aria-label="Organizer Desk"
                 title="Organizer Desk"
               >
@@ -204,15 +204,15 @@ export const Navbar: React.FC<NavbarProps> = ({
                   soundFX.playClick();
                   onOpenTeam();
                 }}
-                className={`px-3 py-2 rounded-full text-xs font-semibold transition flex items-center gap-1.5 cursor-pointer ${
+                className={`w-10 h-10 flex items-center justify-center rounded-full text-xs font-semibold transition cursor-pointer ${
                   activeView === 'team'
                     ? 'bg-cyan-500 text-slate-950 font-bold'
                     : 'bg-white/[0.04] hover:bg-white/[0.08] text-cyan-300 border border-cyan-500/30'
                 }`}
+                aria-label="Team Portal"
                 title="Team Portal: Problem Statement & Certificates"
               >
-                <Users className="w-3.5 h-3.5 text-cyan-400" />
-                <span>Team Portal</span>
+                <Users className="w-4 h-4 text-cyan-400" />
               </button>
             )}
 
@@ -222,7 +222,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                 soundFX.playClick();
                 onOpenPass();
               }}
-              className="p-2 rounded-full bg-white/5 border border-white/10 text-orange-400 cursor-pointer"
+              className="w-10 h-10 flex items-center justify-center rounded-full bg-white/5 border border-white/10 text-orange-400 cursor-pointer"
               aria-label="Open Entry Pass"
             >
               <Ticket className="w-4 h-4" />
@@ -231,8 +231,9 @@ export const Navbar: React.FC<NavbarProps> = ({
             <button
               type="button"
               onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
-              className="p-2 rounded-full bg-white/5 border border-white/10 text-gray-200 hover:text-white cursor-pointer"
+              className="w-10 h-10 flex items-center justify-center rounded-full bg-white/5 border border-white/10 text-gray-200 hover:text-white cursor-pointer"
               aria-label="Toggle mobile menu"
+              aria-expanded={mobileMenuOpen}
             >
               {mobileMenuOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
             </button>
@@ -241,13 +242,13 @@ export const Navbar: React.FC<NavbarProps> = ({
 
         {/* Mobile Dropdown Menu */}
         {mobileMenuOpen && (
-          <div className="md:hidden px-4 pt-3 pb-6 bg-[#090514]/95 backdrop-blur-xl border-b border-white/10 mt-2 space-y-1.5 animate-in slide-in-from-top-2 duration-200">
+          <div className="md:hidden px-4 pt-3 pb-[max(1.25rem,env(safe-area-inset-bottom))] bg-[#090514]/95 backdrop-blur-xl border-b border-white/10 mt-2 space-y-1.5 max-h-[calc(100dvh-68px)] overflow-y-auto overscroll-contain animate-in slide-in-from-top-2 duration-200">
             {navLinks.map((link) => (
               <button
                 key={link.href}
                 type="button"
                 onClick={() => handleLinkClick(link.href)}
-                className="w-full text-left px-4 py-2.5 rounded-xl text-xs font-semibold text-gray-300 hover:text-white hover:bg-white/5 transition cursor-pointer block"
+                className="w-full text-left px-4 py-3 min-h-[44px] rounded-xl text-sm font-semibold text-gray-200 hover:text-white hover:bg-white/5 transition cursor-pointer block"
               >
                 {link.label}
               </button>

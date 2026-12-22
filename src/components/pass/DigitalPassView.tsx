@@ -580,10 +580,10 @@ export const DigitalPassView: React.FC<DigitalPassViewProps> = ({
   };
 
   return (
-    <section className="min-h-screen pt-28 pb-20 px-4 sm:px-6 lg:px-8 relative overflow-hidden">
+    <section className="min-h-[100svh] pt-24 sm:pt-28 pb-16 sm:pb-20 px-3 sm:px-6 lg:px-8 relative overflow-hidden">
       {/* Background Ambience */}
-      <div className="absolute top-1/4 left-1/2 -translate-x-1/2 w-[750px] h-[750px] bg-sky-400/20 rounded-full blur-[140px] pointer-events-none" />
-      <div className="absolute top-1/2 right-1/4 w-[500px] h-[500px] bg-cyan-400/20 rounded-full blur-[120px] pointer-events-none" />
+      <div className="absolute top-1/4 left-1/2 -translate-x-1/2 w-[320px] h-[320px] sm:w-[750px] sm:h-[750px] bg-sky-400/20 rounded-full blur-[90px] sm:blur-[140px] pointer-events-none" />
+      <div className="absolute top-1/2 right-1/4 w-[240px] h-[240px] sm:w-[500px] sm:h-[500px] bg-cyan-400/20 rounded-full blur-[80px] sm:blur-[120px] pointer-events-none" />
 
       <div className="max-w-4xl mx-auto relative z-10">
         {/* Navigation Back */}
@@ -607,7 +607,7 @@ export const DigitalPassView: React.FC<DigitalPassViewProps> = ({
             <ShieldCheck className="w-4 h-4 text-amber-400" />
             <span>DUAL-FACTOR VERIFIED QUANTUM PASS</span>
           </div>
-          <h1 className="font-display font-black text-3xl sm:text-5xl text-white tracking-tight">
+          <h1 className="font-display font-black text-2xl sm:text-5xl text-white tracking-tight leading-tight">
             CRISPR '26 <span className="grad-text">Digital Delegate Pass</span>
           </h1>
           <p className="text-gray-400 text-xs sm:text-sm mt-2 max-w-xl mx-auto">
@@ -687,7 +687,7 @@ export const DigitalPassView: React.FC<DigitalPassViewProps> = ({
               <button
                 type="submit"
                 disabled={loading || lockoutTimer > 0}
-                className="px-6 py-2.5 rounded-full font-bold text-xs sm:text-sm bg-gradient-to-r from-red-600 to-orange-600 hover:from-red-500 hover:to-orange-500 text-white shadow-[0_0_20px_rgba(124,58,237,0.4)] border border-orange-400/40 transition flex items-center gap-2 cursor-pointer disabled:opacity-50"
+                className="w-full sm:w-auto justify-center min-h-[44px] px-6 py-2.5 rounded-full font-bold text-xs sm:text-sm bg-gradient-to-r from-red-600 to-orange-600 hover:from-red-500 hover:to-orange-500 text-white shadow-[0_0_20px_rgba(124,58,237,0.4)] border border-orange-400/40 transition flex items-center gap-2 cursor-pointer disabled:opacity-50"
               >
                 {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Search className="w-4 h-4" />}
                 <span>{loading ? 'Verifying Credentials...' : 'Lookup Entry Pass'}</span>
@@ -732,9 +732,9 @@ export const DigitalPassView: React.FC<DigitalPassViewProps> = ({
               </div>
 
               {/* Theme Pill Picker */}
-              <div className="flex items-center gap-1.5 bg-white/5 p-1 rounded-full border border-white/10 text-xs">
-                <Palette className="w-3.5 h-3.5 text-gray-400 ml-2" />
-                <span className="text-gray-400 text-[11px] mr-1">Card Theme:</span>
+              <div className="flex flex-wrap items-center justify-center sm:justify-start gap-1.5 bg-white/5 p-1 rounded-2xl sm:rounded-full border border-white/10 text-xs max-w-full">
+                <Palette className="w-3.5 h-3.5 text-gray-400 ml-2 hidden sm:inline" />
+                <span className="text-gray-400 text-[11px] mr-1 hidden sm:inline">Card Theme:</span>
                 {[
                   { id: 'cyan', label: 'Neon' },
                   { id: 'emerald', label: 'Biolab' },
@@ -769,7 +769,7 @@ export const DigitalPassView: React.FC<DigitalPassViewProps> = ({
                 transform: `perspective(1200px) rotateX(${tilt.rotateX}deg) rotateY(${tilt.rotateY}deg)`,
                 transition: 'transform 0.15s ease-out'
               }}
-              className="relative glass-card rounded-3xl p-6 sm:p-10 border border-orange-400/40 shadow-[0_0_60px_rgba(249,115,22,0.25)] bg-gradient-to-br from-[#0c0524] via-[#070316] to-[#020b18] overflow-hidden min-h-[380px]"
+              className="relative glass-card rounded-2xl sm:rounded-3xl p-4 sm:p-10 border border-orange-400/40 shadow-[0_0_60px_rgba(249,115,22,0.25)] bg-gradient-to-br from-[#0c0524] via-[#070316] to-[#020b18] overflow-hidden sm:min-h-[380px]"
             >
               {/* Dynamic Holographic Glare */}
               <div
@@ -892,8 +892,8 @@ export const DigitalPassView: React.FC<DigitalPassViewProps> = ({
                         </div>
 
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs text-gray-400 font-mono">
-                          <div>Email: <span className="text-gray-200">{maskEmail(ticket.leaderEmail)}</span></div>
-                          <div>Phone: <span className="text-gray-200">{maskPhone(ticket.leaderPhone)}</span></div>
+                          <div className="break-anywhere">Email: <span className="text-gray-200">{maskEmail(ticket.leaderEmail)}</span></div>
+                          <div className="break-anywhere">Phone: <span className="text-gray-200">{maskPhone(ticket.leaderPhone)}</span></div>
                         </div>
 
                         {ticket.members && (Array.isArray(ticket.members) ? ticket.members.length > 0 : Boolean(ticket.members)) && (
@@ -960,12 +960,12 @@ export const DigitalPassView: React.FC<DigitalPassViewProps> = ({
               ) : (
                 /* CARD BACK VIEW */
                 <div className="space-y-6">
-                  <div className="flex items-center justify-between pb-4 border-b border-white/10">
+                  <div className="flex flex-wrap items-center justify-between gap-2 pb-4 border-b border-white/10">
                     <div className="text-xs font-bold text-white flex items-center gap-1.5">
-                      <Layers className="w-4 h-4 text-red-400" />
+                      <Layers className="w-4 h-4 text-red-400 shrink-0" />
                       <span>DELEGATE VENUE LOGISTICS & ACCESS PASS</span>
                     </div>
-                    <span className="text-xs font-mono text-orange-300">ID: {ticket.teamId}</span>
+                    <span className="text-xs font-mono text-orange-300 break-anywhere">ID: {ticket.teamId}</span>
                   </div>
 
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
@@ -1005,13 +1005,13 @@ export const DigitalPassView: React.FC<DigitalPassViewProps> = ({
               )}
 
               {/* Pass Action Toolbar (Google Calendar & Reminders FIRST) */}
-              <div className="mt-8 pt-6 border-t border-white/10 flex flex-wrap items-center justify-between gap-3">
-                <div className="flex flex-wrap items-center gap-2">
+              <div className="mt-6 sm:mt-8 pt-5 sm:pt-6 border-t border-white/10 flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center justify-between gap-2.5 sm:gap-3">
+                <div className="flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center gap-2">
                   <a
                     href={getPassGoogleCalendarUrl()}
                     target="_blank"
                     rel="noreferrer"
-                    className="px-4 py-2.5 rounded-xl font-bold text-xs bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-400 text-black shadow-[0_0_20px_rgba(245,158,11,0.3)] transition flex items-center gap-2 cursor-pointer"
+                    className="px-4 py-2.5 min-h-[44px] rounded-xl font-bold text-xs bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-400 text-black shadow-[0_0_20px_rgba(245,158,11,0.3)] transition flex items-center justify-center gap-2 cursor-pointer"
                   >
                     <Calendar className="w-4 h-4" />
                     <span>Google Cal</span>
@@ -1020,19 +1020,19 @@ export const DigitalPassView: React.FC<DigitalPassViewProps> = ({
                   <button
                     type="button"
                     onClick={downloadIcsCalendar}
-                    className="px-3.5 py-2.5 rounded-xl font-semibold text-xs bg-orange-500/15 hover:bg-orange-500/25 text-orange-200 border border-orange-400/40 transition flex items-center gap-1.5 cursor-pointer"
+                    className="px-3.5 py-2.5 min-h-[44px] rounded-xl font-semibold text-xs bg-orange-500/15 hover:bg-orange-500/25 text-orange-200 border border-orange-400/40 transition flex items-center justify-center gap-1.5 cursor-pointer"
                     title="Includes automatic Day-Before + 6:00 AM event-day reminders"
                   >
                     <span>.ICS (Day Before + 6 AM Alert)</span>
                   </button>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-2.5">
+                <div className="flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center gap-2 sm:gap-2.5">
                   <button
                     type="button"
                     disabled={ticket.collegeType !== 'internal' && ticket.paymentStatus === 'rejected'}
                     onClick={downloadPDF}
-                    className="px-4 py-2.5 rounded-xl font-bold text-xs bg-white/10 hover:bg-white/15 text-white border border-white/15 transition flex items-center gap-2 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                    className="px-4 py-2.5 min-h-[44px] rounded-xl font-bold text-xs bg-white/10 hover:bg-white/15 text-white border border-white/15 transition flex items-center justify-center gap-2 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                   >
                     <Download className="w-4 h-4 text-amber-400" />
                     <span>Download A6 PDF Badge</span>
@@ -1042,7 +1042,7 @@ export const DigitalPassView: React.FC<DigitalPassViewProps> = ({
                     type="button"
                     disabled={ticket.collegeType !== 'internal' && ticket.paymentStatus === 'rejected'}
                     onClick={downloadSocialCard}
-                    className="px-4 py-2.5 rounded-xl font-bold text-xs bg-red-600/30 hover:bg-red-600/50 text-red-200 border border-red-400/40 transition flex items-center gap-2 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                    className="px-4 py-2.5 min-h-[44px] rounded-xl font-bold text-xs bg-red-600/30 hover:bg-red-600/50 text-red-200 border border-red-400/40 transition flex items-center justify-center gap-2 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                   >
                     <Share2 className="w-4 h-4 text-red-300" />
                     <span>Share Attending Card (PNG)</span>

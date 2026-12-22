@@ -1765,7 +1765,7 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
   );
 
   return (
-    <div className="min-h-screen bg-gradient-to-br from-[#2c0606] via-[#450a0a] to-[#1a0303] text-stone-100 pt-16 pb-16 px-4 sm:px-6 lg:px-8 relative z-10">
+    <div className="min-h-[100svh] bg-gradient-to-br from-[#2c0606] via-[#450a0a] to-[#1a0303] text-stone-100 pt-6 sm:pt-12 pb-[max(5rem,env(safe-area-inset-bottom))] px-3 sm:px-6 lg:px-8 relative z-10 overflow-x-clip">
       <div className="max-w-7xl mx-auto">
         
         {/* ==================== LOGIN SCREEN (IF NOT LOGGED IN) ==================== */}
@@ -2066,10 +2066,10 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
                 >
                   <ArrowLeft className="w-4 h-4" />
                 </button>
-                <div>
+                <div className="min-w-0">
                   <div className="flex flex-wrap items-center gap-2">
-                    <span className="w-2.5 h-2.5 rounded-full bg-amber-400 animate-pulse" />
-                    <h1 className="font-display font-extrabold text-xl text-white flex items-center gap-2">
+                    <span className="w-2.5 h-2.5 rounded-full bg-amber-400 animate-pulse shrink-0" />
+                    <h1 className="font-display font-extrabold text-base sm:text-xl text-white flex flex-wrap items-center gap-2 leading-snug">
                       <span>CRISPR '26 Organizer &amp; Attendance Desk</span>
                       <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase bg-gradient-to-r from-orange-500/20 to-red-500/20 text-orange-300 border border-orange-500/40 font-mono">
                         Live Desk
@@ -2422,7 +2422,7 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
                 </div>
 
                 {/* Primary Category Filter Tabs */}
-                <div className="flex flex-wrap items-center gap-1.5 w-full md:w-auto">
+                <div className="flex flex-nowrap mobile-scroll-x sm:flex-wrap items-center gap-1.5 w-full md:w-auto pb-1 sm:pb-0 [&>button]:shrink-0 [&>button]:whitespace-nowrap">
                   {canViewAttendance && (
                     <>
                       <button
@@ -3225,8 +3225,8 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
 
             {/* Floating Bulk Action Bar (Docked at bottom when rows are selected) */}
             {selectedTeamIds.length > 0 && (
-              <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-40 animate-in slide-in-from-bottom-5 duration-300">
-                <div className="bg-stone-900/95 backdrop-blur-xl border border-orange-500/50 rounded-2xl px-5 py-3 shadow-[0_15px_50px_rgba(249,115,22,0.3)] flex flex-wrap items-center gap-3">
+              <div className="fixed bottom-[max(1rem,env(safe-area-inset-bottom))] inset-x-3 sm:inset-x-auto sm:left-1/2 sm:-translate-x-1/2 z-40 animate-in slide-in-from-bottom-5 duration-300">
+                <div className="bg-stone-900/95 backdrop-blur-xl border border-orange-500/50 rounded-2xl px-3.5 py-2.5 sm:px-5 sm:py-3 shadow-[0_15px_50px_rgba(249,115,22,0.3)] flex flex-wrap items-center justify-center sm:justify-start gap-2 sm:gap-3">
                   <div className="flex items-center gap-2 border-r border-stone-700 pr-3 text-xs">
                     <span className="w-2.5 h-2.5 rounded-full bg-orange-400 animate-pulse" />
                     <span className="font-bold text-white">{selectedTeamIds.length} Teams Selected</span>
@@ -3288,8 +3288,8 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
 
         {/* ==================== CAMERA QR SCANNER MODAL ==================== */}
         {isScannerOpen && (
-          <div className="fixed inset-0 z-[999] flex items-center justify-center p-3 sm:p-4 bg-stone-950/85 backdrop-blur-xl animate-in fade-in duration-200">
-            <div className="bg-stone-900/95 border border-orange-500/40 rounded-3xl max-w-md w-full p-5 sm:p-6 shadow-[0_20px_70px_rgba(249,115,22,0.25)] space-y-4 max-h-[95vh] overflow-y-auto">
+          <div className="fixed inset-0 z-[999] flex items-center justify-center p-2.5 sm:p-4 bg-stone-950/85 backdrop-blur-xl animate-in fade-in duration-200">
+            <div className="bg-stone-900/95 border border-orange-500/40 rounded-2xl sm:rounded-3xl max-w-md w-full p-4 sm:p-6 shadow-[0_20px_70px_rgba(249,115,22,0.25)] space-y-3.5 sm:space-y-4 max-h-[92dvh] overflow-y-auto overscroll-contain pb-[max(1rem,env(safe-area-inset-bottom))]">
               
               {/* Header */}
               <div className="flex items-center justify-between border-b border-stone-800 pb-3">
@@ -3368,7 +3368,7 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
               </div>
 
               {/* Viewfinder Viewport Container */}
-              <div className="relative w-full aspect-square max-w-[320px] mx-auto rounded-3xl overflow-hidden bg-stone-950 border border-orange-500/30 shadow-[inset_0_0_20px_rgba(0,0,0,0.8)] flex items-center justify-center">
+              <div className="relative w-full aspect-square max-w-[260px] sm:max-w-[320px] mx-auto rounded-2xl sm:rounded-3xl overflow-hidden bg-stone-950 border border-orange-500/30 shadow-[inset_0_0_20px_rgba(0,0,0,0.8)] flex items-center justify-center">
                 
                 {/* Futuristic HUD Corner Brackets */}
                 <div className="absolute top-3 left-3 w-5 h-5 border-t-2 border-l-2 border-orange-400 rounded-tl-lg pointer-events-none z-10 shadow-[0_0_8px_#f97316]" />
@@ -3842,7 +3842,7 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
         {/* ==================== TEAM FULL DETAILS MODAL ==================== */}
         {isDetailModalOpen && selectedTeam && (
           <div className="fixed inset-0 z-[999] flex items-center justify-center p-4 bg-stone-950/80 backdrop-blur-md animate-in fade-in duration-200">
-            <div className="bg-stone-900 border border-red-500/40 rounded-3xl max-w-2xl w-full p-6 sm:p-8 shadow-[0_20px_60px_rgba(239,68,68,0.3)] space-y-5 max-h-[90vh] overflow-y-auto">
+            <div className="bg-stone-900 border border-red-500/40 rounded-2xl sm:rounded-3xl max-w-2xl w-full p-4 sm:p-8 shadow-[0_20px_60px_rgba(239,68,68,0.3)] space-y-5 max-h-[92dvh] overflow-y-auto overscroll-contain">
               
               {/* Header */}
               <div className="flex items-start justify-between border-b border-stone-700 pb-4">
@@ -4572,7 +4572,7 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
         {/* ==================== GOOGLE APPS SCRIPT BACKEND SETUP MODAL ==================== */}
         {isAppsScriptModalOpen && (
           <div className="fixed inset-0 z-[999] flex items-center justify-center p-4 bg-stone-950/80 backdrop-blur-md animate-in fade-in duration-200">
-            <div className="bg-stone-900 border border-red-500/40 rounded-3xl max-w-4xl w-full p-6 sm:p-8 shadow-[0_20px_60px_rgba(239,68,68,0.3)] space-y-6 max-h-[92vh] overflow-y-auto">
+            <div className="bg-stone-900 border border-red-500/40 rounded-2xl sm:rounded-3xl max-w-4xl w-full p-4 sm:p-8 shadow-[0_20px_60px_rgba(239,68,68,0.3)] space-y-6 max-h-[92dvh] overflow-y-auto overscroll-contain">
               
               {/* Header */}
               <div className="flex items-start justify-between border-b border-stone-700 pb-4">
@@ -4712,7 +4712,7 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
         {/* ==================== ACTIVITY & AUDIT LOG MODAL ==================== */}
         {isAuditLogModalOpen && (
           <div className="fixed inset-0 z-[999] flex items-center justify-center p-4 bg-stone-950/80 backdrop-blur-md animate-in fade-in duration-200">
-            <div className="bg-stone-900 border border-orange-500/40 rounded-3xl max-w-3xl w-full p-6 sm:p-8 shadow-[0_20px_60px_rgba(249,115,22,0.3)] space-y-5 max-h-[90vh] overflow-y-auto">
+            <div className="bg-stone-900 border border-orange-500/40 rounded-2xl sm:rounded-3xl max-w-3xl w-full p-4 sm:p-8 shadow-[0_20px_60px_rgba(249,115,22,0.3)] space-y-5 max-h-[92dvh] overflow-y-auto overscroll-contain">
               
               {/* Header */}
               <div className="flex items-start justify-between border-b border-stone-700 pb-4">
@@ -4902,7 +4902,7 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
         {/* ==================== AUTHORIZED ORGANIZERS MODAL ==================== */}
         {isOrganizersModalOpen && (
           <div className="fixed inset-0 z-[999] flex items-center justify-center p-4 bg-stone-950/80 backdrop-blur-md animate-in fade-in duration-200">
-            <div className="bg-stone-900 border border-amber-500/40 rounded-3xl max-w-2xl w-full p-6 sm:p-8 shadow-[0_20px_60px_rgba(245,158,11,0.3)] space-y-6 max-h-[90vh] flex flex-col">
+            <div className="bg-stone-900 border border-amber-500/40 rounded-2xl sm:rounded-3xl max-w-2xl w-full p-4 sm:p-8 shadow-[0_20px_60px_rgba(245,158,11,0.3)] space-y-6 max-h-[92dvh] flex flex-col">
               
               {/* Header */}
               <div className="flex items-start justify-between border-b border-stone-700 pb-4 shrink-0">

@@ -446,7 +446,7 @@ export const FAQ: React.FC<FaqProps> = ({ onOpenTerms }) => {
               soundFX.playClick();
               onOpenTerms();
             }}
-            className="px-6 py-3 rounded-full text-xs font-bold bg-red-600/30 hover:bg-red-600/50 text-red-200 border border-red-400/40 transition whitespace-nowrap cursor-pointer shadow-[0_0_15px_rgba(139,92,246,0.3)]"
+            className="w-full sm:w-auto min-h-[44px] px-6 py-3 rounded-full text-xs font-bold bg-red-600/30 hover:bg-red-600/50 text-red-200 border border-red-400/40 transition cursor-pointer shadow-[0_0_15px_rgba(139,92,246,0.3)] shrink-0"
           >
             📜 View Official Terms &amp; Policies
           </button>
@@ -457,11 +457,11 @@ export const FAQ: React.FC<FaqProps> = ({ onOpenTerms }) => {
       {/* 6. COMPLETE INSTRUCTIONS MODAL POPUP                                      */}
       {/* ========================================================================= */}
       {isGuideModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-md animate-in fade-in duration-200">
-          <div className="relative w-full max-w-3xl rounded-3xl glass-card border border-orange-500/40 shadow-2xl overflow-hidden bg-[#0a0e27] max-h-[90vh] flex flex-col">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-2.5 sm:p-4 bg-black/80 backdrop-blur-md animate-in fade-in duration-200">
+          <div className="relative w-full max-w-3xl rounded-2xl sm:rounded-3xl glass-card border border-orange-500/40 shadow-2xl overflow-hidden bg-[#0a0e27] max-h-[92dvh] flex flex-col">
             
             {/* Modal Header */}
-            <div className="p-5 sm:p-6 border-b border-white/10 flex items-center justify-between bg-gradient-to-r from-red-900/40 to-orange-900/40">
+            <div className="p-4 sm:p-6 border-b border-white/10 flex items-center justify-between gap-2 bg-gradient-to-r from-red-900/40 to-orange-900/40 shrink-0">
               <div className="flex items-center gap-2.5">
                 <div className="w-9 h-9 rounded-xl bg-orange-500/20 border border-orange-400/40 flex items-center justify-center text-orange-300">
                   <BookOpen className="w-5 h-5" />
@@ -488,7 +488,7 @@ export const FAQ: React.FC<FaqProps> = ({ onOpenTerms }) => {
             </div>
 
             {/* Modal Navigation Tabs */}
-            <div className="flex border-b border-white/10 overflow-x-auto bg-black/30 p-2 gap-1 text-xs font-semibold">
+            <div className="flex border-b border-white/10 mobile-scroll-x bg-black/30 p-2 gap-1 text-xs font-semibold shrink-0">
               {[
                 { id: 'roadmap', label: '🗺️ Workshop Flow', icon: Layers },
                 { id: 'payment', label: '💳 Payment Guide', icon: CreditCard },
@@ -514,7 +514,7 @@ export const FAQ: React.FC<FaqProps> = ({ onOpenTerms }) => {
             </div>
 
             {/* Modal Tab Content */}
-            <div className="p-6 overflow-y-auto space-y-4 text-xs sm:text-sm text-gray-300 leading-relaxed flex-1">
+            <div className="p-4 sm:p-6 overflow-y-auto overscroll-contain space-y-4 text-xs sm:text-sm text-gray-300 leading-relaxed flex-1">
               {guideTab === 'roadmap' && (
                 <div className="space-y-4">
                   <h4 className="font-bold text-white text-base">Workshop Day Agenda Overview</h4>

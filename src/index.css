@@ -21,6 +21,9 @@
     scroll-padding-top: 80px;
     background-color: var(--bg);
     color: #f8fafc;
+    overflow-x: clip;
+    -webkit-text-size-adjust: 100%;
+    text-size-adjust: 100%;
   }
 
   body {
@@ -35,9 +38,47 @@
     background-size: 200% 200%;
     animation: premiumBg 15s ease infinite;
     background-attachment: fixed;
-    overflow-x: hidden;
+    overflow-x: clip;
+    min-height: 100svh;
     line-height: 1.6;
     margin: 0;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  a,
+  button,
+  [role="button"] {
+    touch-action: manipulation;
+  }
+
+  @media (max-width: 768px) {
+    html {
+      scroll-padding-top: 72px;
+    }
+    body {
+      /* Fixed + animated huge backgrounds cause scroll jank & stretch bugs on iOS/Android */
+      background-attachment: scroll;
+      background-size: 100% 100%;
+      animation: none;
+    }
+  }
+
+  @media (max-width: 640px) {
+    /* Prevent iOS Safari auto-zooming on focus and pushing mobile layouts sideways */
+    input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):not([type="range"]),
+    select,
+    textarea {
+      font-size: 16px !important;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    body {
+      animation: none;
+    }
+    html {
+      scroll-behavior: auto;
+    }
   }
 
   /* Custom Scrollbar */
@@ -100,6 +141,20 @@
     border: 1px solid rgba(245, 158, 11, 0.45);
     box-shadow: 0 0 16px rgba(245, 158, 11, 0.22);
   }
+
+  .mobile-scroll-x {
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+  }
+  .mobile-scroll-x::-webkit-scrollbar {
+    display: none;
+  }
+
+  .break-anywhere {
+    overflow-wrap: anywhere;
+    word-break: break-word;
+  }
 }
 
 @keyframes scannerLaser {
@@ -128,7 +183,7 @@
 }
 #organizer-qr-reader video {
   width: 100% !important;
-  max-height: 320px !important;
+  max-height: min(65vw, 320px) !important;
   object-fit: cover !important;
   border-radius: 1rem !important;
 }

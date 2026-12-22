@@ -703,3 +703,26 @@ test('Migration 019 and edit-mode upload enforce server-side fee recomputation, 
   assert.match(gs, /status: computedStatus/);
   assert.match(gs, /Your team attendance is marked!/);
 });
+
+test('Mobile viewport, safe-area, overflow-x clip, iOS zoom guard, and responsive views are configured', () => {
+  const html = readText('index.html');
+  assert.match(html, /viewport-fit=cover/);
+  assert.match(html, /overflow-x-clip/);
+
+  const css = readText('src/index.css');
+  assert.match(css, /overflow-x:\s*clip/);
+  assert.match(css, /background-attachment:\s*scroll/);
+  assert.match(css, /font-size:\s*16px\s*!important/);
+  assert.match(css, /touch-action:\s*manipulation/);
+  assert.match(css, /\.mobile-scroll-x/);
+
+  const stageSrc = readText('src/components/stage/StageLeaderboardView.tsx');
+  assert.match(stageSrc, /overflow-x-auto mobile-scroll-x/);
+
+  const pingSrc = readText('src/components/common/LivePingOverlay.tsx');
+  assert.match(pingSrc, /env\(safe-area-inset-bottom\)/);
+
+  const orgSrc = readText('src/components/organizer/OrganizerPortal.tsx');
+  assert.match(orgSrc, /flex-nowrap mobile-scroll-x sm:flex-wrap/);
+  assert.match(orgSrc, /max-h-\[92dvh\]/);
+});
