@@ -43,10 +43,12 @@
   - `normalize_utr()` and `extract_lower_emails()` pinned to `SET search_path = pg_catalog`.
   - All 5 `auth_rls_initplan` warnings, 1 `multiple_permissive_policies` warning, and 1 `unindexed_foreign_keys` notice fixed.
 - **Staged (NOT yet applied to prod):** `supabase/migrations/017_security_remediation_hardening.sql` adds:
-  - Append-only `trg_immutable_audit_logs` trigger.
-  - `total_score` bounds check constraints (`0..400`, `NOT VALID`).
-  - `security_rate_limits` table + `service_role`-only `consume_rate_limit()` RPC.
-  - Tighter `get_public_pass(p_query)` (min 6 chars, removes trivial `team_name` enumeration, preserves Pass ID and exact Leader Email lookup).
+  - Append-only `public.audit_logs` protection: `BEFORE UPDATE/DELETE` row-level trigger **plus** `BEFORE TRUNCATE` statement-level trigger. *(Limitation: table owners, superusers, or roles able to disable triggers or change `session_replication_role` can bypass triggers — ship logs to external WORM storage if stronger compliance guarantees are needed.)*
+  - Score bounds `CHECK` constraints (`0..100`, matched to the live 4×25=100 `judging_rubrics` sum), added `NOT VALID`, pre-checked against existing rows, then conditionally validated.
+  - Persistent `public.security_rate_limits` table + `public.consume_rate_limit()` (`service_role` & internal RPCs only; SHA-256 hashed bucket keys; atomic PK row-lock upsert; bounded 500-row expired cleanup; zero direct Data API access).
+  - Hardened `public.get_public_pass(p_query)` (`VOLATILE`, exact Pass ID only, `members: []`, `leader_email`/`leader_phone`/`leader_designation` omitted, `leader_name: 'Registered Team Leader'`, `member_count` only, persistent per-IP / per-Pass-ID / global rate limiting via `consume_rate_limit()`).
+  - All `017` `SECURITY DEFINER` functions pin `SET search_path = pg_catalog, public, pg_temp` and schema-qualify tables & `pg_catalog` helpers.
+  - Does **not** alter `storage.buckets` or `storage.objects` (verified separately: `event-media` public 5 MB png/jpeg/webp; `receipts` private 5 MB png/jpeg/webp/pdf with no direct client INSERT policy; `submissions` private 10 MB pdf/png/jpeg). Note: `Authenticated upload submissions` and `Leader read own submissions` currently use `auth.jwt()` directly rather than `(select auth.jwt())` — optional future InitPlan cleanup.
 
 ## 5. Edge Functions & Mailer
 - `supabase/functions/send-certificate-email/index.ts`:
@@ -56,7 +58,7 @@
   - Uses explicit CORS origin allowlist (`ALLOWED_ORIGIN` or built-in defaults) + `X-Content-Type-Options: nosniff`.
   - Sanitizes upstream provider errors (logged server-side only).
 - `supabase/functions/upload-registration-doc/index.ts`:
-  - Enforces actual `req.text()` size limit, magic-byte check, bcrypt `verify_team_upload_secret`, atomic conditional DB update + orphan cleanup, CORS allowlist, and per-IP / per-team rate limit (10/min).
+  - Enforces actual `req.text()` size limit, magic-byte check, bcrypt `verify_team_upload_secret`, atomic conditional DB update + orphan cleanup, CORS allowlist, and **persistent DB-backed rate limiting** via `consume_rate_limit()` (SHA-256 hashed keys, 10/min per IP and per team, fails closed with `503` if RPC is unavailable). **Deploy order:** apply migration `017` before redeploying `upload-registration-doc`.
 - `google-apps-script/CollegeMailer.gs`:
   - Enforces raw body (22 MB) and combined attachment (15 MB) caps, magic-byte verification for all 4 MIME types, and strips `\r`/`\n` from `to`, `subject`, and `senderName`.
 

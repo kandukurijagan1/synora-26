@@ -150,7 +150,7 @@ test('Staging seed, verification SQL, and upload-registration-doc Edge Function 
   const seed = readText('supabase/seeds/staging_test_data.sql');
   assert.match(seed, /Safety abort/);
   const verify = readText('supabase/tests/verify_security_and_rls.sql');
-  assert.match(verify, /RLS enabled on all 11 public tables/);
+  assert.match(verify, /RLS enabled on all 15 public tables/);
   assert.match(verify, /get_public_pass/);
   const uploadFn = readText('supabase/functions/upload-registration-doc/index.ts');
   assert.match(uploadFn, /upsert:\s*false/);
@@ -519,7 +519,10 @@ test('Edge Functions enforce null-safe RBAC, magic bytes, chunked-body size cap,
 
   const uploadFn = readText('supabase/functions/upload-registration-doc/index.ts');
   assert.match(uploadFn, /const rawBody = await req\.text\(\)/);
-  assert.match(uploadFn, /checkRateLimit/);
+  assert.match(uploadFn, /consume_rate_limit/);
+  assert.match(uploadFn, /checkPersistentRateLimit/);
+  assert.doesNotMatch(uploadFn, /uploadRateMap/);
+  assert.match(uploadFn, /status:\s*503/);
   assert.match(uploadFn, /buildCorsHeaders/);
 });
 
@@ -553,8 +556,30 @@ test('Security headers, Netlify config, CSP meta tag, Dependabot, and staging mi
 
   const m17 = readText('supabase/migrations/017_security_remediation_hardening.sql');
   assert.match(m17, /trg_immutable_audit_logs/);
+  assert.match(m17, /trg_immutable_audit_logs_truncate/);
+  assert.match(m17, /before truncate on public\.audit_logs/i);
   assert.match(m17, /security_rate_limits/);
   assert.match(m17, /consume_rate_limit/);
-  assert.match(m17, /chk_multi_judge_total_score_bounds/);
-  assert.match(m17, /length\(v_raw\) < 6/);
+  assert.match(m17, /pg_catalog\.sha256/);
+  assert.match(m17, /limit 500/i);
+  assert.match(m17, /set search_path = pg_catalog, public, pg_temp/i);
+  assert.match(m17, /check \(total_score >= 0 and total_score <= 100\) not valid/i);
+  assert.match(m17, /validate constraint chk_multi_judge_total_score_bounds/i);
+  assert.match(m17, /validate constraint chk_judge_scores_total_bounds/i);
+  assert.match(m17, /volatile\s+security definer/i);
+  assert.match(m17, /'members', '\[?\]?'::jsonb/);
+  assert.match(m17, /'leader_email', ''/);
+  assert.match(m17, /'leader_phone', ''/);
+  assert.match(m17, /'member_count', v_member_count/);
+  assert.match(m17, /does NOT modify storage\.buckets/i);
+  assert.doesNotMatch(m17, /coalesce\(v_team\.members/);
+  assert.doesNotMatch(m17, /total_score <= 400/);
+  assert.doesNotMatch(m17, /length\(v_raw\) < 6/);
+
+  const verifySql = readText('supabase/tests/verify_security_and_rls.sql');
+  assert.match(verifySql, /truncate table public\.audit_logs/i);
+  assert.match(verifySql, /RATE_LIMITED/);
+  assert.match(verifySql, /total_score = 101/);
+  assert.match(verifySql, /values \('SYN26-STG1-0001', 0, 0, 0, 0, -1\)/);
+  assert.match(verifySql, /search_path=pg_catalog, public, pg_temp/);
 });

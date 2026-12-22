@@ -7,6 +7,7 @@
 //   - Strict teamId regex, docType allowlist, MIME allowlist, and decoded magic-byte sniffing
 //   - Request content-length cap & base64 length cap before decoding (anti-DoS)
 //   - Atomic DB update (`checked_in = false` AND target URL column IS NULL) with orphan cleanup on race loss
+//   - Persistent DB-backed rate limiting via `consume_rate_limit` RPC (service_role only, migration 017)
 //   - `upsert: false` and randomized non-predictable filenames
 //
 // Deploy:
@@ -44,20 +45,47 @@ function buildCorsHeaders(req: Request): Record<string, string> {
   };
 }
 
-const uploadRateMap = new Map<string, { count: number; resetAt: number }>();
-const RATE_WINDOW_MS = 60_000;
-const RATE_MAX_PER_KEY = 10;
+const RATE_WINDOW_SECONDS = 60;
+const RATE_MAX_PER_IP = 10;
+const RATE_MAX_PER_TEAM = 10;
 
-function checkRateLimit(key: string): boolean {
-  const now = Date.now();
-  const entry = uploadRateMap.get(key);
-  if (!entry || now > entry.resetAt) {
-    uploadRateMap.set(key, { count: 1, resetAt: now + RATE_WINDOW_MS });
-    return true;
+async function sha256Hex(value: string): Promise<string> {
+  const bytes = new TextEncoder().encode(value);
+  const digest = await crypto.subtle.digest('SHA-256', bytes);
+  return Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+async function checkPersistentRateLimit(
+  adminClient: ReturnType<typeof createClient>,
+  namespace: string,
+  identifier: string,
+  maxHits: number
+): Promise<{ ok: boolean; status?: number; message?: string }> {
+  const keyHash = await sha256Hex(`${namespace}:${identifier}`);
+  const { data, error } = await adminClient.rpc('consume_rate_limit', {
+    p_bucket_key: `${namespace}:${keyHash}`,
+    p_max_hits: maxHits,
+    p_window_seconds: RATE_WINDOW_SECONDS,
+  });
+  // Fail closed if the persistent rate limiter is unavailable or misconfigured
+  if (error || !data || typeof data !== 'object') {
+    console.error('upload-registration-doc rate limiter error:', error?.message || 'invalid response');
+    return {
+      ok: false,
+      status: 503,
+      message: 'Upload protection temporarily unavailable. Please retry shortly.',
+    };
   }
-  if (entry.count >= RATE_MAX_PER_KEY) return false;
-  entry.count++;
-  return true;
+  if ((data as { allowed?: boolean }).allowed !== true) {
+    return {
+      ok: false,
+      status: 429,
+      message: 'Too many upload requests. Please wait a minute and retry.',
+    };
+  }
+  return { ok: true };
 }
 
 const ALLOWED_DOC_TYPES = new Set(['receipt', 'id_card']);
@@ -127,9 +155,21 @@ Deno.serve(async (req: Request) => {
       return respond({ ok: false, message: 'Storage upload service not configured.' }, 500);
     }
 
-    const clientIp = (req.headers.get('x-forwarded-for') || 'unknown').split(',')[0].trim().slice(0, 64);
-    if (!checkRateLimit(`ip:${clientIp}`)) {
-      return respond({ ok: false, message: 'Too many upload requests. Please wait a minute and retry.' }, 429);
+    const adminClient = createClient(supabaseUrl, adminKey, {
+      auth: { persistSession: false, autoRefreshToken: false },
+    });
+
+    const clientIp = (
+      req.headers.get('cf-connecting-ip') ||
+      req.headers.get('x-forwarded-for') ||
+      'unknown'
+    )
+      .split(',')[0]
+      .trim()
+      .slice(0, 64);
+    const ipLimit = await checkPersistentRateLimit(adminClient, 'upload_ip', clientIp, RATE_MAX_PER_IP);
+    if (!ipLimit.ok) {
+      return respond({ ok: false, message: ipLimit.message }, ipLimit.status || 429);
     }
 
     const contentLength = Number(req.headers.get('content-length') || '0');
@@ -156,8 +196,9 @@ Deno.serve(async (req: Request) => {
     if (!TEAM_ID_PATTERN.test(teamId) || !teamPassword || !ALLOWED_DOC_TYPES.has(docType) || !ALLOWED_MIME_TYPES.has(mimeType) || !cleanB64) {
       return respond({ ok: false, message: 'Invalid upload request.' }, 400);
     }
-    if (!checkRateLimit(`team:${teamId}`)) {
-      return respond({ ok: false, message: 'Too many upload attempts for this team. Please wait a minute.' }, 429);
+    const teamLimit = await checkPersistentRateLimit(adminClient, 'upload_team', teamId, RATE_MAX_PER_TEAM);
+    if (!teamLimit.ok) {
+      return respond({ ok: false, message: teamLimit.message }, teamLimit.status || 429);
     }
 
     const estimatedMaxB64 = Math.ceil((MAX_BYTES * 4) / 3) + 4;
@@ -178,10 +219,6 @@ Deno.serve(async (req: Request) => {
     if (!matchesMagicBytes(bytes, mimeType)) {
       return respond({ ok: false, message: 'Uploaded file signature does not match declared MIME type.' }, 400);
     }
-
-    const adminClient = createClient(supabaseUrl, adminKey, {
-      auth: { persistSession: false, autoRefreshToken: false },
-    });
 
     // Verify caller owns the pending team via bcrypt hash (prevents first-write hijacking)
     const { data: verified, error: verifyErr } = await adminClient.rpc('verify_team_upload_secret', {
