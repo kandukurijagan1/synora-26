@@ -143,7 +143,6 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
   // Login Modes: 'google' (OAuth - Primary) | 'otp' (Gmail Code)
   const [loginMode, setLoginMode] = useState<'google' | 'otp'>('google');
   const [emailInput, setEmailInput] = useState('');
-  const [detectedOrganizer, setDetectedOrganizer] = useState<AuthorizedOrganizer | null>(null);
   const [authError, setAuthError] = useState<string | null>(null);
   const [isAuthenticating, setIsAuthenticating] = useState(false);
   const [lockoutTimer, setLockoutTimer] = useState(0);
@@ -786,17 +785,6 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
     refreshOrganizersList();
   }, []);
 
-  // Live check of email input against authorized directory
-  useEffect(() => {
-    const clean = emailInput.trim().toLowerCase();
-    if (clean) {
-      const match = checkEmailAuthorization(clean);
-      setDetectedOrganizer(match);
-    } else {
-      setDetectedOrganizer(null);
-    }
-  }, [emailInput]);
-
   const refreshHumanChallenge = async () => {
     try {
       const ch = await generateAntiAgentChallenge();
@@ -836,7 +824,7 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
     const authCheck = checkEmailAuthorization(cleanEmail);
     if (!authCheck) {
       soundFX.playClick();
-      setAuthError(`🚫 Access Denied: "${cleanEmail}" is not in the approved organizer list.`);
+      setAuthError('Access denied. Please use an authorized organizer email address.');
       return;
     }
 
@@ -900,7 +888,7 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
     }
   };
 
-  // Chief Organizer Access Check (Strictly restricted to kandukurijagan99@gmail.com only)
+  // Chief Organizer Access Check (Strictly restricted to primary admin)
   const isStrictOwner =
     isPrimaryAdmin(session?.email) || isPrimaryAdmin(organizerName);
 
@@ -1046,11 +1034,11 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
     }
   }, [effectiveRole, isJudge, canViewAttendance]);
 
-  // Add Authorized Organizer (Restricted to kandukurijagan99@gmail.com only)
+  // Add Authorized Organizer (Restricted to Chief Organizer only)
   const handleAddNewOrganizer = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!isChiefAdmin) {
-      alert('Access Restricted: Only the Chief Organizer (kandukurijagan99@gmail.com) has permission to add new organizer accounts.');
+      alert('Access Restricted: Only the Chief Organizer has permission to add new organizer accounts.');
       return;
     }
     if (!newOrgEmail.trim() || !newOrgName.trim()) return;
@@ -1093,10 +1081,10 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
     setAuthorizedOrganizersList(getAllAuthorizedOrganizers());
   };
 
-  // Remove Authorized Organizer (Restricted to kandukurijagan99@gmail.com only)
+  // Remove Authorized Organizer (Restricted to Chief Organizer only)
   const handleRemoveOrganizer = async (email: string) => {
     if (!isChiefAdmin) {
-      alert('Access Restricted: Only the Chief Organizer (kandukurijagan99@gmail.com) has permission to remove organizer accounts.');
+      alert('Access Restricted: Only the Chief Organizer has permission to remove organizer accounts.');
       return;
     }
     soundFX.playClick();
@@ -1730,21 +1718,14 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
                             setEmailInput(e.target.value);
                             setAuthError(null);
                           }}
-                          placeholder="e.g. kandukurijagan99@gmail.com"
+                          placeholder="Enter authorized email address"
+                          autoComplete="email"
+                          spellCheck={false}
                           className="w-full pl-10 pr-4 py-2.5 rounded-xl bg-stone-950/60 border border-stone-700 text-white text-sm focus:outline-none focus:border-orange-400 transition"
                           required
                         />
                       </div>
                     </div>
-
-                    {detectedOrganizer && (
-                      <div className="p-2.5 rounded-xl bg-amber-950/40 border border-amber-500/40 text-amber-200 text-xs flex items-center gap-2">
-                        <Check className="w-4 h-4 text-amber-400 shrink-0" />
-                        <span>
-                          Authorized: <strong>{detectedOrganizer.name}</strong> ({detectedOrganizer.roleTitle})
-                        </span>
-                      </div>
-                    )}
 
                     {otpFeedback ? (
                       <div className="space-y-3 pt-1">
@@ -4314,8 +4295,8 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
                           </div>
                         </div>
 
-                        {/* Removal action (Restricted strictly to Chief Organizer kandukurijagan99@gmail.com) */}
-                        {isChiefAdmin && org.email.toLowerCase() !== 'kandukurijagan99@gmail.com' && (
+                        {/* Removal action (Restricted strictly to Chief Organizer) */}
+                        {isChiefAdmin && org.email.toLowerCase() !== PRIMARY_ADMIN_EMAIL.toLowerCase() && (
                           <button
                             type="button"
                             onClick={() => handleRemoveOrganizer(org.email)}
@@ -4330,7 +4311,7 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
                   })}
                 </div>
 
-                {/* Add New Authorized Organizer Section (Restricted to kandukurijagan99@gmail.com) */}
+                {/* Add New Authorized Organizer Section (Restricted to Chief Organizer) */}
                 <div className="pt-4 border-t border-stone-700">
                   {isChiefAdmin ? (
                     <>
@@ -4345,7 +4326,7 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
                             type="email"
                             value={newOrgEmail}
                             onChange={(e) => setNewOrgEmail(e.target.value)}
-                            placeholder="Coordinator Email (e.g. name@saveetha.com)"
+                            placeholder="Enter coordinator email"
                             className="w-full px-3.5 py-2 rounded-xl bg-stone-950/60 border border-stone-700 text-white text-xs focus:outline-none focus:border-amber-400 transition"
                             required
                           />
@@ -4402,7 +4383,7 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
                       <Lock className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
                       <div>
                         <span className="font-semibold text-stone-200 block mb-0.5">Management Restricted</span>
-                        <span>Adding and removing authorized organizer accounts is strictly restricted to Chief Organizer (<code>kandukurijagan99@gmail.com</code>).</span>
+                        <span>Adding and removing authorized organizer accounts is strictly restricted to the Chief Organizer.</span>
                       </div>
                     </div>
                   )}
