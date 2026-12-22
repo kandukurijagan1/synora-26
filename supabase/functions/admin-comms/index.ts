@@ -599,12 +599,11 @@ Deno.serve(async (req: Request) => {
           ok: true,
           ticketCode,
           adminEmailSent: anyAdminSent,
-          telegramSent,
           message: anyAdminSent
             ? `Message sent (${ticketCode}). Confirmation emailed to Admin and to your inbox.`
             : telegramSent
-              ? `Message saved (${ticketCode}). Admin notified via Telegram.`
-              : `Message saved in Admin Inbox (${ticketCode}). Email notification could not be dispatched right now, but organizers can still see it.`,
+              ? `Message received (${ticketCode}). The organizing team has been notified and will reply shortly.`
+              : `Message saved in Admin Inbox (${ticketCode}). Organizers will review it shortly.`,
         },
         200
       );
@@ -756,8 +755,7 @@ Deno.serve(async (req: Request) => {
           {
             ok: telegramSent,
             emailSent: false,
-            telegramSent,
-            message: telegramSent ? 'Live alert sent to Telegram.' : 'Telegram not configured or skipped.',
+            message: telegramSent ? 'Admin notified.' : 'Notification skipped.',
           },
           telegramSent ? 200 : 202
         );
@@ -803,7 +801,6 @@ Deno.serve(async (req: Request) => {
         {
           ok: delivered,
           emailSent: sentAny,
-          telegramSent,
           message: delivered ? 'Admin notified.' : 'Notification dispatch failed.',
         },
         delivered ? 200 : 502
