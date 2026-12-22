@@ -306,6 +306,23 @@ function minimizeTicketForPublic(ticket) {
     if (d.length < 4) return "";
     return "•••• ••" + d.slice(-4);
   };
+  var maskedMembers = Array.isArray(ticket.memberDetails)
+    ? ticket.memberDetails
+        .filter(function(m) { return m && m.name; })
+        .map(function(m, idx) {
+          return {
+            name: String(m.name || "").trim(),
+            email: maskEmail(m.email),
+            phone: maskPhone(m.phone),
+            designation: String(m.designation || "").trim(),
+            role: m.role || ("Member " + (idx + 2))
+          };
+        })
+    : [];
+  var isInternalCollege = String(ticket.collegeType || "").toLowerCase().indexOf("internal") !== -1;
+  var computedStatus = ticket.checkedIn
+    ? "Checked-In"
+    : String(ticket.status || "Registered");
   return {
     teamId: ticket.teamId,
     teamName: ticket.teamName,
@@ -318,14 +335,17 @@ function minimizeTicketForPublic(ticket) {
     leaderPhone: maskPhone(ticket.leaderPhone),
     leaderDesignation: ticket.leaderDesignation,
     members: Array.isArray(ticket.members) ? ticket.members : [],
-    memberDetails: [],
-    totalFee: ticket.totalFee,
+    memberDetails: maskedMembers,
+    totalFee: isInternalCollege ? 0 : ticket.totalFee,
     txnId: "",
     paymentReceiptUrl: "",
     checkedIn: Boolean(ticket.checkedIn),
     checkinTime: ticket.checkinTime || "",
+    checkInTime: ticket.checkinTime || "",
     verifiedBy: ticket.verifiedBy || "",
     registeredAt: ticket.registeredAt || "",
+    status: computedStatus,
+    notFound: false,
     isPublicMinimized: true
   };
 }
@@ -2061,31 +2081,67 @@ function sendRegistrationConfirmationEmail(details) {
 }
 
 // ─── DYNAMIC 4-STAGE EVENT STATE MACHINE HTML RENDERER ───────────────
+function escapePassHtml_(value) {
+  return String(value == null ? "" : value)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
 function renderStateMachinePassHtml(data) {
+  var isNotFound = !data || data.notFound === true;
   if (!data) {
     data = {
-      teamId: "SYN-2601",
-      teamName: "Sample Team",
-      college: "SIMATS Engineering",
-      leaderName: "Team Leader",
+      teamId: "INVALID",
+      teamName: "Pass Not Found",
+      college: "—",
+      leaderName: "—",
       track: "CRISPR Gene Editing Technologies",
-      status: "Registered"
+      status: "Not Found",
+      notFound: true
     };
   }
-  var statusNorm = (data.status || 'Registered').toLowerCase().trim();
-  
-  var isRegistered = (statusNorm === 'registered' || statusNorm === 'verified' || statusNorm === 'pending');
-  var isCheckedIn = (statusNorm === 'checked-in' || statusNorm === 'present' || statusNorm === 'active');
-  var isSubmitted = (statusNorm === 'submitted' || statusNorm === 'evaluating' || statusNorm === 'locked');
-  var isCertified = (statusNorm === 'certified' || statusNorm === 'completed' || statusNorm === 'winner');
+
+  var safeTeamId = escapePassHtml_(data.teamId || "INVALID");
+  var safeTeamName = escapePassHtml_(data.teamName || "Registered Team");
+  var safeCollege = escapePassHtml_(data.college || "—");
+  var safeTrack = escapePassHtml_(data.track || "CRISPR Gene Editing Technologies");
+  var safeLeaderName = escapePassHtml_(data.leaderName || "—");
+  var safeLeaderEmail = escapePassHtml_(data.leaderEmail || "");
+  var safeLeaderPhone = escapePassHtml_(data.leaderPhone || "");
+  var safeLeaderDesig = escapePassHtml_(data.leaderDesignation || "");
+  var safeRegisteredAt = escapePassHtml_(data.registeredAt || "");
+  var safeCheckinTime = escapePassHtml_(data.checkinTime || data.checkInTime || "");
+  var safeVerifiedBy = escapePassHtml_(data.verifiedBy || "");
+  var rawCollegeType = String(data.collegeType || "external").toLowerCase();
+  var isInternal = rawCollegeType.indexOf("internal") !== -1;
+  var rawCat = String(data.participantCategory || "student").toLowerCase();
+  var categoryLabel = rawCat.indexOf("faculty") !== -1 ? "Faculty / Researcher" : "Student Delegate";
+  var feeLabel = isInternal ? "₹0 (SIMATS Internal · Free)" : ("₹" + Number(data.totalFee || 0));
+
+  var statusRaw = isNotFound
+    ? "Not Found"
+    : (data.checkedIn ? "Checked-In" : String(data.status || "Registered"));
+  var statusNorm = statusRaw.toLowerCase().trim();
+  var safeStatus = escapePassHtml_(statusRaw);
+
+  var isCheckedIn = !isNotFound && (Boolean(data.checkedIn) || statusNorm === "checked-in" || statusNorm === "present" || statusNorm === "active");
+  var isSubmitted = !isNotFound && (statusNorm === "submitted" || statusNorm === "evaluating" || statusNorm === "locked");
+  var isCertified = !isNotFound && (statusNorm === "certified" || statusNorm === "completed" || statusNorm === "winner");
 
   var badgeText = "✓ REGISTRATION VERIFIED";
   var badgeColor = "#22c55e";
   var badgeBg = "#052e16";
-  
-  if (isCheckedIn) {
-    badgeText = "⚡ VENUE CHECKED-IN & PRESENT";
-    badgeColor = "#06b6d4";
+
+  if (isNotFound) {
+    badgeText = "✕ PASS NOT FOUND";
+    badgeColor = "#f43f5e";
+    badgeBg = "#4c0519";
+  } else if (isCheckedIn) {
+    badgeText = "✓ ATTENDANCE MARKED · PRESENT";
+    badgeColor = "#22d3ee";
     badgeBg = "#083344";
   } else if (isSubmitted) {
     badgeText = "🔒 EVALUATION LOCKED";
@@ -2097,23 +2153,55 @@ function renderStateMachinePassHtml(data) {
     badgeBg = "#3b0764";
   }
 
+  var coDelegateCount = 0;
   var membersHtml = "";
-  if (data.members) {
-    var rawList = data.members.toString().split(/[,;\n]/);
-    var validMembers = [];
+  if (!isNotFound && Array.isArray(data.memberDetails) && data.memberDetails.length > 0) {
+    for (var d = 0; d < data.memberDetails.length; d++) {
+      var md = data.memberDetails[d];
+      if (!md || !md.name) continue;
+      coDelegateCount++;
+      var mNum = coDelegateCount + 1; // Member 1 is Team Leader
+      var metaParts = [];
+      if (md.designation) metaParts.push(escapePassHtml_(md.designation));
+      if (md.email) metaParts.push(escapePassHtml_(md.email));
+      if (md.phone) metaParts.push(escapePassHtml_(md.phone));
+      membersHtml +=
+        '<div class="member-card">' +
+          '<div class="member-top">' +
+            '<span class="member-role">Member ' + mNum + '</span>' +
+            '<span class="member-name">' + escapePassHtml_(md.name) + '</span>' +
+          '</div>' +
+          (metaParts.length > 0
+            ? '<div class="member-meta">' + metaParts.join(' · ') + '</div>'
+            : '') +
+        '</div>';
+    }
+  } else if (!isNotFound && data.members) {
+    var rawList = Array.isArray(data.members)
+      ? data.members
+      : data.members.toString().split(/[,;\n]/);
     for (var m = 0; m < rawList.length; m++) {
-      var mItem = rawList[m].trim();
+      var mItem = String(rawList[m] || "").trim();
       if (!mItem) continue;
       if (/^\d{1,2}\/\d{1,2}\/\d{2,4}/.test(mItem)) continue;
       if (/^\d{1,2}:\d{1,2}/.test(mItem)) continue;
       if (/^(am|pm|registered|checked-in|submitted|certified|pending|sent|none)$/i.test(mItem)) continue;
-      validMembers.push(mItem);
-    }
-    for (var v = 0; v < validMembers.length; v++) {
-      membersHtml += '<div style="padding:6px 0; border-bottom:1px dashed rgba(255,255,255,0.08); font-size:13px; color:#cbd5e1;">' +
-                     '<strong>Member ' + (v + 1) + ':</strong> ' + validMembers[v] + '</div>';
+      coDelegateCount++;
+      membersHtml +=
+        '<div class="member-card">' +
+          '<div class="member-top">' +
+            '<span class="member-role">Member ' + (coDelegateCount + 1) + '</span>' +
+            '<span class="member-name">' + escapePassHtml_(mItem) + '</span>' +
+          '</div>' +
+        '</div>';
     }
   }
+  var totalDelegates = isNotFound ? 0 : (1 + coDelegateCount);
+  var leaderMetaParts = [];
+  if (safeLeaderDesig) leaderMetaParts.push(safeLeaderDesig);
+  if (safeLeaderEmail) leaderMetaParts.push(safeLeaderEmail);
+  if (safeLeaderPhone) leaderMetaParts.push(safeLeaderPhone);
+  var sitePassUrl = "https://kandukurijagan1.github.io/synora-26/?id=" + encodeURIComponent(String(data.teamId || "")) + "#pass";
 
   return `
     <!DOCTYPE html>
@@ -2121,58 +2209,52 @@ function renderStateMachinePassHtml(data) {
     <head>
       <meta charset="UTF-8">
       <meta name="viewport" content="width=device-width, initial-scale=1.0">
-      <title>CRISPR '26 · Entry Pass - ${data.teamName} [${data.teamId}]</title>
+      <title>CRISPR '26 · Entry Pass - ${safeTeamName} [${safeTeamId}]</title>
       <style>
         * { box-sizing: border-box; margin: 0; padding: 0; }
         body {
           font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
-          background: #03000a;
+          background: radial-gradient(circle at top, #170b33 0%, #03000a 55%);
           color: #f8fafc;
           min-height: 100vh;
           display: flex;
           flex-direction: column;
           align-items: center;
           justify-content: center;
-          padding: 16px;
+          padding: 18px 14px;
         }
         .pass-card {
           width: 100%;
-          max-width: 480px;
+          max-width: 520px;
           background: #0d071e;
-          border: 1px solid rgba(124, 58, 237, 0.4);
-          border-radius: 20px;
+          border: 1px solid rgba(56, 189, 248, 0.35);
+          border-radius: 22px;
           overflow: hidden;
-          box-shadow: 0 20px 50px rgba(0, 0, 0, 0.7), 0 0 30px rgba(124, 58, 237, 0.2);
+          box-shadow: 0 24px 60px rgba(0, 0, 0, 0.75), 0 0 36px rgba(124, 58, 237, 0.22);
         }
         .pass-header {
           background: linear-gradient(135deg, #1e1035 0%, #090514 100%);
-          padding: 24px 20px;
+          padding: 26px 22px 28px;
           text-align: center;
-          border-bottom: 2px solid #06b6d4;
+          border-bottom: 2px solid ${badgeColor};
         }
         .event-sub {
           font-size: 11px;
           font-weight: 700;
-          color: #06b6d4;
-          letter-spacing: 1.5px;
+          color: #22d3ee;
+          letter-spacing: 1.8px;
           text-transform: uppercase;
-          margin-bottom: 4px;
+          margin-bottom: 5px;
         }
         .event-title {
-          font-size: 28px;
-          font-weight: 800;
+          font-size: 30px;
+          font-weight: 900;
           color: #ffffff;
           letter-spacing: -0.5px;
-          margin-bottom: 2px;
+          margin-bottom: 4px;
         }
-        .dept-title {
-          font-size: 12px;
-          color: #94a3b8;
-        }
-        .badge-wrap {
-          text-align: center;
-          margin: -14px 0 10px 0;
-        }
+        .dept-title { font-size: 12px; color: #94a3b8; }
+        .badge-wrap { text-align: center; margin: -15px 0 12px 0; }
         .verified-pill {
           display: inline-flex;
           align-items: center;
@@ -2181,28 +2263,47 @@ function renderStateMachinePassHtml(data) {
           border: 1px solid ${badgeColor};
           color: ${badgeColor};
           font-size: 11.5px;
-          font-weight: 700;
-          padding: 6px 16px;
+          font-weight: 800;
+          padding: 7px 18px;
           border-radius: 9999px;
           text-transform: uppercase;
-          letter-spacing: 0.5px;
-          box-shadow: 0 4px 12px rgba(0, 0, 0, 0.3);
+          letter-spacing: 0.7px;
+          box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
         }
-        .pass-body {
-          padding: 16px 20px;
+        .pass-body { padding: 14px 20px 20px; }
+        .kpi-grid {
+          display: grid;
+          grid-template-columns: repeat(3, 1fr);
+          gap: 8px;
+          margin-bottom: 14px;
         }
-        .section-title {
-          font-size: 11px;
-          font-weight: 700;
-          color: #06b6d4;
+        .kpi {
+          background: rgba(255, 255, 255, 0.035);
+          border: 1px solid rgba(255, 255, 255, 0.08);
+          border-radius: 12px;
+          padding: 10px 8px;
+          text-align: center;
+        }
+        .kpi-label {
+          font-size: 9.5px;
+          color: #94a3b8;
           text-transform: uppercase;
-          letter-spacing: 1px;
-          margin: 14px 0 6px 0;
+          letter-spacing: 0.7px;
+          margin-bottom: 3px;
+        }
+        .kpi-value { font-size: 12.5px; font-weight: 800; color: #f8fafc; }
+        .section-title {
+          font-size: 10.5px;
+          font-weight: 800;
+          color: #22d3ee;
+          text-transform: uppercase;
+          letter-spacing: 1.2px;
+          margin: 14px 0 7px 0;
         }
         .info-box {
           background: rgba(255, 255, 255, 0.03);
           border: 1px solid rgba(255, 255, 255, 0.08);
-          border-radius: 12px;
+          border-radius: 14px;
           padding: 12px 14px;
           margin-bottom: 12px;
         }
@@ -2210,35 +2311,115 @@ function renderStateMachinePassHtml(data) {
           display: flex;
           justify-content: space-between;
           align-items: baseline;
-          padding: 5px 0;
-          font-size: 13.5px;
+          gap: 10px;
+          padding: 5.5px 0;
+          border-bottom: 1px dashed rgba(255, 255, 255, 0.06);
+          font-size: 13px;
         }
-        .info-label {
-          color: #94a3b8;
-          font-size: 12.5px;
-        }
+        .info-row:last-child { border-bottom: none; }
+        .info-label { color: #94a3b8; font-size: 12px; flex-shrink: 0; }
         .info-val {
           color: #f8fafc;
           font-weight: 600;
           text-align: right;
           word-break: break-word;
-          max-width: 65%;
+        }
+        .member-card {
+          padding: 9px 11px;
+          border-radius: 10px;
+          background: rgba(15, 23, 42, 0.65);
+          border: 1px solid rgba(255, 255, 255, 0.08);
+          margin-bottom: 7px;
+        }
+        .member-card:last-child { margin-bottom: 0; }
+        .member-card.leader {
+          border-color: rgba(249, 115, 22, 0.4);
+          background: rgba(249, 115, 22, 0.07);
+        }
+        .member-top {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: 8px;
+          flex-wrap: wrap;
+        }
+        .member-role {
+          font-size: 10px;
+          font-weight: 800;
+          text-transform: uppercase;
+          letter-spacing: 0.6px;
+          color: #38bdf8;
+          background: rgba(56, 189, 248, 0.12);
+          border: 1px solid rgba(56, 189, 248, 0.3);
+          padding: 2px 8px;
+          border-radius: 999px;
+        }
+        .member-card.leader .member-role {
+          color: #fdba74;
+          background: rgba(249, 115, 22, 0.16);
+          border-color: rgba(249, 115, 22, 0.4);
+        }
+        .member-name { font-size: 13.5px; font-weight: 700; color: #ffffff; }
+        .member-meta {
+          margin-top: 4px;
+          font-size: 11px;
+          color: #94a3b8;
+          font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+          word-break: break-word;
         }
         .state-highlight-box {
-          border-radius: 12px;
-          padding: 14px;
-          margin-bottom: 12px;
-          font-size: 13px;
-          line-height: 1.6;
+          border-radius: 14px;
+          padding: 13px 14px;
+          margin-bottom: 14px;
+          font-size: 12.5px;
+          line-height: 1.55;
+        }
+        .privacy-note {
+          font-size: 11px;
+          color: #94a3b8;
+          margin-top: 8px;
+          line-height: 1.45;
+        }
+        .actions {
+          display: flex;
+          flex-wrap: wrap;
+          gap: 8px;
+          margin-top: 14px;
+        }
+        .btn {
+          flex: 1 1 140px;
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+          gap: 6px;
+          padding: 10px 14px;
+          border-radius: 10px;
+          text-decoration: none;
+          font-size: 12px;
+          font-weight: 700;
+          border: 1px solid rgba(255, 255, 255, 0.12);
+          background: rgba(255, 255, 255, 0.05);
+          color: #f8fafc;
+          cursor: pointer;
+        }
+        .btn-primary {
+          background: linear-gradient(135deg, #ea580c 0%, #dc2626 100%);
+          border-color: rgba(251, 146, 60, 0.5);
+          color: #ffffff;
+        }
+        .btn-wa {
+          background: rgba(34, 197, 94, 0.16);
+          border-color: rgba(34, 197, 94, 0.45);
+          color: #86efac;
         }
         .pass-footer {
           text-align: center;
           padding: 14px 20px;
-          background: rgba(0, 0, 0, 0.4);
-          border-top: 1px solid rgba(255, 255, 255, 0.05);
+          background: rgba(0, 0, 0, 0.45);
+          border-top: 1px solid rgba(255, 255, 255, 0.06);
           font-size: 11px;
-          color: #64748b;
-          line-height: 1.5;
+          color: #94a3b8;
+          line-height: 1.55;
         }
       </style>
     </head>
@@ -2249,71 +2430,135 @@ function renderStateMachinePassHtml(data) {
           <div class="event-title">CRISPR '26</div>
           <div class="dept-title">National Workshop · Sponsored by IET</div>
         </div>
-        
+
         <div class="badge-wrap">
-          <span class="verified-pill">
-            ${badgeText}
-          </span>
+          <span class="verified-pill">${badgeText}</span>
         </div>
 
         <div class="pass-body">
-          
-          <!-- STAGE-SPECIFIC DYNAMIC STATE CARDS -->
-          ${isCheckedIn ? `
-          <div class="state-highlight-box" style="background:rgba(6,182,212,0.08); border:1px solid rgba(6,182,212,0.3); color:#e0f2fe;">
-            <div style="font-weight:700; color:#38bdf8; margin-bottom:4px; font-size:14px;">⚡ Venue Check-In Complete</div>
-            <div>Arrival Timestamp: <strong>${data.checkInTime || 'Checked-In'}</strong></div>
-            <div style="margin-top:6px; font-size:12px; color:#94a3b8;">Venue: <strong>RB Seminar Hall</strong> · Wi-Fi: <strong>SIMATS_EVENT</strong></div>
-            <div style="margin-top:10px;">
-              <a href="${WHATSAPP_GROUP_LINK}" target="_blank" style="display:inline-block; background:#0284c7; color:#fff; padding:6px 12px; border-radius:6px; text-decoration:none; font-size:12px; font-weight:700;">
-                💬 Join CRISPR '26 WhatsApp Community
-              </a>
+          ${isNotFound ? `
+            <div class="state-highlight-box" style="background:rgba(244,63,94,0.12); border:1px solid rgba(244,63,94,0.45); color:#ffe4e6;">
+              <div style="font-weight:800; color:#fda4af; margin-bottom:4px; font-size:13.5px;">No Registration Found</div>
+              <div>We could not match Pass ID <strong>${safeTeamId}</strong> in the official roster. Double-check the Pass ID on your confirmation email or contact the organizers.</div>
             </div>
-          </div>
-          ` : ''}
+          ` : `
+            ${isCheckedIn ? `
+              <div class="state-highlight-box" style="background:rgba(34,211,238,0.1); border:1px solid rgba(34,211,238,0.4); color:#e0f2fe;">
+                <div style="font-weight:800; color:#67e8f9; margin-bottom:3px; font-size:13.5px;">✓ Your team attendance is marked!</div>
+                <div>Check-in recorded: <strong>${safeCheckinTime || 'Present at venue'}</strong>${safeVerifiedBy ? ' · Verified by <strong>' + safeVerifiedBy + '</strong>' : ''}</div>
+                <div style="margin-top:5px; font-size:11.5px; color:#cbd5e1;">Venue: <strong>RB Seminar Hall</strong> · Wi-Fi: <strong>SIMATS_EVENT</strong></div>
+              </div>
+            ` : `
+              <div class="state-highlight-box" style="background:rgba(34,197,94,0.08); border:1px solid rgba(34,197,94,0.3); color:#dcfce7;">
+                <div style="font-weight:700; color:#86efac; font-size:13px;">Valid Entry Pass · Ready for Venue Check-In</div>
+                <div style="font-size:11.5px; color:#cbd5e1; margin-top:2px;">Present this QR pass with original physical College ID cards for all ${totalDelegates} delegate(s) at RB Seminar Hall.</div>
+              </div>
+            `}
 
-          <div class="section-title">Team Identification</div>
-          <div class="info-box">
-            <div class="info-row">
-              <span class="info-label">Pass ID</span>
-              <span class="info-val" style="color:#38bdf8; font-size:15px; font-weight:800;">${data.teamId}</span>
+            <div class="kpi-grid">
+              <div class="kpi">
+                <div class="kpi-label">Delegates</div>
+                <div class="kpi-value" style="color:#38bdf8;">${totalDelegates} Member${totalDelegates === 1 ? '' : 's'}</div>
+              </div>
+              <div class="kpi">
+                <div class="kpi-label">Type</div>
+                <div class="kpi-value" style="color:${isInternal ? '#86efac' : '#fdba74'};">${isInternal ? 'SIMATS' : 'External'}</div>
+              </div>
+              <div class="kpi">
+                <div class="kpi-label">Fee</div>
+                <div class="kpi-value" style="color:#fbbf24;">${isInternal ? '₹0 Free' : ('₹' + Number(data.totalFee || 0))}</div>
+              </div>
             </div>
-            <div class="info-row">
-              <span class="info-label">Team Name</span>
-              <span class="info-val" style="color:#ffffff; font-weight:700;">${data.teamName}</span>
-            </div>
-            <div class="info-row">
-              <span class="info-label">Institution</span>
-              <span class="info-val">${data.college}</span>
-            </div>
-            <div class="info-row">
-              <span class="info-label">Team Leader</span>
-              <span class="info-val">${data.leaderName}</span>
-            </div>
-          </div>
 
-          ${membersHtml ? `
-          <div class="section-title">Co-Delegates</div>
-          <div class="info-box">
-            ${membersHtml}
-          </div>
-          ` : ''}
+            <div class="section-title">Team Identification</div>
+            <div class="info-box">
+              <div class="info-row">
+                <span class="info-label">Pass ID</span>
+                <span class="info-val" style="color:#38bdf8; font-size:14.5px; font-weight:800; font-family:ui-monospace,monospace;">${safeTeamId}</span>
+              </div>
+              <div class="info-row">
+                <span class="info-label">Team Name</span>
+                <span class="info-val" style="color:#ffffff; font-weight:700;">${safeTeamName}</span>
+              </div>
+              <div class="info-row">
+                <span class="info-label">Institution</span>
+                <span class="info-val">${safeCollege}</span>
+              </div>
+              <div class="info-row">
+                <span class="info-label">Category</span>
+                <span class="info-val">${categoryLabel} · ${isInternal ? 'SIMATS Internal' : 'External College'}</span>
+              </div>
+              <div class="info-row">
+                <span class="info-label">Track</span>
+                <span class="info-val">${safeTrack}</span>
+              </div>
+              <div class="info-row">
+                <span class="info-label">Fee Summary</span>
+                <span class="info-val" style="color:#fbbf24;">${feeLabel}</span>
+              </div>
+              <div class="info-row">
+                <span class="info-label">Attendance</span>
+                <span class="info-val" style="color:${isCheckedIn ? '#22d3ee' : '#fcd34d'};">${isCheckedIn ? ('Marked ✓' + (safeCheckinTime ? ' (' + safeCheckinTime + ')' : '')) : 'Pending Check-In'}</span>
+              </div>
+              ${safeRegisteredAt ? `
+              <div class="info-row">
+                <span class="info-label">Registered On</span>
+                <span class="info-val" style="font-size:12px;">${safeRegisteredAt}</span>
+              </div>` : ''}
+            </div>
+
+            <div class="section-title">Complete Team Roster (${totalDelegates} Delegate${totalDelegates === 1 ? '' : 's'})</div>
+            <div class="info-box">
+              <div class="member-card leader">
+                <div class="member-top">
+                  <span class="member-role">Member 1 · Team Leader</span>
+                  <span class="member-name">${safeLeaderName}</span>
+                </div>
+                ${leaderMetaParts.length > 0 ? '<div class="member-meta">' + leaderMetaParts.join(' · ') + '</div>' : ''}
+              </div>
+              ${membersHtml || '<div style="font-size:12px; color:#94a3b8; font-style:italic; padding:6px 2px;">No co-delegates listed.</div>'}
+              <div class="privacy-note">
+                🔒 Contact details are masked publicly for participant privacy. Full unmasked member contacts and payment receipts are visible only to authorized organizers inside the Organizer Desk Scanner.
+              </div>
+            </div>
+          `}
 
           <div class="section-title">Event Schedule & Logistics</div>
-          <div class="info-box" style="background:rgba(6,182,212,0.04); border-color:rgba(6,182,212,0.2);">
-            <div style="font-size:12.5px; line-height:1.6; color:#cbd5e1;">
+          <div class="info-box" style="background:rgba(6,182,212,0.04); border-color:rgba(6,182,212,0.22);">
+            <div style="font-size:12.5px; line-height:1.65; color:#cbd5e1;">
               <div><strong>📍 Venue:</strong> RB Seminar Hall, SIMATS Engineering, Chennai</div>
               <div><strong>⏰ Date:</strong> November 20, 2026 · 08:30 AM IST</div>
-              <div><strong>🪪 Requirement:</strong> All delegates must present official physical college ID cards.</div>
+              <div><strong>🪪 Requirement:</strong> All delegates must carry original physical college ID cards.</div>
             </div>
+          </div>
+
+          <div class="actions">
+            ${!isNotFound ? `
+              <button type="button" class="btn" onclick="copyPassId(this)" data-id="${safeTeamId}">📋 Copy Pass ID</button>
+              <a class="btn btn-primary" href="${sitePassUrl}" target="_blank" rel="noopener">🪪 Full Digital Pass</a>
+              <a class="btn btn-wa" href="${WHATSAPP_GROUP_LINK}" target="_blank" rel="noopener">💬 WhatsApp Group</a>
+            ` : `
+              <a class="btn btn-primary" href="https://kandukurijagan1.github.io/synora-26/#pass" target="_blank" rel="noopener">Open Digital Pass Lookup</a>
+            `}
           </div>
         </div>
 
         <div class="pass-footer">
           CRISPR '26 Official Portal · SIMATS Engineering<br>
-          Verification Status: ${data.status} · Pass ID: ${data.teamId}
+          Verification Status: <strong style="color:#e2e8f0;">${safeStatus}</strong> · Pass ID: <strong style="color:#38bdf8;">${safeTeamId}</strong>
         </div>
       </div>
+      <script>
+        function copyPassId(btn) {
+          var id = btn.getAttribute('data-id') || '';
+          if (navigator.clipboard && id) {
+            navigator.clipboard.writeText(id).then(function() {
+              btn.textContent = '✓ Copied!';
+              setTimeout(function() { btn.textContent = '📋 Copy Pass ID'; }, 1800);
+            });
+          }
+        }
+      </script>
     </body>
     </html>
   `;
@@ -2424,13 +2669,14 @@ function findTicketByIdOrEmail(ss, query, verifyEmail) {
             role: "Member 4" 
           } : null
         ].filter(Boolean),
-        totalFee: colMap.totalFee !== undefined && row[colMap.totalFee] ? Number(row[colMap.totalFee]) : 400,
+        totalFee: String(collegeType || "").toLowerCase().indexOf("internal") !== -1 ? 0 : (colMap.totalFee !== undefined && row[colMap.totalFee] ? Number(row[colMap.totalFee]) : 400),
         txnId: colMap.txnId !== undefined ? String(row[colMap.txnId] || "") : "",
         paymentReceiptUrl: colMap.receiptUrl !== undefined ? String(row[colMap.receiptUrl] || "") : "",
         checkedIn: isPresent,
         checkinTime: presentMap[rowTeamId]?.checkinTime || (colMap.checkinTime !== undefined ? String(row[colMap.checkinTime] || "") : ""),
         verifiedBy: presentMap[rowTeamId]?.verifiedBy || (colMap.verifiedBy !== undefined ? String(row[colMap.verifiedBy] || "") : ""),
-        registeredAt: colMap.timestamp !== undefined ? String(row[colMap.timestamp] || "") : ""
+        registeredAt: colMap.timestamp !== undefined ? String(row[colMap.timestamp] || "") : "",
+        status: isPresent ? "Checked-In" : "Registered"
       };
     }
   }
@@ -4093,21 +4339,23 @@ function doGet(e) {
       }
     }
 
-    // 2. ACTION: 4-STAGE DYNAMIC HTML PASS RENDERER (Masked public view)
+    // 2. ACTION: 4-STAGE DYNAMIC HTML PASS RENDERER (Masked public view; never fakes verified status)
     if (action === "pass" || action === "verify" || (!action && query && !callback)) {
       var matchedData = findTicketByIdOrEmail(ss, query, params.email);
       matchedData = matchedData ? minimizeTicketForPublic(matchedData) : {
-        teamId: query || "SYN26-SAMPLE",
-        teamName: "Registered Team",
-        college: "SIMATS Engineering",
-        leaderName: "Team Leader",
-        leaderEmail: "••••••",
-        leaderPhone: "•••• ••••",
+        teamId: query || "INVALID",
+        teamName: "Pass Not Found",
+        college: "—",
+        leaderName: "—",
+        leaderEmail: "",
+        leaderPhone: "",
         members: [],
-        status: "Registered"
+        memberDetails: [],
+        status: "Not Found",
+        notFound: true
       };
       return HtmlService.createHtmlOutput(renderStateMachinePassHtml(matchedData))
-        .setTitle("CRISPR '26 · Entry Pass - " + matchedData.teamName + " [" + matchedData.teamId + "]")
+        .setTitle("CRISPR '26 · Entry Pass - " + String(matchedData.teamName || "Pass").replace(/[<>]/g, "") + " [" + String(matchedData.teamId || "ID").replace(/[<>]/g, "") + "]")
         .setXFrameOptionsMode(HtmlService.XFrameOptionsMode.ALLOWALL)
         .addMetaTag('viewport', 'width=device-width, initial-scale=1.0');
     }

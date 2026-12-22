@@ -680,4 +680,12 @@ test('Migration 019 and edit-mode upload enforce server-side fee recomputation, 
 
   const hubSrc = readText('src/components/organizer/RegistrationsHub.tsx');
   assert.match(hubSrc, /Add-on/);
+
+  const gs = readText('google-apps-script/Code.gs');
+  assert.match(gs, /function escapePassHtml_\(/);
+  assert.match(gs, /Complete Team Roster/);
+  assert.match(gs, /Member 1 · Team Leader/);
+  assert.match(gs, /PASS NOT FOUND/);
+  assert.match(gs, /status: computedStatus/);
+  assert.match(gs, /Your team attendance is marked!/);
 });
