@@ -89,6 +89,8 @@ export const LivePresencePanel: React.FC<LivePresencePanelProps> = ({
   const [loading, setLoading] = useState<boolean>(false);
   const [filter, setFilter] = useState<PresenceFilter>('all');
   const [search, setSearch] = useState<string>('');
+  const [pageSize, setPageSize] = useState<50 | 100 | 0>(50);
+  const [page, setPage] = useState<number>(1);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const [lastSyncedAt, setLastSyncedAt] = useState<Date | null>(null);
   const [pingTarget, setPingTarget] = useState<{ email: string | null; label: string; isPayment?: boolean } | null>(null);
@@ -268,6 +270,16 @@ export const LivePresencePanel: React.FC<LivePresencePanelProps> = ({
       );
     });
   }, [enriched, filter, search]);
+
+  useEffect(() => {
+    setPage(1);
+  }, [filter, search, pageSize, windowSeconds]);
+
+  const totalPages = pageSize === 0 ? 1 : Math.max(1, Math.ceil(filteredRows.length / pageSize));
+  const safePage = Math.min(page, totalPages);
+  const startIdx = pageSize === 0 ? 0 : (safePage - 1) * pageSize;
+  const visibleRows =
+    pageSize === 0 ? filteredRows : filteredRows.slice(startIdx, startIdx + pageSize);
 
   const renderStatusBadge = (s: (typeof enriched)[number]) => {
     if (s.isStaff) {
@@ -486,7 +498,7 @@ export const LivePresencePanel: React.FC<LivePresencePanelProps> = ({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-800/80">
-                  {filteredRows.map((s) => {
+                  {visibleRows.map((s) => {
                     const teamName = s.teamName || s.matchedTeam?.teamName;
                     const collegeType = s.collegeType || s.matchedTeam?.collegeType;
                     const fee = s.totalFee ?? s.matchedTeam?.totalFee;
@@ -590,6 +602,61 @@ export const LivePresencePanel: React.FC<LivePresencePanelProps> = ({
                   })}
                 </tbody>
               </table>
+
+              {/* Pagination bar for smooth rendering with 200–1,000+ live users */}
+              <div className="px-3 py-2.5 border-t border-slate-800 bg-slate-900/70 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-300">
+                <div className="font-mono text-slate-400">
+                  Showing{' '}
+                  <strong className="text-white">
+                    {startIdx + 1}–{Math.min(startIdx + visibleRows.length, filteredRows.length)}
+                  </strong>{' '}
+                  of <strong className="text-white">{filteredRows.length}</strong>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="flex items-center gap-1">
+                    <span className="text-slate-500">Rows:</span>
+                    {([50, 100, 0] as const).map((sz) => (
+                      <button
+                        key={sz}
+                        type="button"
+                        onClick={() => setPageSize(sz)}
+                        className={`px-2 py-0.5 rounded border font-semibold cursor-pointer ${
+                          pageSize === sz
+                            ? 'bg-emerald-500/20 text-emerald-200 border-emerald-400/50'
+                            : 'bg-slate-950 text-slate-400 border-slate-800 hover:text-white'
+                        }`}
+                      >
+                        {sz === 0 ? 'All' : sz}
+                      </button>
+                    ))}
+                  </div>
+
+                  {pageSize !== 0 && totalPages > 1 && (
+                    <div className="flex items-center gap-1.5 pl-2 border-l border-slate-800">
+                      <button
+                        type="button"
+                        disabled={safePage <= 1}
+                        onClick={() => setPage((p) => Math.max(1, p - 1))}
+                        className="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 disabled:opacity-40 cursor-pointer"
+                      >
+                        Prev
+                      </button>
+                      <span className="font-mono text-slate-300 px-1">
+                        {safePage} / {totalPages}
+                      </span>
+                      <button
+                        type="button"
+                        disabled={safePage >= totalPages}
+                        onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                        className="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 disabled:opacity-40 cursor-pointer"
+                      >
+                        Next
+                      </button>
+                    </div>
+                  )}
+                </div>
+              </div>
             </div>
           )}
         </>

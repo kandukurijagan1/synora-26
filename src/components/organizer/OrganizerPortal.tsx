@@ -1037,9 +1037,9 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
     }
   }, [effectiveRole, isJudge, canViewAttendance]);
 
-  // Lightweight live online counter pill for Admin (30s poll while visible)
+  // Lightweight live online counter pill for Admin (skipped on 'live' tab to avoid duplicate polling)
   useEffect(() => {
-    if (!isChiefAdmin || !isAuthenticated) return;
+    if (!isChiefAdmin || !isAuthenticated || activeTab === 'live') return;
     let active = true;
     const poll = () => {
       if (document.hidden) return;
@@ -1057,7 +1057,7 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
       active = false;
       clearInterval(t);
     };
-  }, [isChiefAdmin, isAuthenticated]);
+  }, [isChiefAdmin, isAuthenticated, activeTab]);
 
   // Add Authorized Organizer (Restricted to Chief Organizer only)
   const handleAddNewOrganizer = async (e: React.FormEvent) => {
