@@ -371,3 +371,93 @@ begin
   end;
 end $$;
 rollback;
+
+-- 12. Migration 022: Advanced registration-closed, deadline, cap & emergency_lock tests
+begin;
+do $$
+declare
+  v_status jsonb;
+  v_blocked boolean;
+begin
+  -- Confirm anon/authenticated cannot execute enforce_registration_open()
+  if pg_catalog.has_function_privilege('anon', 'public.enforce_registration_open()', 'EXECUTE')
+     or pg_catalog.has_function_privilege('authenticated', 'public.enforce_registration_open()', 'EXECUTE') then
+    raise exception 'FAIL: anon or authenticated can execute enforce_registration_open()!';
+  end if;
+
+  -- Confirm get_registration_gate_status() returns safe JSON with zero PII
+  v_status := public.get_registration_gate_status();
+  if not (v_status ? 'open' and v_status ? 'reason' and v_status ? 'serverTime') then
+    raise exception 'FAIL: get_registration_gate_status() missing required fields: %', v_status;
+  end if;
+
+  -- Test MANUALLY_CLOSED
+  update public.event_config set registration_open = false, registration_lock_mode = 'normal' where id = 'default';
+  v_status := public.get_registration_gate_status();
+  if (v_status ->> 'open')::boolean is distinct from false or (v_status ->> 'reason') <> 'MANUALLY_CLOSED' then
+    raise exception 'FAIL: MANUALLY_CLOSED expected, got %', v_status;
+  end if;
+
+  -- Test EMERGENCY_LOCK overrides registration_open = true
+  update public.event_config set registration_open = true, registration_lock_mode = 'emergency_lock' where id = 'default';
+  v_status := public.get_registration_gate_status();
+  if (v_status ->> 'open')::boolean is distinct from false or (v_status ->> 'reason') <> 'EMERGENCY_LOCK' then
+    raise exception 'FAIL: EMERGENCY_LOCK expected, got %', v_status;
+  end if;
+
+  -- Test DEADLINE_PASSED
+  update public.event_config
+    set registration_open = true,
+        registration_lock_mode = 'normal',
+        registration_closes_at = pg_catalog.now() - interval '1 minute'
+    where id = 'default';
+  v_status := public.get_registration_gate_status();
+  if (v_status ->> 'open')::boolean is distinct from false or (v_status ->> 'reason') <> 'DEADLINE_PASSED' then
+    raise exception 'FAIL: DEADLINE_PASSED expected, got %', v_status;
+  end if;
+
+  -- Test NOT_YET_OPEN
+  update public.event_config
+    set registration_closes_at = null,
+        registration_opens_at = pg_catalog.now() + interval '10 minutes'
+    where id = 'default';
+  v_status := public.get_registration_gate_status();
+  if (v_status ->> 'open')::boolean is distinct from false or (v_status ->> 'reason') <> 'NOT_YET_OPEN' then
+    raise exception 'FAIL: NOT_YET_OPEN expected, got %', v_status;
+  end if;
+
+  -- Test TEAM_CAP_REACHED
+  update public.event_config
+    set registration_opens_at = null,
+        max_teams = 1
+    where id = 'default';
+  v_status := public.get_registration_gate_status();
+  if (v_status ->> 'open')::boolean is distinct from false or (v_status ->> 'reason') not in ('TEAM_CAP_REACHED', 'OPEN') then
+    raise exception 'FAIL: Unexpected TEAM_CAP_REACHED status: %', v_status;
+  end if;
+
+  raise notice 'PASS: Migration 022 registration gate modes verified (all rolled back cleanly).';
+end $$;
+rollback;
+
+-- 13. Simulate authenticated participant insert while registrations are closed (MUST fail)
+begin;
+update public.event_config set registration_open = false, registration_lock_mode = 'normal' where id = 'default';
+select set_config('request.jwt.claims', '{"sub":"11111111-1111-1111-1111-111111111111","email":"stg-closed-test@example.com","role":"authenticated"}', true);
+set local role authenticated;
+do $$
+declare
+  v_blocked boolean := false;
+begin
+  begin
+    insert into public.teams (team_id, team_name, college, college_type, leader_name, leader_email, total_fee, txn_id)
+    values ('SYN26-CLSD-0001', 'Closed Bypass Attempt', 'Test College', 'external', 'Test', 'stg-closed-test@example.com', 400, 'UTR999999999');
+  exception when insufficient_privilege or check_violation or others then
+    v_blocked := true;
+  end;
+  if not v_blocked then
+    raise exception 'FAIL: Authenticated user bypassed closed registration!';
+  end if;
+  raise notice 'PASS: Authenticated participant blocked when registrations are closed.';
+end $$;
+rollback;

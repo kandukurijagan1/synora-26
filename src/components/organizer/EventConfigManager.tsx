@@ -26,6 +26,8 @@ import {
   EventConfig,
   JudgingRubricItem,
   ProblemStatementItem,
+  RegistrationGateStatus,
+  RegistrationLockMode,
   TeamTicket,
 } from '../../types';
 import {
@@ -37,6 +39,7 @@ import {
   fetchJudgingRubrics,
   fetchProblemStatements,
   fetchProblemStatementUsage,
+  fetchRegistrationGateStatus,
   notifyAdminEvent,
   saveEventConfig,
   saveJudgingRubric,
@@ -95,6 +98,8 @@ export const EventConfigManager: React.FC<EventConfigManagerProps> = ({
   const [closeCheckLoading, setCloseCheckLoading] = useState(false);
   const [closeSnapshot, setCloseSnapshot] = useState<ActiveSessionsSnapshot | null>(null);
   const [presenceRefreshSignal, setPresenceRefreshSignal] = useState(0);
+  const [liveGateStatus, setLiveGateStatus] = useState<RegistrationGateStatus | null>(null);
+  const [showAdvancedGate, setShowAdvancedGate] = useState(false);
   const tplInputRef = useRef<HTMLInputElement>(null);
 
   const handleRequestCloseRegistration = async () => {
@@ -142,13 +147,15 @@ export const EventConfigManager: React.FC<EventConfigManagerProps> = ({
   };
 
   const loadAll = async () => {
-    const [cfg, ps, psUse, rub] = await Promise.all([
-      fetchEventConfig(),
+    const [cfg, gate, ps, psUse, rub] = await Promise.all([
+      fetchEventConfig(true),
+      fetchRegistrationGateStatus(true),
       fetchProblemStatements(),
       fetchProblemStatementUsage(),
       fetchJudgingRubrics(),
     ]);
     setConfig(cfg);
+    setLiveGateStatus(gate);
     setPsList(ps);
     setUsage(psUse);
     setRubrics(rub);
@@ -177,6 +184,7 @@ export const EventConfigManager: React.FC<EventConfigManagerProps> = ({
     const res = await saveEventConfig(currentUserEmail, next);
     setSaving(false);
     setFeedback(res.message);
+    void fetchRegistrationGateStatus(true).then(setLiveGateStatus);
     onConfigUpdated?.(next);
     if (
       res.ok &&
@@ -344,12 +352,204 @@ export const EventConfigManager: React.FC<EventConfigManagerProps> = ({
           <button
             type="button"
             disabled={saving}
-            onClick={() => void handleSaveConfig({ registrationOpen: true })}
+            onClick={() => void handleSaveConfig({ registrationOpen: true, registrationLockMode: 'normal' })}
             className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg text-xs font-semibold border shrink-0 disabled:opacity-50 bg-emerald-500 hover:bg-emerald-400 text-slate-950 border-emerald-300 cursor-pointer"
           >
             <Unlock className="w-3.5 h-3.5" />
             Re-open Registration
           </button>
+        )}
+      </div>
+
+      {/* 0b. Advanced Registration Gate Controls (Schedule, Team/Seat Caps, Emergency Hard-Lock) */}
+      <div className="rounded-xl p-4 border bg-slate-900/60 border-slate-800 space-y-3">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div>
+            <div className="text-xs font-semibold text-white flex flex-wrap items-center gap-2">
+              Advanced Gate Enforcement
+              {liveGateStatus && (
+                <span
+                  className={`px-2 py-0.5 rounded-full text-[10px] font-semibold border ${
+                    liveGateStatus.open
+                      ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                      : 'bg-rose-500/15 text-rose-300 border-rose-500/30'
+                  }`}
+                >
+                  Live: {liveGateStatus.reason}
+                </span>
+              )}
+              {config.registrationLockMode === 'emergency_lock' && (
+                <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-red-600/30 text-red-200 border border-red-500/50">
+                  EMERGENCY HARD-LOCK
+                </span>
+              )}
+            </div>
+            <p className="text-[11px] text-slate-400 mt-0.5">
+              Enforced atomically in Postgres (FOR NO KEY UPDATE lock) and independently checked by Apps Script before writing to Sheet1.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setShowAdvancedGate((v) => !v)}
+            className="text-xs px-3 py-1.5 rounded-lg border border-slate-700 bg-slate-950/60 hover:bg-slate-800 text-slate-200 cursor-pointer shrink-0"
+          >
+            {showAdvancedGate ? 'Hide Advanced Rules' : 'Configure Caps & Schedule'}
+          </button>
+        </div>
+
+        {(config.maxTeams || config.maxDelegates) && liveGateStatus && (
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px]">
+            {config.maxTeams ? (
+              <div className="bg-slate-950/60 border border-slate-800 rounded-lg p-2.5">
+                <div className="flex justify-between text-slate-300 mb-1">
+                  <span>Teams Capacity</span>
+                  <span className="font-mono text-white">{liveGateStatus.currentTeams} / {config.maxTeams}</span>
+                </div>
+                <div className="h-1.5 rounded-full bg-slate-800 overflow-hidden">
+                  <div
+                    className="h-full bg-orange-400"
+                    style={{ width: `${Math.min(100, Math.round((liveGateStatus.currentTeams / Math.max(1, config.maxTeams)) * 100))}%` }}
+                  />
+                </div>
+              </div>
+            ) : null}
+            {config.maxDelegates ? (
+              <div className="bg-slate-950/60 border border-slate-800 rounded-lg p-2.5">
+                <div className="flex justify-between text-slate-300 mb-1">
+                  <span>Delegates Seat Cap</span>
+                  <span className="font-mono text-white">{liveGateStatus.currentDelegates} / {config.maxDelegates}</span>
+                </div>
+                <div className="h-1.5 rounded-full bg-slate-800 overflow-hidden">
+                  <div
+                    className="h-full bg-cyan-400"
+                    style={{ width: `${Math.min(100, Math.round((liveGateStatus.currentDelegates / Math.max(1, config.maxDelegates)) * 100))}%` }}
+                  />
+                </div>
+              </div>
+            ) : null}
+          </div>
+        )}
+
+        {showAdvancedGate && (
+          <div className="pt-2 border-t border-slate-800 space-y-3">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+              <label className="space-y-1">
+                <span className="text-slate-300 font-medium">Lock Mode</span>
+                <select
+                  value={config.registrationLockMode || 'normal'}
+                  onChange={(e) =>
+                    setConfig((prev) => ({
+                      ...prev,
+                      registrationLockMode: e.target.value as RegistrationLockMode,
+                    }))
+                  }
+                  className="w-full px-2.5 py-2 rounded-lg bg-slate-950 border border-slate-700 text-white"
+                >
+                  <option value="normal">Normal (follow toggle / schedule / caps)</option>
+                  <option value="grace">Grace Window</option>
+                  <option value="emergency_lock">Emergency Hard-Lock (blocks all non-admin)</option>
+                </select>
+              </label>
+
+              <label className="space-y-1">
+                <span className="text-slate-300 font-medium">Max Teams (optional)</span>
+                <input
+                  type="number"
+                  min={1}
+                  placeholder="Unlimited"
+                  value={config.maxTeams ?? ''}
+                  onChange={(e) =>
+                    setConfig((prev) => ({
+                      ...prev,
+                      maxTeams: e.target.value ? Math.max(1, parseInt(e.target.value, 10) || 1) : null,
+                    }))
+                  }
+                  className="w-full px-2.5 py-2 rounded-lg bg-slate-950 border border-slate-700 text-white"
+                />
+              </label>
+
+              <label className="space-y-1">
+                <span className="text-slate-300 font-medium">Max Delegates / Seats (optional)</span>
+                <input
+                  type="number"
+                  min={1}
+                  placeholder="Unlimited"
+                  value={config.maxDelegates ?? ''}
+                  onChange={(e) =>
+                    setConfig((prev) => ({
+                      ...prev,
+                      maxDelegates: e.target.value ? Math.max(1, parseInt(e.target.value, 10) || 1) : null,
+                    }))
+                  }
+                  className="w-full px-2.5 py-2 rounded-lg bg-slate-950 border border-slate-700 text-white"
+                />
+              </label>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+              <label className="space-y-1">
+                <span className="text-slate-300 font-medium">Auto-Open At (optional)</span>
+                <input
+                  type="datetime-local"
+                  value={config.registrationOpensAt ? config.registrationOpensAt.slice(0, 16) : ''}
+                  onChange={(e) =>
+                    setConfig((prev) => ({
+                      ...prev,
+                      registrationOpensAt: e.target.value ? new Date(e.target.value).toISOString() : null,
+                    }))
+                  }
+                  className="w-full px-2.5 py-2 rounded-lg bg-slate-950 border border-slate-700 text-white"
+                />
+              </label>
+
+              <label className="space-y-1">
+                <span className="text-slate-300 font-medium">Auto-Close Deadline At (optional)</span>
+                <input
+                  type="datetime-local"
+                  value={config.registrationClosesAt ? config.registrationClosesAt.slice(0, 16) : ''}
+                  onChange={(e) =>
+                    setConfig((prev) => ({
+                      ...prev,
+                      registrationClosesAt: e.target.value ? new Date(e.target.value).toISOString() : null,
+                    }))
+                  }
+                  className="w-full px-2.5 py-2 rounded-lg bg-slate-950 border border-slate-700 text-white"
+                />
+              </label>
+            </div>
+
+            <label className="block space-y-1 text-xs">
+              <span className="text-slate-300 font-medium">Custom Closed Message (optional, max 400 chars)</span>
+              <input
+                type="text"
+                maxLength={400}
+                placeholder="e.g., Venue seats are completely full — walk-in inquiries open at RB Seminar Hall."
+                value={config.registrationClosedMessage || ''}
+                onChange={(e) =>
+                  setConfig((prev) => ({
+                    ...prev,
+                    registrationClosedMessage: e.target.value || null,
+                  }))
+                }
+                className="w-full px-2.5 py-2 rounded-lg bg-slate-950 border border-slate-700 text-white"
+              />
+            </label>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+              <span className="text-[11px] text-slate-400">
+                Apps Script emergency kill-switch property: <code className="text-amber-300">REGISTRATIONS_FORCE_CLOSED=true</code>
+              </span>
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() => void handleSaveConfig()}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-semibold text-xs cursor-pointer disabled:opacity-50"
+              >
+                <Save className="w-3.5 h-3.5" />
+                Save Gate Rules
+              </button>
+            </div>
+          </div>
         )}
       </div>
 

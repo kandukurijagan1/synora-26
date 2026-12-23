@@ -2,6 +2,7 @@ import { TeamTicket, DeskStats, EmailConfig, RegistrationFormData, RegistrationR
 import { EVENT_DETAILS } from '../data/hackathonData';
 import { getOrganizerSessionSync } from '../utils/security';
 import { isSupabaseConfigured, supabase } from './supabaseClient';
+import { fetchRegistrationGateStatus } from './platformService';
 import {
   registerTeamInSupabase,
   fetchTicketFromSupabase,
@@ -1172,30 +1173,54 @@ export class SynoraApi {
     const totalParticipants = Math.max(1, membersArr.length + 1);
     const teamPassword = generateTeamPassword();
 
-    // 0b. Live server-side gate: never post to Apps Script if registrations are closed in Supabase
+    // 0b. HARD FAIL-CLOSED LIVE GATE CHECK (never falls back to localStorage or open default)
     if (isSupabaseConfigured && supabase) {
-      try {
-        const { data: cfgRow } = await supabase
-          .from('event_config')
-          .select('registration_open')
-          .eq('id', 'default')
-          .maybeSingle();
-        if (cfgRow && cfgRow.registration_open === false) {
-          return {
-            success: false,
-            message:
-              'REGISTRATIONS_CLOSED: Registrations are officially closed by the organizer. No new submissions can be accepted. If you already completed payment while registration was closing, contact the organizers with your UTR/transaction ID and screenshot.',
-          };
-        }
-      } catch {
-        // Proceed to DB trigger/RLS enforcement if transient read fails
+      const gate = await fetchRegistrationGateStatus(true);
+      if (!gate.open) {
+        return {
+          success: false,
+          message:
+            gate.reason === 'NETWORK_ERROR'
+              ? gate.message
+              : `REGISTRATIONS_CLOSED: ${gate.message}`,
+        };
       }
     }
 
-    // 1. Build backend request payload
+    // 0c. SUPABASE-FIRST AUTHORITATIVE COMMIT
+    //     Enforces RLS + FOR NO KEY UPDATE row lock + deadline + team/seat cap +
+    //     duplicate leader + duplicate UTR + fee floor + rate limit BEFORE Code.gs
+    //     is ever called. Zero phantom Sheet1 rows or confirmation emails on rejection!
+    let secureId = generateSecureTeamId();
+    let finalPassword = teamPassword;
+    let supabaseAccessToken = '';
+    if (isSupabaseConfigured && supabase) {
+      try {
+        const { data: sessData } = await supabase.auth.getSession();
+        supabaseAccessToken = sessData?.session?.access_token || '';
+      } catch {}
+
+      const sbRes = await registerTeamInSupabase(secureId, formData, teamPassword);
+      if (!sbRes || !sbRes.success) {
+        return {
+          success: false,
+          message:
+            sbRes?.message ||
+            'Registration could not be saved. Please check your details and try again.',
+        };
+      }
+      if (sbRes.teamId) secureId = String(sbRes.teamId).trim().toUpperCase();
+      if (sbRes.teamPassword) finalPassword = sbRes.teamPassword;
+    }
+
+    // 1. Build backend mirror payload for Google Sheets + Drive receipt + confirmation email
     const params = new URLSearchParams();
     params.append('action', 'register');
-    params.append('teamPassword', teamPassword);
+    params.append('teamId', secureId);
+    if (supabaseAccessToken) {
+      params.append('accessToken', supabaseAccessToken);
+    }
+    params.append('teamPassword', finalPassword);
     params.append('teamName', formData.teamName.trim());
     params.append('track', formData.track.trim());
     params.append('college', formData.college.trim());
@@ -1249,8 +1274,8 @@ export class SynoraApi {
       params.append('idCardName', formData.collegeIdCardName || 'college_id.jpg');
     }
 
-    // 2. Await the response from the Google Apps Script backend
-    let backendResponse;
+    // 2. Mirror committed team to Google Apps Script (Sheet1 + private Drive receipt + confirmation email)
+    let backendResponse: any = null;
     try {
       const res = await fetch(this.getScriptUrl(), {
         method: 'POST',
@@ -1259,46 +1284,40 @@ export class SynoraApi {
       });
       backendResponse = await res.json();
     } catch (err) {
-      console.error('Registration API error:', err);
-      return {
-        success: false,
-        message: 'Network error communicating with the registration server. Please try again later.'
-      };
+      console.error('Registration Apps Script mirror error:', err);
+      if (!isSupabaseConfigured) {
+        return {
+          success: false,
+          message: 'Network error communicating with the registration server. Please try again later.'
+        };
+      }
     }
 
-    if (!backendResponse || backendResponse.status !== 'success') {
-      return {
-        success: false,
-        message: backendResponse?.message || 'Registration failed due to a server error.'
-      };
+    if (!isSupabaseConfigured) {
+      if (!backendResponse || backendResponse.status !== 'success') {
+        return {
+          success: false,
+          message: backendResponse?.message || 'Registration failed due to a server error.'
+        };
+      }
+      const serverTeamId = backendResponse.teamId ? String(backendResponse.teamId).trim().toUpperCase() : '';
+      if (!serverTeamId) {
+        return {
+          success: false,
+          message: 'Server did not return an authoritative Pass ID. Please retry or contact the desk.'
+        };
+      }
+      secureId = serverTeamId;
+      finalPassword = backendResponse.teamPassword || finalPassword;
+    } else if (backendResponse && backendResponse.status === 'success' && backendResponse.teamPassword) {
+      // Keep confirmation email message context, but NEVER change the authoritative Supabase Pass ID
+      finalPassword = finalPassword || backendResponse.teamPassword;
     }
 
-    // 3. Backend was successful; require authoritative teamId from server to prevent duplicate ID drift
-    const secureId = backendResponse.teamId ? String(backendResponse.teamId).trim().toUpperCase() : '';
-    if (!secureId) {
-      return {
-        success: false,
-        message: 'Server did not return an authoritative Pass ID. Please retry or contact the desk.'
-      };
-    }
-    const finalPassword = backendResponse.teamPassword || teamPassword;
-
-    if (isSupabaseConfigured) {
-      try {
-        const sbRes = await Promise.race([
-          registerTeamInSupabase(secureId, formData, finalPassword),
-          new Promise<RegistrationResponse>((resolve) =>
-            setTimeout(() => resolve({ success: true }), 6000)
-          ),
-        ]);
-        if (sbRes && sbRes.success === false && (sbRes.message || '').includes('REGISTRATIONS_CLOSED')) {
-          return {
-            success: false,
-            message: sbRes.message,
-          };
-        }
-      } catch {}
-    }
+    const mirrorNote =
+      isSupabaseConfigured && (!backendResponse || backendResponse.status !== 'success')
+        ? ' Your pass is safely saved in our database; if the confirmation email is delayed, message Admin for a resend.'
+        : '';
 
     const confirmedTicket: TeamTicket = {
       teamId: secureId,
@@ -1335,7 +1354,7 @@ export class SynoraApi {
       teamId: secureId,
       teamPassword: finalPassword,
       ticket: confirmedTicket,
-      message: backendResponse.message || 'Registration confirmed!'
+      message: (backendResponse?.message || 'Registration confirmed!') + mirrorNote
     };
   }
 

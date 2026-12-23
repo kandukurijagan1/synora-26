@@ -39,7 +39,7 @@ var CONFIG = {
   DEFAULT_TIMEZONE: "Asia/Kolkata", // Indian Standard Time (IST)
   DEFAULT_DELAY_MINUTES: 5,         // 5-minute delayed email queue
   WHATSAPP_GROUP_LINK: "https://chat.whatsapp.com/ESMuU0nwLljLXbWpREEmo2",
-  ACTIVE_WEB_APP_URL: "https://script.google.com/macros/s/AKfycbwM70r4XZUezZK0J3KPe5H-FO9FM1JOot5Aba8i-yS4TFeTOL-mfXoRk5q3cUDAXjgiig/exec"
+  ACTIVE_WEB_APP_URL: "https://script.google.com/macros/s/AKfycbyqVs-YRP-kkkyEBSMsDw7pEZMqFFuzktlFiN4kzUx13oWueqJ1Ph21NvY1hlozjjhAig/exec"
 };
 
 // Aliases for backwards compatibility with non-secret defaults
@@ -956,9 +956,14 @@ function setupRegistrationHeaders(sheet) {
  */
 function generateEntryRefCode() {
   var chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+  var bytes = Utilities.computeDigest(
+    Utilities.DigestAlgorithm.SHA_256,
+    Utilities.getUuid() + ":" + Utilities.getUuid() + ":" + new Date().getTime(),
+    Utilities.Charset.UTF_8
+  );
   var code = "";
   for (var i = 0; i < 6; i++) {
-    code += chars.charAt(Math.floor(Math.random() * chars.length));
+    code += chars.charAt(((bytes[i] & 0xff) % chars.length));
   }
   return "CR26-" + code;
 }
@@ -1535,11 +1540,16 @@ function getOrCreateSheet(ss, name) {
 function generateUniqueTeamId(sheet) {
   var charset = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
   var generateCandidate = function() {
+    var bytes = Utilities.computeDigest(
+      Utilities.DigestAlgorithm.SHA_256,
+      Utilities.getUuid() + ":" + Utilities.getUuid() + ":" + new Date().getTime(),
+      Utilities.Charset.UTF_8
+    );
     var p1 = "";
     var p2 = "";
     for (var i = 0; i < 4; i++) {
-      p1 += charset.charAt(Math.floor(Math.random() * charset.length));
-      p2 += charset.charAt(Math.floor(Math.random() * charset.length));
+      p1 += charset.charAt(((bytes[i] & 0xff) % charset.length));
+      p2 += charset.charAt(((bytes[i + 4] & 0xff) % charset.length));
     }
     return "SYN26-" + p1 + "-" + p2;
   };
@@ -4082,9 +4092,214 @@ function saveReceiptToDrive(base64Data, fileName, teamId) {
   return file.getUrl();
 }
 
+// ─── SERVER-SIDE REGISTRATION GATE HELPERS (FAIL-CLOSED) ─────────────
+function normalizeUtrCode_(val) {
+  return String(val || "").trim().toUpperCase().replace(/[^A-Z0-9]/g, "");
+}
+
+function checkRegistrationGateFromSupabase_() {
+  // 1. Instant local emergency kill-switch via Script Properties (0ms, zero network)
+  var forceClosed = getSecret('REGISTRATIONS_FORCE_CLOSED', '');
+  if (forceClosed && String(forceClosed).toLowerCase() === 'true') {
+    return {
+      open: false,
+      reason: 'EMERGENCY_LOCK',
+      message: 'Registrations are officially locked by the organizer. No new submissions are accepted.'
+    };
+  }
+
+  // 2. Short 5-second cache stops spam floods while reacting almost instantly to close toggle
+  var cache = null;
+  var cacheKey = 'reg_gate_status_v1';
+  try {
+    cache = CacheService.getScriptCache();
+    var cached = cache.get(cacheKey);
+    if (cached) {
+      var parsedCache = JSON.parse(cached);
+      if (parsedCache && typeof parsedCache.open === 'boolean') return parsedCache;
+    }
+  } catch (cacheErr) {}
+
+  var sbUrl = getSecret('SUPABASE_URL', '').replace(/\/+$/, '');
+  var sbAnonKey = getSecret('SUPABASE_ANON_KEY', '');
+  if (!sbUrl || !sbAnonKey) {
+    // Explicit opt-out only for controlled local staging tests; default is FAIL-CLOSED.
+    if (String(getSecret('ALLOW_LEGACY_UNCHECKED_REGISTER', '')).toLowerCase() === 'true') {
+      return { open: true, reason: 'LEGACY_OPT_OUT', message: 'Registrations open (legacy mode).' };
+    }
+    return {
+      open: false,
+      reason: 'GATE_UNCONFIGURED',
+      message: 'Registration gate verification is not configured on the mail server. Please contact the organizer.'
+    };
+  }
+
+  try {
+    var resp = UrlFetchApp.fetch(sbUrl + '/rest/v1/rpc/get_registration_gate_status', {
+      method: 'post',
+      contentType: 'application/json',
+      headers: {
+        apikey: sbAnonKey,
+        Authorization: 'Bearer ' + sbAnonKey
+      },
+      payload: '{}',
+      muteHttpExceptions: true
+    });
+    var code = resp.getResponseCode();
+    if (code < 200 || code >= 300) {
+      Logger.log('⚠️ Registration gate RPC returned HTTP ' + code);
+      return {
+        open: false,
+        reason: 'GATE_UNAVAILABLE',
+        message: 'Could not verify live registration status. Please retry shortly.'
+      };
+    }
+    var data = JSON.parse(resp.getContentText() || '{}');
+    var statusObj = {
+      open: data && data.open === true,
+      reason: String((data && data.reason) || (data && data.open === true ? 'OPEN' : 'MANUALLY_CLOSED')),
+      message: String((data && data.message) || 'Registrations are officially closed by the organizer.')
+    };
+    if (cache) {
+      try { cache.put(cacheKey, JSON.stringify(statusObj), 5); } catch (e2) {}
+    }
+    return statusObj;
+  } catch (err) {
+    Logger.log('⚠️ Registration gate check failed closed: ' + err.toString());
+    return {
+      open: false,
+      reason: 'GATE_UNAVAILABLE',
+      message: 'Could not verify live registration status. Please retry shortly.'
+    };
+  }
+}
+
+function verifySupabaseUserJwt_(accessToken) {
+  var token = String(accessToken || '').trim();
+  if (!token) return '';
+  var sbUrl = getSecret('SUPABASE_URL', '').replace(/\/+$/, '');
+  var sbAnonKey = getSecret('SUPABASE_ANON_KEY', '');
+  if (!sbUrl || !sbAnonKey) return '';
+  try {
+    var resp = UrlFetchApp.fetch(sbUrl + '/auth/v1/user', {
+      method: 'get',
+      headers: {
+        apikey: sbAnonKey,
+        Authorization: 'Bearer ' + token
+      },
+      muteHttpExceptions: true
+    });
+    if (resp.getResponseCode() !== 200) return '';
+    var user = JSON.parse(resp.getContentText() || '{}');
+    return String((user && user.email) || '').trim().toLowerCase();
+  } catch (err) {
+    return '';
+  }
+}
+
 // ─── REGISTRATION POST HANDLER ───────────────────────────────────────
-function handleRegistration(ss, params) {
+function handleRegistration(ss, params, e, postJson) {
   params = params || {};
+
+  // 0. Check Admin bypass strictly via server-verified session/key
+  var adminAuth = requireAuthorizedRequest(['superadmin', 'admin'], params, e, postJson);
+  var isVerifiedAdmin = Boolean(adminAuth && adminAuth.ok);
+
+  // 0a. HARD FAIL-CLOSED REGISTRATION GATE (blocks direct curl/Postman POSTs even when closed!)
+  if (!isVerifiedAdmin) {
+    var gate = checkRegistrationGateFromSupabase_();
+    if (!gate.open) {
+      Logger.log('🔒 Blocked registration attempt while gate closed (' + gate.reason + ').');
+      return createJsonResponse({
+        status: 'closed',
+        code: gate.reason,
+        message: 'REGISTRATIONS_CLOSED: ' + (gate.message || 'Registrations are officially closed by the organizer.')
+      });
+    }
+  }
+
+  // 0b. Optional / enforced Google OAuth JWT verification against Supabase Auth
+  var suppliedJwt = String(params.accessToken || params.supabaseAccessToken || '').trim();
+  var verifiedJwtEmail = '';
+  var requireJwt = String(getSecret('REQUIRE_SUPABASE_JWT_ON_REGISTER', '')).toLowerCase() === 'true';
+  if (!isVerifiedAdmin && (suppliedJwt || requireJwt)) {
+    verifiedJwtEmail = verifySupabaseUserJwt_(suppliedJwt);
+    if (!verifiedJwtEmail) {
+      return createJsonResponse({
+        status: 'unauthorized',
+        code: 'INVALID_SESSION',
+        message: 'Verified Google sign-in session is required to register.'
+      });
+    }
+  }
+
+  // 0c. Rate limiting for non-admin callers (prevents scripted spam)
+  if (!isVerifiedAdmin) {
+    try {
+      var rlCache = CacheService.getScriptCache();
+      var globalKey = 'reg_rl_global';
+      var globalHits = parseInt(rlCache.get(globalKey) || '0', 10) + 1;
+      if (globalHits > 80) {
+        return createJsonResponse({
+          status: 'error',
+          code: 'RATE_LIMITED',
+          message: 'Registration server is busy. Please wait a minute and retry.'
+        });
+      }
+      rlCache.put(globalKey, String(globalHits), 60);
+
+      var rlEmail = (verifiedJwtEmail || String(params.leaderEmail || params.teamLeaderMail || '')).trim().toLowerCase();
+      if (rlEmail) {
+        var emailKey = 'reg_rl_em_' + sha256Hex(rlEmail).slice(0, 24);
+        var emailHits = parseInt(rlCache.get(emailKey) || '0', 10) + 1;
+        if (emailHits > 3) {
+          return createJsonResponse({
+            status: 'error',
+            code: 'RATE_LIMITED',
+            message: 'Too many registration attempts for this email. Please wait a few minutes.'
+          });
+        }
+        rlCache.put(emailKey, String(emailHits), 300);
+      }
+    } catch (rlErr) {}
+  }
+
+  if (!params.teamName && !params.leaderName && !params.teamLeaderName && !params.leaderEmail) {
+    Logger.log("ℹ️ handleRegistration called without registration data.");
+    return createJsonResponse({ status: "ready", message: "handleRegistration endpoint is ready." });
+  }
+
+  // 0d. Validate mandatory leader email & JWT email match
+  var rawLeaderEmail = String(params.leaderEmail || params.teamLeaderMail || "").trim().toLowerCase();
+  if (verifiedJwtEmail) {
+    if (rawLeaderEmail && rawLeaderEmail !== verifiedJwtEmail) {
+      return createJsonResponse({
+        status: 'unauthorized',
+        code: 'LEADER_EMAIL_MISMATCH',
+        message: 'Team Leader email must match your verified Google account.'
+      });
+    }
+    rawLeaderEmail = verifiedJwtEmail;
+  }
+  if (!rawLeaderEmail || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(rawLeaderEmail)) {
+    return createJsonResponse({
+      status: 'error',
+      code: 'INVALID_EMAIL',
+      message: 'A valid Team Leader email address is required.'
+    });
+  }
+
+  // 0e. Serialize concurrent Sheet writes via ScriptLock to prevent duplicate/race bypasses
+  var scriptLock = LockService.getScriptLock();
+  if (!scriptLock.tryLock(10000)) {
+    return createJsonResponse({
+      status: 'error',
+      code: 'BUSY',
+      message: 'Another registration is being finalized. Please retry in a few seconds.'
+    });
+  }
+
+  try {
   ss = getSpreadsheet(ss);
 
   if (!ss) {
@@ -4095,19 +4310,18 @@ function handleRegistration(ss, params) {
   var regSheet = (meta && meta.sheet) ? meta.sheet : getOrCreateSheet(ss, CONFIG.REGISTRATIONS_SHEET);
   setupRegistrationHeaders(regSheet);
 
-  if (!params.teamName && !params.leaderName && !params.teamLeaderName && !params.leaderEmail) {
-    Logger.log("ℹ️ handleRegistration called without registration data.");
-    return createJsonResponse({ status: "ready", message: "handleRegistration endpoint is ready." });
-  }
-
-  var teamId = params.teamId || generateUniqueTeamId(regSheet);
+  // Only accept caller-supplied teamId when authenticated (Admin or verified Supabase JWT)
+  // AND matching exact Pass ID format so attackers cannot hijack/spoof arbitrary IDs.
+  var requestedTeamId = String(params.teamId || "").trim().toUpperCase();
+  var teamId = ((isVerifiedAdmin || Boolean(verifiedJwtEmail)) && /^SYN26-[A-Z0-9]{4}-[A-Z0-9]{4}$/.test(requestedTeamId))
+    ? requestedTeamId
+    : generateUniqueTeamId(regSheet);
   var timestamp = Utilities.formatDate(new Date(), "Asia/Kolkata", "dd/MM/yyyy, hh:mm:ss a") + " IST";
   var scheduledDate = calculateScheduledEmailDate(new Date());
   var formattedScheduledTime = formatISTDateTime(scheduledDate);
 
   // Strict Duplicate Check: Team Name, Emails, Mobile Numbers (no hardcoded personal bypass)
   var reqTeamName = String(params.teamName || params.leaderName || "").trim();
-  var rawLeaderEmail = String(params.leaderEmail || params.teamLeaderMail || "").trim().toLowerCase();
   var rawLeaderPhone = String(params.leaderPhone || params.teamLeaderMobile || "").replace(/\D/g, "").slice(-10);
 
   var unlimitedRaw = getSecret('UNLIMITED_TEST_EMAILS', '');
@@ -4130,9 +4344,13 @@ function handleRegistration(ss, params) {
     String(params.member3Phone || params.member3Mobile || "").replace(/\D/g, "").slice(-10)
   ].filter(function(p) { return p.length >= 10; });
 
+  var isExternalCheck = String(params.collegeType || '').toLowerCase() !== 'internal';
+  var reqTxnNorm = isExternalCheck ? normalizeUtrCode_(params.externalTxnId || params.txnId || '') : '';
+
   var existingData = regSheet.getDataRange().getValues();
   var headerMap = getHeaderMap(existingData[0]);
 
+  var colTeamId = headerMap.teamId !== -1 ? headerMap.teamId : 0;
   var colTeamName = headerMap.teamName !== -1 ? headerMap.teamName : 2;
   var colLeaderEmail = headerMap.leaderEmail !== -1 ? headerMap.leaderEmail : 5;
   var colLeaderPhone = headerMap.leaderPhone !== -1 ? headerMap.leaderPhone : 6;
@@ -4142,10 +4360,24 @@ function handleRegistration(ss, params) {
   var colM2Phone = headerMap.m2Phone !== -1 ? headerMap.m2Phone : 12;
   var colM3Email = headerMap.m3Mail !== -1 ? headerMap.m3Mail : 14;
   var colM3Phone = headerMap.m3Phone !== -1 ? headerMap.m3Phone : 15;
+  var colTxn = headerMap.transactionId !== -1 ? headerMap.transactionId : 18;
 
   for (var i = 1; i < existingData.length; i++) {
     var row = existingData[i];
+    var existRowTeamId = String(row[colTeamId] || "").trim().toUpperCase();
     var existTeamName = String(row[colTeamName] || "").trim();
+
+    // 0. Exact Team ID collision check (idempotent mirror protection)
+    if (existRowTeamId && existRowTeamId === teamId.toUpperCase()) {
+      if (!isUnlimitedWhitelisted) {
+        return createJsonResponse({
+          status: "duplicate",
+          field: "teamId",
+          message: "Pass ID '" + teamId + "' is already recorded."
+        });
+      }
+      teamId = generateUniqueTeamId(regSheet);
+    }
 
     // 1. Team Name Duplicate Check (Strict for everyone)
     if (reqTeamName && existTeamName && existTeamName.toLowerCase() === reqTeamName.toLowerCase()) {
@@ -4154,6 +4386,18 @@ function handleRegistration(ss, params) {
         field: "teamName",
         message: "Team name '" + reqTeamName + "' is already registered! Please choose a unique team name."
       });
+    }
+
+    // 1b. Duplicate UTR Check for external paid teams
+    if (reqTxnNorm && reqTxnNorm.length >= 6) {
+      var existTxnNorm = normalizeUtrCode_(row[colTxn] || "");
+      if (existTxnNorm && existTxnNorm === reqTxnNorm) {
+        return createJsonResponse({
+          status: "duplicate",
+          field: "txnId",
+          message: "DUPLICATE_UTR: This UPI Transaction / UTR ID has already been submitted by another team."
+        });
+      }
     }
 
     if (!isUnlimitedWhitelisted) {
@@ -4165,8 +4409,8 @@ function handleRegistration(ss, params) {
         String(row[colM3Email] || "").trim().toLowerCase()
       ].filter(function(e) { return e && e.indexOf("@") !== -1; });
 
-      for (var e = 0; e < reqEmails.length; e++) {
-        var chkEmail = reqEmails[e];
+      for (var eIdx = 0; eIdx < reqEmails.length; eIdx++) {
+        var chkEmail = reqEmails[eIdx];
         if (chkEmail && existEmails.indexOf(chkEmail) !== -1) {
           return createJsonResponse({
             status: "duplicate",
@@ -4184,8 +4428,8 @@ function handleRegistration(ss, params) {
         String(row[colM3Phone] || "").replace(/\D/g, "").slice(-10)
       ].filter(function(p) { return p.length >= 10; });
 
-      for (var p = 0; p < reqPhones.length; p++) {
-        var chkPhone = reqPhones[p];
+      for (var pIdx = 0; pIdx < reqPhones.length; pIdx++) {
+        var chkPhone = reqPhones[pIdx];
         if (existPhones.indexOf(chkPhone) !== -1) {
           return createJsonResponse({
             status: "duplicate",
@@ -4309,6 +4553,9 @@ function handleRegistration(ss, params) {
     scheduledEmailTime: formattedScheduledTime,
     message: "Registration successful! Record created in Google Sheets. Confirmation pass scheduled for dispatch."
   });
+  } finally {
+    try { scriptLock.releaseLock(); } catch (unlockErr) {}
+  }
 }
 
 // ─── GET REQUEST ROUTER (REST & JSONP) ───────────────────────────────
@@ -4739,7 +4986,7 @@ function doPost(e) {
       return createJsonResponse({ status: "error", code: "UNKNOWN_ACTION", message: "Unknown action." });
     }
 
-    return handleRegistration(ss, mergedParams);
+    return handleRegistration(ss, mergedParams, e, postJson);
 
   } catch (error) {
     Logger.log("❌ doPost error: " + error.toString());

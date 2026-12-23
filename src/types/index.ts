@@ -108,6 +108,35 @@ export interface TeamTicket {
   }>;
 }
 
+export type RegistrationLockMode = 'normal' | 'grace' | 'emergency_lock';
+
+export type RegistrationGateReason =
+  | 'OPEN'
+  | 'MANUALLY_CLOSED'
+  | 'EMERGENCY_LOCK'
+  | 'NOT_YET_OPEN'
+  | 'DEADLINE_PASSED'
+  | 'TEAM_CAP_REACHED'
+  | 'SEAT_CAP_REACHED'
+  | 'CONFIG_MISSING'
+  | 'NETWORK_ERROR';
+
+export interface RegistrationGateStatus {
+  open: boolean;
+  reason: RegistrationGateReason;
+  lockMode: RegistrationLockMode;
+  opensAt?: string | null;
+  closesAt?: string | null;
+  maxTeams?: number | null;
+  currentTeams: number;
+  teamsRemaining?: number | null;
+  maxDelegates?: number | null;
+  currentDelegates: number;
+  seatsRemaining?: number | null;
+  message: string;
+  serverTime?: string;
+}
+
 export interface EventConfig {
   id: string;
   eventName: string;
@@ -122,6 +151,12 @@ export interface EventConfig {
   studentFee: number;
   facultyFee: number;
   registrationOpen: boolean;
+  registrationOpensAt?: string | null;
+  registrationClosesAt?: string | null;
+  maxTeams?: number | null;
+  maxDelegates?: number | null;
+  registrationLockMode?: RegistrationLockMode;
+  registrationClosedMessage?: string | null;
   leaderboardFrozen: boolean;
   certificateTemplateUrl: string;
   whatsappGroupUrl: string;

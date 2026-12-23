@@ -6,6 +6,9 @@ import {
   JudgingRubricItem,
   LiveStageMeta,
   ProblemStatementItem,
+  RegistrationGateReason,
+  RegistrationGateStatus,
+  RegistrationLockMode,
   SupportTicket,
   SupportTicketCategory,
   SupportTicketStatus,
@@ -34,6 +37,12 @@ export const DEFAULT_EVENT_CONFIG: EventConfig = {
   studentFee: EVENT_DETAILS.studentFee,
   facultyFee: EVENT_DETAILS.facultyFee,
   registrationOpen: true,
+  registrationOpensAt: null,
+  registrationClosesAt: null,
+  maxTeams: null,
+  maxDelegates: null,
+  registrationLockMode: 'normal',
+  registrationClosedMessage: null,
   leaderboardFrozen: false,
   certificateTemplateUrl: './certificate-template.png',
   whatsappGroupUrl: EVENT_DETAILS.whatsappGroupUrl,
@@ -212,6 +221,15 @@ function mapConfigRow(row: any): EventConfig {
     studentFee: Number(row.student_fee ?? DEFAULT_EVENT_CONFIG.studentFee),
     facultyFee: Number(row.faculty_fee ?? DEFAULT_EVENT_CONFIG.facultyFee),
     registrationOpen: row.registration_open !== false,
+    registrationOpensAt: row.registration_opens_at ?? null,
+    registrationClosesAt: row.registration_closes_at ?? null,
+    maxTeams: row.max_teams != null ? Number(row.max_teams) : null,
+    maxDelegates: row.max_delegates != null ? Number(row.max_delegates) : null,
+    registrationLockMode:
+      row.registration_lock_mode === 'emergency_lock' || row.registration_lock_mode === 'grace'
+        ? row.registration_lock_mode
+        : 'normal',
+    registrationClosedMessage: row.registration_closed_message ?? null,
     leaderboardFrozen: Boolean(row.leaderboard_frozen),
     certificateTemplateUrl:
       !row.certificate_template_url || row.certificate_template_url === '/certificate-template.png'
@@ -227,17 +245,114 @@ function mapConfigRow(row: any): EventConfig {
   };
 }
 
+export async function fetchRegistrationGateStatus(
+  forceRefresh = false
+): Promise<RegistrationGateStatus> {
+  const closedFallback = (reason: RegistrationGateReason, message: string): RegistrationGateStatus => ({
+    open: false,
+    reason,
+    lockMode: reason === 'EMERGENCY_LOCK' || reason === 'CONFIG_MISSING' ? 'emergency_lock' : 'normal',
+    opensAt: null,
+    closesAt: null,
+    maxTeams: null,
+    currentTeams: 0,
+    teamsRemaining: null,
+    maxDelegates: null,
+    currentDelegates: 0,
+    seatsRemaining: null,
+    message,
+  });
+
+  if (!isSupabaseConfigured || !supabase) {
+    return closedFallback(
+      'NETWORK_ERROR',
+      'Live registration service is not configured. Please refresh or contact the organizer.'
+    );
+  }
+
+  try {
+    const rpcRes = await supabase.rpc('get_registration_gate_status');
+    if (!rpcRes.error && rpcRes.data && typeof rpcRes.data === 'object') {
+      const d = rpcRes.data as Record<string, any>;
+      const lockMode: RegistrationLockMode =
+        d.lockMode === 'emergency_lock' || d.lockMode === 'grace' ? d.lockMode : 'normal';
+      const reason = String(d.reason || (d.open === true ? 'OPEN' : 'MANUALLY_CLOSED')) as RegistrationGateReason;
+      return {
+        open: d.open === true,
+        reason,
+        lockMode,
+        opensAt: d.opensAt ?? null,
+        closesAt: d.closesAt ?? null,
+        maxTeams: d.maxTeams != null ? Number(d.maxTeams) : null,
+        currentTeams: Number(d.currentTeams ?? 0),
+        teamsRemaining: d.teamsRemaining != null ? Number(d.teamsRemaining) : null,
+        maxDelegates: d.maxDelegates != null ? Number(d.maxDelegates) : null,
+        currentDelegates: Number(d.currentDelegates ?? 0),
+        seatsRemaining: d.seatsRemaining != null ? Number(d.seatsRemaining) : null,
+        message: String(d.message || (d.open === true ? 'Registrations are open.' : 'Registrations are closed.')),
+        serverTime: d.serverTime ?? undefined,
+      };
+    }
+
+    // Backwards-compatible fallback if Migration 022 hasn't been executed yet:
+    // Read live `event_config.registration_open` directly (NEVER trust localStorage to open registration!).
+    const msg = String(rpcRes.error?.message || '').toLowerCase();
+    if (msg.includes('could not find the function') || msg.includes('get_registration_gate_status')) {
+      const cfgRes = await supabase
+        .from('event_config')
+        .select('registration_open')
+        .eq('id', 'default')
+        .maybeSingle();
+      if (!cfgRes.error && cfgRes.data) {
+        if (forceRefresh) eventConfigCache.clear();
+        const isOpen = cfgRes.data.registration_open === true;
+        return {
+          open: isOpen,
+          reason: isOpen ? 'OPEN' : 'MANUALLY_CLOSED',
+          lockMode: 'normal',
+          opensAt: null,
+          closesAt: null,
+          maxTeams: null,
+          currentTeams: 0,
+          teamsRemaining: null,
+          maxDelegates: null,
+          currentDelegates: 0,
+          seatsRemaining: null,
+          message: isOpen
+            ? 'Registrations are open.'
+            : 'Registrations are officially closed by the organizer. No new submissions are accepted.',
+        };
+      }
+    }
+  } catch {}
+
+  // FAIL CLOSED on network/verification error (never fall back to cached localStorage!)
+  return closedFallback(
+    'NETWORK_ERROR',
+    'Could not verify live registration status right now. Please check your connection and tap Retry.'
+  );
+}
+
 export async function fetchEventConfig(forceRefresh = false): Promise<EventConfig> {
   return eventConfigCache.run(async () => {
     if (isSupabaseConfigured && supabase) {
       try {
+        const fullCols =
+          'id, event_name, event_title, event_subtitle, institution, department, sponsor_full, venue, event_date, date_formatted, student_fee, faculty_fee, registration_open, registration_opens_at, registration_closes_at, max_teams, max_delegates, registration_lock_mode, registration_closed_message, leaderboard_frozen, certificate_template_url, whatsapp_group_url, active_round, submission_deadline, project_submission_enabled, team_portal_enabled, feedback_required_for_certificates, updated_at';
         let res = await supabase
           .from('event_config')
-          .select(
-            'id, event_name, event_title, event_subtitle, institution, department, sponsor_full, venue, event_date, date_formatted, student_fee, faculty_fee, registration_open, leaderboard_frozen, certificate_template_url, whatsapp_group_url, active_round, submission_deadline, project_submission_enabled, team_portal_enabled, feedback_required_for_certificates, updated_at'
-          )
+          .select(fullCols)
           .eq('id', 'default')
           .maybeSingle();
+        if (res.error && res.error.message.toLowerCase().includes('registration_lock_mode')) {
+          res = await supabase
+            .from('event_config')
+            .select(
+              'id, event_name, event_title, event_subtitle, institution, department, sponsor_full, venue, event_date, date_formatted, student_fee, faculty_fee, registration_open, leaderboard_frozen, certificate_template_url, whatsapp_group_url, active_round, submission_deadline, project_submission_enabled, team_portal_enabled, feedback_required_for_certificates, updated_at'
+            )
+            .eq('id', 'default')
+            .maybeSingle();
+        }
         if (res.error && res.error.message.toLowerCase().includes('feedback_required_for_certificates')) {
           res = await supabase
             .from('event_config')
@@ -295,6 +410,12 @@ export async function saveEventConfig(
     student_fee: config.studentFee,
     faculty_fee: config.facultyFee,
     registration_open: config.registrationOpen,
+    registration_opens_at: config.registrationOpensAt || null,
+    registration_closes_at: config.registrationClosesAt || null,
+    max_teams: config.maxTeams && config.maxTeams > 0 ? Math.floor(config.maxTeams) : null,
+    max_delegates: config.maxDelegates && config.maxDelegates > 0 ? Math.floor(config.maxDelegates) : null,
+    registration_lock_mode: config.registrationLockMode || 'normal',
+    registration_closed_message: config.registrationClosedMessage?.trim() || null,
     leaderboard_frozen: config.leaderboardFrozen,
     certificate_template_url: config.certificateTemplateUrl,
     whatsapp_group_url: config.whatsappGroupUrl,
@@ -309,6 +430,23 @@ export async function saveEventConfig(
   let { error } = await supabase.from('event_config').upsert(basePayload);
   let missingPortalColumn = false;
   let missingToggleColumn = false;
+
+  if (
+    error &&
+    /registration_opens_at|registration_closes_at|max_teams|max_delegates|registration_lock_mode|registration_closed_message/i.test(
+      error.message
+    )
+  ) {
+    const withoutGate = { ...basePayload };
+    delete withoutGate.registration_opens_at;
+    delete withoutGate.registration_closes_at;
+    delete withoutGate.max_teams;
+    delete withoutGate.max_delegates;
+    delete withoutGate.registration_lock_mode;
+    delete withoutGate.registration_closed_message;
+    const retryGate = await supabase.from('event_config').upsert(withoutGate);
+    error = retryGate.error;
+  }
 
   if (error && error.message.toLowerCase().includes('feedback_required_for_certificates')) {
     const withoutFeedback = { ...basePayload };

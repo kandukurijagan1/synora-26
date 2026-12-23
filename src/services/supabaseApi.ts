@@ -233,14 +233,39 @@ export async function registerTeamInSupabase(
           'DUPLICATE_UTR: This UPI Transaction / UTR ID has already been submitted by another team. Please enter your own unique transaction ID.',
       };
     }
+    if (rawMsg.includes('DUPLICATE_LEADER')) {
+      return {
+        success: false,
+        message:
+          'DUPLICATE_LEADER: A team is already registered with this Google account. Open your Digital Pass or sign in to view your team.',
+      };
+    }
+    if (rawMsg.includes('RATE_LIMITED')) {
+      return {
+        success: false,
+        message:
+          'RATE_LIMITED: Too many registration attempts from this account. Please wait a few minutes and try again.',
+      };
+    }
+    if (
+      rawMsg.includes('INVALID_FEE') ||
+      rawMsg.includes('INVALID_UTR') ||
+      rawMsg.includes('INVALID_TEAM_SIZE') ||
+      rawMsg.includes('LEADER_EMAIL_MISMATCH') ||
+      rawMsg.includes('INVALID_TEAM_ID') ||
+      rawMsg.includes('UNAUTHENTICATED')
+    ) {
+      return { success: false, message: rawMsg };
+    }
     if (
       rawMsg.includes('REGISTRATIONS_CLOSED') ||
       rawMsg.toLowerCase().includes('row-level security policy')
     ) {
       return {
         success: false,
-        message:
-          'REGISTRATIONS_CLOSED: Registrations are officially closed by the organizer. No new submissions can be accepted. If you already completed payment while registration was closing, please contact the organizers with your UTR/transaction ID and screenshot.',
+        message: rawMsg.includes('REGISTRATIONS_CLOSED')
+          ? rawMsg
+          : 'REGISTRATIONS_CLOSED: Registrations are officially closed by the organizer. No new submissions can be accepted. If you already completed payment while registration was closing, please contact the organizers with your UTR/transaction ID and screenshot.',
       };
     }
     return { success: false, message: rawMsg };

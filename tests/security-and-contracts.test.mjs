@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import vm from 'node:vm';
+import crypto from 'node:crypto';
 
 const ROOT = process.cwd();
 
@@ -426,9 +428,13 @@ test('Migration 012 enforces registration_open server-side and locks down live p
 
   const apiSrc = readText('src/services/api.ts');
   const regMethodSrc = apiSrc.slice(apiSrc.indexOf('public static async registerTeam('));
-  const gateIdx = regMethodSrc.indexOf("from('event_config')");
+  const gateIdx = regMethodSrc.indexOf('fetchRegistrationGateStatus(true)');
+  const sbInsertIdx = regMethodSrc.indexOf('registerTeamInSupabase(');
   const appsScriptPostIdx = regMethodSrc.indexOf('fetch(this.getScriptUrl()');
-  assert.ok(gateIdx > 0 && appsScriptPostIdx > 0 && gateIdx < appsScriptPostIdx, 'registerTeam must check registration_open before posting to Apps Script');
+  assert.ok(
+    gateIdx > 0 && sbInsertIdx > gateIdx && appsScriptPostIdx > sbInsertIdx,
+    'registerTeam must enforce live gate -> Supabase-first commit -> Apps Script mirror'
+  );
 });
 
 test('Migration 013 enforces duplicate-UTR lock, payment verify RBAC, and piggybacked live pings', () => {
@@ -829,4 +835,247 @@ test('Migration 021, Edge Function, Team Portal, Certificate Hub, and Analytics 
 
   const cfgSrc = readText('src/components/organizer/EventConfigManager.tsx');
   assert.match(cfgSrc, /feedbackRequiredForCertificates/);
+});
+
+test('Migration 022 & frontend enforce fail-closed multi-layer registration gate', () => {
+  const m22 = readText('supabase/migrations/022_advanced_registration_gate.sql');
+  assert.match(m22, /get_registration_gate_status/);
+  assert.match(m22, /is_registration_currently_open/);
+  assert.match(m22, /for no key update/i);
+  assert.match(m22, /EMERGENCY_LOCK/);
+  assert.match(m22, /DEADLINE_PASSED/);
+  assert.match(m22, /TEAM_CAP_REACHED/);
+  assert.match(m22, /SEAT_CAP_REACHED/);
+  assert.match(m22, /DUPLICATE_LEADER/);
+  assert.match(m22, /RATE_LIMITED/);
+  assert.match(m22, /INVALID_FEE/);
+  assert.match(m22, /new\.payment_status := 'pending'/i);
+  assert.match(m22, /new\.registration_edit_unlocked := false/i);
+  assert.match(m22, /new\.addon_fee_amount := 0/i);
+  assert.match(m22, /revoke insert on public\.teams from anon/i);
+  assert.match(m22, /audit_logs \(actor_email, actor_role, action, target_type, target_id, details\)/i);
+  assert.match(m22, /set search_path = pg_catalog, public, pg_temp/i);
+  assert.doesNotMatch(m22, /or auth\.uid\(\) is null/i);
+  assert.doesNotMatch(
+    m22,
+    /pg_catalog\.(coalesce|nullif|greatest|least|cast|extract|substring|position|trim|overlay)\s*\(/i
+  );
+
+  // RegistrationSection must never flash form open before server RPC returns
+  const regSrc = readText('src/components/home/RegistrationSection.tsx');
+  assert.match(regSrc, /const \[registrationOpen, setRegistrationOpen\] = useState\(false\)/);
+  assert.match(regSrc, /fetchRegistrationGateStatus/);
+  assert.doesNotMatch(regSrc, /setRegistrationOpen\(cfg\.registrationOpen !== false\)/);
+
+  // platformService must fail closed (NETWORK_ERROR) rather than trusting localStorage
+  const platSrc = readText('src/services/platformService.ts');
+  assert.match(platSrc, /fetchRegistrationGateStatus/);
+  assert.match(platSrc, /'NETWORK_ERROR'/);
+  assert.match(platSrc, /registration_lock_mode/);
+
+  // Code.gs synced to appsScriptSource.ts and free of Math.random() in ID generators
+  const gs = readText('google-apps-script/Code.gs');
+  assert.match(gs, /checkRegistrationGateFromSupabase_/);
+  assert.match(gs, /REGISTRATIONS_FORCE_CLOSED/);
+  assert.match(gs, /LockService\.getScriptLock\(\)/);
+  const entryFn = gs.slice(gs.indexOf('function generateEntryRefCode()'), gs.indexOf('function repairSheetColumnsAndTimestamps'));
+  assert.doesNotMatch(entryFn, /Math\.random/);
+  const teamIdFn = gs.slice(gs.indexOf('function generateUniqueTeamId('), gs.indexOf('var candidate = generateCandidate()'));
+  assert.doesNotMatch(teamIdFn, /Math\.random/);
+});
+
+test('Code.gs handleRegistration VM tests: blocks direct POSTs when closed, force-locked, unconfigured, or unreachable', () => {
+  const gs = readText('google-apps-script/Code.gs');
+
+  function runHandleRegistrationScenario({ props = {}, httpHandler, params = {} }) {
+    const appendedRows = [];
+    let fetchCalls = 0;
+    const cacheStore = new Map();
+    const fakeSheet = {
+      getName: () => 'Sheet1',
+      getLastRow: () => appendedRows.length + 1,
+      getLastColumn: () => 26,
+      getDataRange: () => ({
+        getValues: () => [
+          [
+            'Team ID', 'Timestamp', 'Team Name', 'College', 'Team Leader Name',
+            'Team Leader Mail', 'Team Leader Mobile', 'Member 1 Name', 'Member 1 Mail',
+            'Member 1 Mobile', 'Member 2 Name', 'Member 2 Mail', 'Member 2 Mobile',
+            'Member 3 Name', 'Member 3 Mail', 'Member 3 Mobile', 'Registration Type',
+            'Total Fee Paid (INR)', 'Transaction ID', 'Attachment Link',
+            'ScheduledEmailTime', 'ConfirmationEmailStatus', 'Status', 'CheckInTime',
+            'EmailSentTime', 'Entry Ref',
+          ],
+          ...appendedRows,
+        ],
+      }),
+      getRange: () => ({
+        getValues: () => [[
+          'Team ID', 'Timestamp', 'Team Name', 'College', 'Team Leader Name',
+          'Team Leader Mail', 'Team Leader Mobile', 'Member 1 Name', 'Member 1 Mail',
+          'Member 1 Mobile', 'Member 2 Name', 'Member 2 Mail', 'Member 2 Mobile',
+          'Member 3 Name', 'Member 3 Mail', 'Member 3 Mobile', 'Registration Type',
+          'Total Fee Paid (INR)', 'Transaction ID', 'Attachment Link',
+          'ScheduledEmailTime', 'ConfirmationEmailStatus', 'Status', 'CheckInTime',
+          'EmailSentTime', 'Entry Ref',
+        ]],
+        setValue: () => ({ setFontWeight: () => {} }),
+        setFontWeight: () => ({ setBackground: () => ({ setFontColor: () => {} }) }),
+      }),
+      setFrozenRows: () => {},
+      appendRow: (row) => appendedRows.push(row),
+    };
+    const fakeSs = {
+      getSheets: () => [fakeSheet],
+      getSheetByName: () => fakeSheet,
+      getSpreadsheetTimeZone: () => 'Asia/Kolkata',
+    };
+    const sandbox = {
+      console,
+      Logger: { log: () => {} },
+      Date,
+      Math,
+      JSON,
+      Object,
+      Array,
+      String,
+      Number,
+      Boolean,
+      RegExp,
+      Error,
+      parseInt,
+      isNaN,
+      PropertiesService: {
+        getScriptProperties: () => ({
+          getProperty: (k) => (Object.prototype.hasOwnProperty.call(props, k) ? props[k] : null),
+          setProperty: () => {},
+        }),
+      },
+      CacheService: {
+        getScriptCache: () => ({
+          get: (k) => (cacheStore.has(k) ? cacheStore.get(k) : null),
+          put: (k, v) => cacheStore.set(k, v),
+        }),
+      },
+      LockService: {
+        getScriptLock: () => ({
+          tryLock: () => true,
+          releaseLock: () => {},
+        }),
+      },
+      UrlFetchApp: {
+        fetch: (url, opts) => {
+          fetchCalls += 1;
+          return httpHandler(url, opts);
+        },
+      },
+      Utilities: {
+        DigestAlgorithm: { SHA_256: 'SHA_256' },
+        Charset: { UTF_8: 'UTF_8' },
+        getUuid: () => crypto.randomUUID(),
+        formatDate: () => '23/12/2026, 09:00:00 AM',
+        computeDigest: (_alg, str) => Array.from(crypto.createHash('sha256').update(String(str)).digest()),
+        computeHmacSha256Signature: (d, k) => Array.from(crypto.createHmac('sha256', String(k)).update(String(d)).digest()),
+      },
+      ContentService: {
+        MimeType: { JSON: 'application/json', JAVASCRIPT: 'application/javascript' },
+        createTextOutput: (txt) => ({
+          _txt: txt,
+          setMimeType: function () { return this; },
+          getContent: function () { return this._txt; },
+        }),
+      },
+      DriveApp: { Access: { PRIVATE: 'PRIVATE' }, Permission: { NONE: 'NONE' } },
+      MailApp: { sendEmail: () => {} },
+      SpreadsheetApp: { getActiveSpreadsheet: () => fakeSs },
+    };
+    vm.createContext(sandbox);
+    vm.runInContext(gs, sandbox);
+    const out = sandbox.handleRegistration(
+      fakeSs,
+      {
+        teamName: 'SyntheticBypassTeam',
+        leaderName: 'Test Leader',
+        leaderEmail: 'bypass@example.com',
+        leaderPhone: '9876543210',
+        collegeType: 'external',
+        txnId: 'UTR123456789',
+        totalFee: '400',
+        ...params,
+      },
+      { parameter: {} },
+      null
+    );
+    return { body: JSON.parse(out.getContent()), appendedRows, fetchCalls };
+  }
+
+  // A. Closed in Supabase -> blocked, 0 rows written
+  const closedRes = runHandleRegistrationScenario({
+    props: { SUPABASE_URL: 'https://example.supabase.co', SUPABASE_ANON_KEY: 'anon-test' },
+    httpHandler: () => ({
+      getResponseCode: () => 200,
+      getContentText: () => JSON.stringify({ open: false, reason: 'MANUALLY_CLOSED', message: 'Closed!' }),
+    }),
+  });
+  assert.equal(closedRes.body.status, 'closed');
+  assert.equal(closedRes.body.code, 'MANUALLY_CLOSED');
+  assert.equal(closedRes.appendedRows.length, 0);
+
+  // B. Emergency kill-switch -> blocked at 0ms without calling Supabase
+  const killRes = runHandleRegistrationScenario({
+    props: { REGISTRATIONS_FORCE_CLOSED: 'true', SUPABASE_URL: 'https://example.supabase.co', SUPABASE_ANON_KEY: 'anon-test' },
+    httpHandler: () => { throw new Error('Should not be called'); },
+  });
+  assert.equal(killRes.body.status, 'closed');
+  assert.equal(killRes.body.code, 'EMERGENCY_LOCK');
+  assert.equal(killRes.fetchCalls, 0);
+  assert.equal(killRes.appendedRows.length, 0);
+
+  // C. Supabase error/outage -> FAIL CLOSED
+  const errRes = runHandleRegistrationScenario({
+    props: { SUPABASE_URL: 'https://example.supabase.co', SUPABASE_ANON_KEY: 'anon-test' },
+    httpHandler: () => ({ getResponseCode: () => 500, getContentText: () => 'boom' }),
+  });
+  assert.equal(errRes.body.status, 'closed');
+  assert.equal(errRes.body.code, 'GATE_UNAVAILABLE');
+  assert.equal(errRes.appendedRows.length, 0);
+
+  // D. Unconfigured Script Properties -> FAIL CLOSED
+  const uncfgRes = runHandleRegistrationScenario({
+    props: {},
+    httpHandler: () => { throw new Error('Should not be called'); },
+  });
+  assert.equal(uncfgRes.body.status, 'closed');
+  assert.equal(uncfgRes.body.code, 'GATE_UNCONFIGURED');
+  assert.equal(uncfgRes.appendedRows.length, 0);
+
+  // E. Require JWT mode blocks unauthenticated curl even while OPEN
+  const noJwtRes = runHandleRegistrationScenario({
+    props: {
+      SUPABASE_URL: 'https://example.supabase.co',
+      SUPABASE_ANON_KEY: 'anon-test',
+      REQUIRE_SUPABASE_JWT_ON_REGISTER: 'true',
+    },
+    httpHandler: () => ({
+      getResponseCode: () => 200,
+      getContentText: () => JSON.stringify({ open: true, reason: 'OPEN' }),
+    }),
+  });
+  assert.equal(noJwtRes.body.status, 'unauthorized');
+  assert.equal(noJwtRes.body.code, 'INVALID_SESSION');
+  assert.equal(noJwtRes.appendedRows.length, 0);
+
+  // F. When OPEN without JWT, spoofed caller teamId is ignored and replaced with server CSPRNG ID
+  const openRes = runHandleRegistrationScenario({
+    props: { SUPABASE_URL: 'https://example.supabase.co', SUPABASE_ANON_KEY: 'anon-test' },
+    params: { teamId: 'SYN26-FAKE-9999' },
+    httpHandler: () => ({
+      getResponseCode: () => 200,
+      getContentText: () => JSON.stringify({ open: true, reason: 'OPEN' }),
+    }),
+  });
+  assert.equal(openRes.body.status, 'success');
+  assert.notEqual(openRes.body.teamId, 'SYN26-FAKE-9999');
+  assert.match(openRes.body.teamId, /^SYN26-[23456789ABCDEFGHJKLMNPQRSTUVWXYZ]{4}-[23456789ABCDEFGHJKLMNPQRSTUVWXYZ]{4}$/);
+  assert.equal(openRes.appendedRows.length, 1);
 });

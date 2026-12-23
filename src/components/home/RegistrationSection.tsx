@@ -37,6 +37,7 @@ import { EVENT_DETAILS } from '../../data/hackathonData';
 import { SynoraApi } from '../../services/api';
 import {
   fetchEventConfig,
+  fetchRegistrationGateStatus,
   notifyAdminEvent,
   notifyAdminEventOnce,
   signInForRegistrationWithGoogleOAuth,
@@ -50,7 +51,7 @@ import {
   updateMyRegisteredTeamInSupabase,
   uploadEditModeDocViaEdge,
 } from '../../services/supabaseApi';
-import { TeamTicket, TeamTicketMember } from '../../types';
+import { RegistrationGateStatus, TeamTicket, TeamTicketMember } from '../../types';
 import { supabase, isSupabaseConfigured } from '../../services/supabaseClient';
 import { soundFX } from '../../utils/audio';
 import { emitLiveStage } from '../../utils/liveStage';
@@ -69,8 +70,10 @@ export const RegistrationSection: React.FC<RegistrationSectionProps> = ({
   const [currentStep, setCurrentStep] = useState(1);
   const [copiedUpi, setCopiedUpi] = useState(false);
   const [copiedTeamId, setCopiedTeamId] = useState(false);
-  const [registrationOpen, setRegistrationOpen] = useState(true);
+  // Fail-closed initial state: NEVER flash the registration form open before live server check finishes
+  const [registrationOpen, setRegistrationOpen] = useState(false);
   const [registrationStatusLoaded, setRegistrationStatusLoaded] = useState(false);
+  const [gateStatus, setGateStatus] = useState<RegistrationGateStatus | null>(null);
 
   // Quick Pass Search Input
   const [quickSearchInput, setQuickSearchInput] = useState('');
@@ -317,38 +320,50 @@ export const RegistrationSection: React.FC<RegistrationSectionProps> = ({
     };
   }, []);
 
-  // Live registration-open sync (instant event + visibility + 45s poll)
+  const syncGateStatus = React.useCallback((force = false) => {
+    void Promise.all([
+      fetchRegistrationGateStatus(force),
+      fetchEventConfig(force),
+    ]).then(([gate, cfg]) => {
+      setGateStatus(gate);
+      setRegistrationOpen(gate.open === true);
+      if (Number(cfg.studentFee) > 0) setLiveStudentFee(Number(cfg.studentFee));
+      if (Number(cfg.facultyFee) > 0) setLiveFacultyFee(Number(cfg.facultyFee));
+      setRegistrationStatusLoaded(true);
+    });
+  }, []);
+
+  // Live registration-open sync (fail-closed RPC + instant event + visibility + 30s poll)
   useEffect(() => {
     let active = true;
-    const syncRegOpen = (force = false) => {
-      void fetchEventConfig(force).then((cfg) => {
+    const runSync = (force = false) => {
+      void Promise.all([
+        fetchRegistrationGateStatus(force),
+        fetchEventConfig(force),
+      ]).then(([gate, cfg]) => {
         if (!active) return;
-        setRegistrationOpen(cfg.registrationOpen !== false);
+        setGateStatus(gate);
+        setRegistrationOpen(gate.open === true);
         if (Number(cfg.studentFee) > 0) setLiveStudentFee(Number(cfg.studentFee));
         if (Number(cfg.facultyFee) > 0) setLiveFacultyFee(Number(cfg.facultyFee));
         setRegistrationStatusLoaded(true);
       });
     };
-    syncRegOpen(true);
+    runSync(true);
 
-    const onConfigUpdated = (e: Event) => {
-      const detail = (e as CustomEvent<{ registrationOpen?: boolean }>).detail;
-      if (detail && typeof detail.registrationOpen === 'boolean') {
-        setRegistrationOpen(detail.registrationOpen);
-        setRegistrationStatusLoaded(true);
-      } else {
-        syncRegOpen(true);
-      }
+    const onConfigUpdated = () => {
+      // Always re-verify via live server RPC rather than trusting custom events
+      runSync(true);
     };
     const onVis = () => {
-      if (!document.hidden) syncRegOpen(true);
+      if (!document.hidden) runSync(true);
     };
 
     window.addEventListener('synora-event-config-updated', onConfigUpdated);
     document.addEventListener('visibilitychange', onVis);
     const poll = setInterval(() => {
-      if (!document.hidden) syncRegOpen(true);
-    }, 45000);
+      if (!document.hidden) runSync(true);
+    }, 30000);
 
     return () => {
       active = false;
@@ -1214,18 +1229,19 @@ export const RegistrationSection: React.FC<RegistrationSectionProps> = ({
     setIsSubmitting(true);
     setSubmitError(null);
 
-    // Re-check live registration status right before submitting
-    try {
-      const latestCfg = await fetchEventConfig(true);
-      if (latestCfg.registrationOpen === false) {
-        setIsSubmitting(false);
-        setRegistrationOpen(false);
-        setSubmitError(
-          'Registrations were just closed by the organizer. If you already completed payment, save your UTR/transaction ID and screenshot and contact the organizers immediately.'
-        );
-        return;
-      }
-    } catch {}
+    // Re-check live registration gate right before submitting (fail CLOSED on error!)
+    const latestGate = await fetchRegistrationGateStatus(true);
+    setGateStatus(latestGate);
+    if (!latestGate.open) {
+      setIsSubmitting(false);
+      setRegistrationOpen(false);
+      setSubmitError(
+        latestGate.reason === 'NETWORK_ERROR'
+          ? latestGate.message
+          : `${latestGate.message} If you already completed payment, save your UTR/transaction ID and screenshot and contact the organizers immediately.`
+      );
+      return;
+    }
 
     const finalTxnId = collegeType === 'internal' ? `SIMATS-${internalRegNo.trim() || 'VERIFIED'}` : txnId.trim();
     const finalFee = collegeType === 'internal' ? 0 : totalFee;
@@ -1385,7 +1401,26 @@ export const RegistrationSection: React.FC<RegistrationSectionProps> = ({
     };
   }, [onRegistrationStepChange]);
 
-  // Hard UI lock: once Admin closes registration, block new registrations immediately
+  // Fail-closed loading state: never flash form inputs before server gate responds
+  if (
+    !registrationStatusLoaded &&
+    !submittedTeamId &&
+    !existingTeam &&
+    !teammateNotice
+  ) {
+    return (
+      <section id="register" className="py-24 relative z-10">
+        <div className="max-w-2xl mx-auto px-4 text-center">
+          <div className="p-8 rounded-3xl glass-card border border-white/10 inline-flex items-center gap-3 text-sm text-gray-300">
+            <RefreshCw className="w-4 h-4 text-orange-400 animate-spin" />
+            <span>Checking live registration availability...</span>
+          </div>
+        </div>
+      </section>
+    );
+  }
+
+  // Hard UI lock: once server reports closed / capped / locked / deadline passed / unverifiable, block new registrations immediately
   if (
     registrationStatusLoaded &&
     !registrationOpen &&
@@ -1398,6 +1433,8 @@ export const RegistrationSection: React.FC<RegistrationSectionProps> = ({
         onOpenPass={() => onPassGenerated('')}
         hasPendingPayment={currentStep >= 4 || Boolean(txnId.trim() || paymentScreenshotBase64)}
         pendingTxnId={txnId.trim()}
+        gateStatus={gateStatus}
+        onRetryGate={() => syncGateStatus(true)}
       />
     );
   }

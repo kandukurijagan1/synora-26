@@ -1,38 +1,116 @@
 import React from 'react';
-import { Lock, Calendar, MapPin, IdCard, MessageCircle, Ticket, Mail } from 'lucide-react';
+import { Lock, Calendar, MapPin, IdCard, MessageCircle, Ticket, Mail, RefreshCw, Clock, Users } from 'lucide-react';
 import { EVENT_DETAILS } from '../../data/hackathonData';
+import { RegistrationGateStatus } from '../../types';
 import { openContactAdminModal } from '../common/ContactAdminModal';
 
 interface RegistrationClosedProps {
   onOpenPass: () => void;
   hasPendingPayment?: boolean;
   pendingTxnId?: string;
+  gateStatus?: RegistrationGateStatus | null;
+  onRetryGate?: () => void;
 }
 
 export const RegistrationClosed: React.FC<RegistrationClosedProps> = ({
   onOpenPass,
   hasPendingPayment = false,
   pendingTxnId,
+  gateStatus,
+  onRetryGate,
 }) => {
+  const reason = gateStatus?.reason || 'MANUALLY_CLOSED';
+  const isNetworkError = reason === 'NETWORK_ERROR' || reason === 'CONFIG_MISSING';
+  const isNotYetOpen = reason === 'NOT_YET_OPEN';
+  const isDeadlinePassed = reason === 'DEADLINE_PASSED';
+  const isCapReached = reason === 'TEAM_CAP_REACHED' || reason === 'SEAT_CAP_REACHED';
+  const isEmergencyLock = reason === 'EMERGENCY_LOCK';
+
+  const badgeLabel = isNetworkError
+    ? 'Live Verification Paused'
+    : isNotYetOpen
+      ? 'Opening Soon'
+      : isDeadlinePassed
+        ? 'Deadline Passed'
+        : isCapReached
+          ? 'Capacity Reached'
+          : isEmergencyLock
+            ? 'Emergency Hard-Lock'
+            : 'Closed by Organizer';
+
+  const headlineAccent = isNetworkError
+    ? 'Temporarily Unavailable'
+    : isNotYetOpen
+      ? 'Not Yet Open'
+      : isCapReached
+        ? 'Full'
+        : 'Closed';
+
+  const formattedOpensAt = gateStatus?.opensAt
+    ? new Date(gateStatus.opensAt).toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' })
+    : null;
+  const formattedClosesAt = gateStatus?.closesAt
+    ? new Date(gateStatus.closesAt).toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' })
+    : null;
+
   return (
     <section id="register" className="py-24 bg-gradient-to-b from-[#03000a] to-[#090514] relative z-10">
       <div className="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8">
         <div className="text-center max-w-2xl mx-auto mb-10">
           <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-red-500/10 border border-red-500/30 text-red-300 text-xs font-semibold mb-3">
-            <Lock className="w-3.5 h-3.5" />
+            {isNotYetOpen ? <Clock className="w-3.5 h-3.5" /> : <Lock className="w-3.5 h-3.5" />}
             <span>Portal Status</span>
           </div>
           <h2 className="font-display font-extrabold text-3xl sm:text-4xl text-white mb-2">
-            Registrations <span className="text-red-400">Closed</span>
+            Registrations <span className={isNotYetOpen ? 'text-amber-400' : 'text-red-400'}>{headlineAccent}</span>
           </h2>
           <p className="text-sm text-gray-400 mb-3">
-            Online delegate registrations for CRISPR '26 Workshop are officially closed.
+            {gateStatus?.message ||
+              "Online delegate registrations for CRISPR '26 Workshop are officially closed."}
           </p>
           <div className="inline-flex items-center gap-2 px-4 py-1.5 rounded-full bg-red-500/10 border border-red-500/30 text-xs font-semibold text-red-300">
-            <span className="w-2 h-2 rounded-full bg-red-500 animate-ping" />
-            <span>Closed by Organizer</span>
+            <span className={`w-2 h-2 rounded-full ${isNotYetOpen ? 'bg-amber-400' : 'bg-red-500'} animate-ping`} />
+            <span>{badgeLabel}</span>
           </div>
         </div>
+
+        {(isNetworkError && onRetryGate) && (
+          <div className="mb-6 flex justify-center">
+            <button
+              type="button"
+              onClick={onRetryGate}
+              className="inline-flex items-center gap-2 px-5 py-2.5 rounded-full bg-orange-500 hover:bg-orange-400 text-black font-bold text-xs cursor-pointer"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              Retry Live Status Check
+            </button>
+          </div>
+        )}
+
+        {(isNotYetOpen && formattedOpensAt) && (
+          <div className="mb-6 p-4 rounded-2xl bg-amber-950/40 border border-amber-500/35 text-amber-100 text-xs sm:text-sm text-center">
+            <Clock className="w-4 h-4 text-amber-300 inline-block mr-1.5 -mt-0.5" />
+            Scheduled opening: <strong className="text-white">{formattedOpensAt}</strong>
+          </div>
+        )}
+
+        {(isDeadlinePassed && formattedClosesAt) && (
+          <div className="mb-6 p-4 rounded-2xl bg-red-950/30 border border-red-500/30 text-red-100 text-xs sm:text-sm text-center">
+            Registration deadline closed at <strong className="text-white">{formattedClosesAt}</strong>.
+          </div>
+        )}
+
+        {isCapReached && (gateStatus?.maxTeams || gateStatus?.maxDelegates) && (
+          <div className="mb-6 p-4 rounded-2xl bg-red-950/30 border border-red-500/30 text-red-100 text-xs sm:text-sm text-center flex flex-wrap items-center justify-center gap-4">
+            <Users className="w-4 h-4 text-red-300" />
+            {gateStatus.maxTeams ? (
+              <span>Teams: <strong className="text-white">{gateStatus.currentTeams} / {gateStatus.maxTeams}</strong></span>
+            ) : null}
+            {gateStatus.maxDelegates ? (
+              <span>Delegates: <strong className="text-white">{gateStatus.currentDelegates} / {gateStatus.maxDelegates}</strong></span>
+            ) : null}
+          </div>
+        )}
 
         {hasPendingPayment && (
           <div className="mb-6 p-4 rounded-2xl bg-amber-950/50 border border-amber-500/40 text-amber-100 text-xs sm:text-sm leading-relaxed text-left">
