@@ -2941,7 +2941,14 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
 
               {activeTab === 'feedback' && (isFullAdmin || effectiveRole === 'coordinator' || effectiveRole === 'verifier') && (
                 <div className="mb-6">
-                  <FeedbackAnalyticsPanel />
+                  <FeedbackAnalyticsPanel
+                    teams={teams}
+                    onOpenTeamDetails={(team) => {
+                      setSelectedTeam(team);
+                      setDetailFeedback(null);
+                      setIsDetailModalOpen(true);
+                    }}
+                  />
                 </div>
               )}
 

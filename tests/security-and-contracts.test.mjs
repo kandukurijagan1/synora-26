@@ -1325,3 +1325,26 @@ test('Customizable N-round evaluation system supports 1-10 dynamic rounds (2/3/4
   const cfgSrc = readText('src/components/organizer/EventConfigManager.tsx');
   assert.match(cfgSrc, /normalizeEvaluationRounds\(config\.evaluationRounds\)/);
 });
+
+test('FeedbackAnalyticsPanel and SubmissionsHub expose Submitted vs Pending visibility, All-Stages Tracker, contact links, and safe CSV', () => {
+  const fbSrc = readText('src/components/organizer/FeedbackAnalyticsPanel.tsx');
+  assert.match(fbSrc, /Pending Feedback \(/);
+  assert.match(fbSrc, /All Checked-In \(/);
+  assert.match(fbSrc, /Copy Pending Emails/);
+  assert.match(fbSrc, /Copy Reminder Msg/);
+  assert.match(fbSrc, /tel:\$\{t\.leaderPhone\}/);
+  assert.match(fbSrc, /Export Pending CSV/);
+  assert.match(fbSrc, /function csvSafeCell/);
+
+  const subSrc = readText('src/components/organizer/SubmissionsHub.tsx');
+  assert.match(subSrc, /All-Stages Tracker/);
+  assert.match(subSrc, /Copy Filtered Emails/);
+  assert.match(subSrc, /Need PS Lock/);
+  assert.match(subSrc, /Need Marks/);
+  assert.match(subSrc, /Need Feedback/);
+  assert.match(subSrc, /fetchFeedbackSubmittedTeamIds/);
+  assert.match(subSrc, /function csvSafeCell/);
+
+  const orgSrc = readText('src/components/organizer/OrganizerPortal.tsx');
+  assert.match(orgSrc, /<FeedbackAnalyticsPanel\s+teams=\{teams\}/);
+});
