@@ -24,6 +24,7 @@ import {
 import {
   dispatchCertificateEmailViaEdge,
   fetchEventConfig,
+  fetchFeedbackSubmittedTeamIds,
   getLocalEmailedMap,
 } from '../../services/platformService';
 import {
@@ -62,8 +63,10 @@ export const CertificateHub: React.FC<CertificateHubProps> = ({
   const [busyId, setBusyId] = useState<string | null>(null);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [filterMode, setFilterMode] = useState<
-    'all' | 'qualified' | 'released' | 'sent' | 'unsent' | 'ineligible'
+    'all' | 'qualified' | 'released' | 'sent' | 'unsent' | 'feedback_pending' | 'ineligible'
   >('all');
+  const [feedbackRequired, setFeedbackRequired] = useState(false);
+  const [feedbackIds, setFeedbackIds] = useState<Set<string>>(() => new Set());
   const [search, setSearch] = useState('');
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [previewTitle, setPreviewTitle] = useState('');
@@ -95,7 +98,9 @@ export const CertificateHub: React.FC<CertificateHubProps> = ({
         preloadCertificateTemplate(cfg.certificateTemplateUrl);
       }
       if (cfg.eventName) setEventName(cfg.eventName);
+      setFeedbackRequired(Boolean(cfg.feedbackRequiredForCertificates));
     });
+    void fetchFeedbackSubmittedTeamIds().then(setFeedbackIds);
   }, []);
 
   useEffect(() => {
@@ -164,8 +169,16 @@ export const CertificateHub: React.FC<CertificateHubProps> = ({
   const getMailSentAt = (t: TeamTicket): string | undefined =>
     t.certificateEmailedAt || emailedMap[t.teamId.toUpperCase()];
 
+  const hasSubmittedFeedback = (teamId: string): boolean =>
+    feedbackIds.has(teamId.toUpperCase());
+
   const isTeamQualified = (t: TeamTicket) =>
-    Boolean(t.checkedIn && t.problemStatementLocked && (scoresMap[t.teamId] || topRankMap[t.teamId]));
+    Boolean(
+      t.checkedIn &&
+        t.problemStatementLocked &&
+        (scoresMap[t.teamId] || topRankMap[t.teamId]) &&
+        (!feedbackRequired || hasSubmittedFeedback(t.teamId))
+    );
 
   const filteredTeams = useMemo(() => {
     const localReleased = getLocalReleasedMap();
@@ -182,6 +195,7 @@ export const CertificateHub: React.FC<CertificateHubProps> = ({
       if (filterMode === 'released' && !isIssued) return false;
       if (filterMode === 'sent' && !sentAt) return false;
       if (filterMode === 'unsent' && (!qualified || Boolean(sentAt))) return false;
+      if (filterMode === 'feedback_pending' && (!t.checkedIn || hasSubmittedFeedback(t.teamId))) return false;
       if (filterMode === 'ineligible' && qualified) return false;
       if (!q) return true;
       return (
@@ -191,7 +205,7 @@ export const CertificateHub: React.FC<CertificateHubProps> = ({
         t.leaderEmail.toLowerCase().includes(q)
       );
     });
-  }, [teams, filterMode, search, releasedAllFlag, scoresMap, emailedMap]);
+  }, [teams, filterMode, search, releasedAllFlag, scoresMap, emailedMap, feedbackIds, feedbackRequired]);
 
   const mailSentCount = useMemo(
     () => teams.filter((t) => Boolean(getMailSentAt(t))).length,
@@ -662,6 +676,7 @@ export const CertificateHub: React.FC<CertificateHubProps> = ({
               ['released', `Released (${releasedCount})`],
               ['sent', `Mail Sent (${mailSentCount})`],
               ['unsent', `Mail Pending (${pendingEligibleCount})`],
+              ['feedback_pending', `Feedback Pending (${teams.filter((t) => t.checkedIn && !hasSubmittedFeedback(t.teamId)).length})`],
               ['ineligible', 'Not Qualified'],
             ] as const
           ).map(([key, label]) => (
@@ -803,7 +818,8 @@ export const CertificateHub: React.FC<CertificateHubProps> = ({
               const hasPS = Boolean(team.problemStatementLocked);
               const evalScore = scoresMap[team.teamId];
               const hasEval = Boolean(evalScore);
-              const qualified = hasAtt && hasPS && hasEval;
+              const hasFb = hasSubmittedFeedback(team.teamId);
+              const qualified = hasAtt && hasPS && hasEval && (!feedbackRequired || hasFb);
               const isIssued =
                 qualified &&
                 (team.certificateStatus === 'issued' ||
@@ -860,6 +876,17 @@ export const CertificateHub: React.FC<CertificateHubProps> = ({
                         }`}
                       >
                         Eval {hasEval ? `(${evalScore.totalScore})` : '✗'}
+                      </span>
+                      <span
+                        className={`px-1.5 py-0.5 rounded ${
+                          hasFb
+                            ? 'bg-emerald-500/20 text-emerald-300'
+                            : feedbackRequired
+                              ? 'bg-amber-500/20 text-amber-300'
+                              : 'bg-slate-800 text-slate-500'
+                        }`}
+                      >
+                        FB {hasFb ? '✓' : '✗'}
                       </span>
                     </div>
                   </td>

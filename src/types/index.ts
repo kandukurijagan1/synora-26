@@ -129,7 +129,64 @@ export interface EventConfig {
   submissionDeadline?: string;
   projectSubmissionEnabled?: boolean;
   teamPortalEnabled?: boolean;
+  feedbackRequiredForCertificates?: boolean;
   updatedAt?: string;
+}
+
+export interface TeamFeedbackPayload {
+  eventOverallRating: number;
+  contentQualityRating: number;
+  handsOnRating: number;
+  mentorshipRating: number;
+  organizationRating: number;
+  websiteOverallRating: number;
+  registrationEaseRating: number;
+  digitalPassRating: number;
+  portalSpeedRating: number;
+  npsScore: number;
+  wouldRecommend: boolean;
+  favoritePart: string;
+  websiteIssues?: string;
+  eventSuggestions?: string;
+  futureTopics: string[];
+  testimonialConsent: boolean;
+}
+
+export interface TeamFeedbackRecord extends TeamFeedbackPayload {
+  teamId: string;
+  teamName?: string;
+  college?: string;
+  leaderName?: string;
+  submittedByEmail?: string;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface FeedbackAnalyticsSummary {
+  totalResponses: number;
+  checkedInTeams: number;
+  responseRatePct: number;
+  npsScore: number;
+  promoters: number;
+  detractors: number;
+  recommendPct: number;
+  avgEventOverall: number;
+  avgContentQuality: number;
+  avgHandsOn: number;
+  avgMentorship: number;
+  avgOrganization: number;
+  avgWebsiteOverall: number;
+  avgRegistrationEase: number;
+  avgDigitalPass: number;
+  avgPortalSpeed: number;
+}
+
+export interface FeedbackAnalyticsSnapshot {
+  ok: boolean;
+  summary: FeedbackAnalyticsSummary;
+  topTopics: Array<{ topic: string; count: number }>;
+  items: TeamFeedbackRecord[];
+  message?: string;
 }
 
 export interface ProblemStatementItem {

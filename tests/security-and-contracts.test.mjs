@@ -789,3 +789,42 @@ test('Database communication uses preconnect, PK lookups, parallel checks, blob-
     /pg_catalog\.(coalesce|nullif|greatest|least|cast|extract|substring|position|trim|overlay)\s*\(/i
   );
 });
+
+test('Migration 021, Edge Function, Team Portal, Certificate Hub, and Analytics enforce Event & Website feedback gate for certificates', () => {
+  const m21 = readText('supabase/migrations/021_feedback_certificate_gate.sql');
+  assert.match(m21, /feedback_required_for_certificates/);
+  assert.match(m21, /create table if not exists public\.event_feedback/i);
+  assert.match(m21, /team_id text not null unique references public\.teams/i);
+  assert.match(m21, /revoke all on public\.event_feedback from public, anon, authenticated/i);
+  assert.match(m21, /NOT_CHECKED_IN/);
+  assert.match(m21, /submit_team_feedback/);
+  assert.match(m21, /get_my_feedback_status/);
+  assert.match(m21, /get_feedback_submitted_team_ids/);
+  assert.match(m21, /list_event_feedback_analytics/);
+  assert.match(m21, /set search_path = pg_catalog, public, pg_temp/i);
+  assert.doesNotMatch(
+    m21,
+    /pg_catalog\.(coalesce|nullif|greatest|least|cast|extract|substring|position|trim|overlay)\s*\(/i
+  );
+
+  const certEdge = readText('supabase/functions/send-certificate-email/index.ts');
+  assert.match(certEdge, /feedback_required_for_certificates/);
+  assert.match(certEdge, /FEEDBACK_REQUIRED/);
+  assert.match(certEdge, /from\('event_feedback'\)/);
+
+  const teamSrc = readText('src/components/team/TeamPortalView.tsx');
+  assert.match(teamSrc, /TeamFeedbackCard/);
+  assert.match(teamSrc, /fetchMyFeedbackStatus/);
+  assert.match(teamSrc, /4\. Feedback/);
+
+  const hubSrc = readText('src/components/organizer/CertificateHub.tsx');
+  assert.match(hubSrc, /fetchFeedbackSubmittedTeamIds/);
+  assert.match(hubSrc, /feedback_pending/);
+
+  const orgSrc = readText('src/components/organizer/OrganizerPortal.tsx');
+  assert.match(orgSrc, /FeedbackAnalyticsPanel/);
+  assert.match(orgSrc, /activeTab === 'feedback'/);
+
+  const cfgSrc = readText('src/components/organizer/EventConfigManager.tsx');
+  assert.match(cfgSrc, /feedbackRequiredForCertificates/);
+});

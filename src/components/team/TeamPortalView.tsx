@@ -14,7 +14,7 @@ import {
   Save,
   RefreshCw,
 } from 'lucide-react';
-import { ProblemStatementItem, TeamTicket } from '../../types';
+import { ProblemStatementItem, TeamFeedbackRecord, TeamTicket } from '../../types';
 import { emitLiveStage } from '../../utils/liveStage';
 import {
   fetchMyLeaderTeamFromSupabase,
@@ -25,6 +25,7 @@ import {
 import {
   DEFAULT_PROBLEM_STATEMENTS,
   fetchEventConfig,
+  fetchMyFeedbackStatus,
   fetchProblemStatements,
   fetchProblemStatementUsage,
   formatProblemStatementLabel,
@@ -39,6 +40,7 @@ import { uploadFileToStorage } from '../../services/storageService';
 import { buildTeamCertificatesZip } from '../../utils/certificateGenerator';
 import { LiveAnnouncementBanner } from '../home/LiveAnnouncementBanner';
 import { openContactAdminModal } from '../common/ContactAdminModal';
+import { TeamFeedbackCard } from './TeamFeedbackCard';
 
 interface TeamPortalViewProps {
   onBackHome: () => void;
@@ -91,6 +93,11 @@ export const TeamPortalView: React.FC<TeamPortalViewProps> = ({ onBackHome }) =>
   const [projectSubmissionEnabled, setProjectSubmissionEnabled] = useState(false);
   const [teamPortalEnabled, setTeamPortalEnabled] = useState(false);
   const [portalConfigLoaded, setPortalConfigLoaded] = useState(false);
+
+  // Event & Website feedback gate for certificate download
+  const [feedbackRequired, setFeedbackRequired] = useState(false);
+  const [feedbackSubmitted, setFeedbackSubmitted] = useState(false);
+  const [feedbackRecord, setFeedbackRecord] = useState<TeamFeedbackRecord | null>(null);
 
   useEffect(() => {
     // Auto-sign in ONLY when a verified Team Leader Google OAuth session is active.
@@ -148,6 +155,7 @@ export const TeamPortalView: React.FC<TeamPortalViewProps> = ({ onBackHome }) =>
       setSubmissionDeadline(cfg.submissionDeadline || '');
       setProjectSubmissionEnabled(Boolean(cfg.projectSubmissionEnabled));
       setTeamPortalEnabled(Boolean(cfg.teamPortalEnabled));
+      setFeedbackRequired(Boolean(cfg.feedbackRequiredForCertificates));
       setPortalConfigLoaded(true);
     });
 
@@ -167,6 +175,24 @@ export const TeamPortalView: React.FC<TeamPortalViewProps> = ({ onBackHome }) =>
       emitLiveStage('team-cert');
     }
   }, [ticket, projectSubmissionEnabled]);
+
+  useEffect(() => {
+    if (!ticket) {
+      setFeedbackSubmitted(false);
+      setFeedbackRecord(null);
+      return;
+    }
+    let active = true;
+    void fetchMyFeedbackStatus().then((st) => {
+      if (!active || !st.ok) return;
+      setFeedbackRequired(st.required);
+      setFeedbackSubmitted(st.submitted);
+      setFeedbackRecord(st.feedback);
+    });
+    return () => {
+      active = false;
+    };
+  }, [ticket?.teamId, ticket?.checkedIn]);
 
   const hydrateTeamFields = (t: TeamTicket) => {
     setSelectedPS(t.problemStatement || '');
@@ -386,7 +412,13 @@ export const TeamPortalView: React.FC<TeamPortalViewProps> = ({ onBackHome }) =>
 
   const membersList = Array.isArray(ticket?.members) ? ticket!.members : [];
 
+  const feedbackGateSatisfied = !feedbackRequired || feedbackSubmitted;
+
   const isTeamQualified = Boolean(
+    ticket?.checkedIn && ticket?.problemStatementLocked && isEvaluated && feedbackGateSatisfied
+  );
+
+  const isCoreQualified = Boolean(
     ticket?.checkedIn && ticket?.problemStatementLocked && isEvaluated
   );
 
@@ -813,8 +845,21 @@ export const TeamPortalView: React.FC<TeamPortalViewProps> = ({ onBackHome }) =>
               );
             })()}
 
+            {/* Event & Website Feedback Gate (Unlocks Certificates) */}
+            <TeamFeedbackCard
+              teamId={ticket.teamId}
+              teamName={ticket.teamName}
+              checkedIn={Boolean(ticket.checkedIn)}
+              required={feedbackRequired}
+              existingFeedback={feedbackRecord}
+              onSubmitted={(fb) => {
+                setFeedbackRecord(fb);
+                setFeedbackSubmitted(true);
+              }}
+            />
+
             {/* Certificate Section */}
-            <div className="bg-slate-900/80 border border-slate-800 rounded-2xl p-6 space-y-4">
+            <div className="bg-slate-900/80 border border-slate-800 rounded-2xl p-5 sm:p-6 space-y-4">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                 <div className="flex items-center gap-3">
                   <div className="p-2.5 rounded-lg bg-amber-500/15 text-amber-400">
@@ -823,11 +868,13 @@ export const TeamPortalView: React.FC<TeamPortalViewProps> = ({ onBackHome }) =>
                   <div>
                     <h3 className="text-white font-semibold">Event Certificate</h3>
                     <p className="text-xs text-slate-400">
-                      {!isTeamQualified
-                        ? 'Complete all 3 steps (Check-In + Problem Statement + Judge Evaluation) to become eligible.'
-                        : certsReleased
-                        ? 'Your team is qualified and your official certificates are ready to download!'
-                        : 'Your team is qualified! Certificates are pending organizer release.'}
+                      {!isCoreQualified
+                        ? 'Complete Attendance + Problem Statement + Judge Evaluation + Feedback to become eligible.'
+                        : !feedbackGateSatisfied
+                          ? 'Almost done! Submit Event & Website feedback above to unlock your official certificates.'
+                          : certsReleased
+                            ? 'Your team is qualified and your official certificates are ready to download!'
+                            : 'All steps completed! Certificates are pending organizer release.'}
                     </p>
                   </div>
                 </div>
@@ -837,19 +884,29 @@ export const TeamPortalView: React.FC<TeamPortalViewProps> = ({ onBackHome }) =>
                     type="button"
                     onClick={handleDownloadCertificate}
                     disabled={downloadingZip}
-                    className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold text-sm disabled:opacity-50"
+                    className="inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold text-sm disabled:opacity-50 cursor-pointer"
                   >
                     <Download className="w-4 h-4" />
                     {downloadingZip ? 'Preparing ZIP...' : 'Download Certificates (.zip)'}
                   </button>
+                ) : !feedbackGateSatisfied && ticket.checkedIn ? (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      document.getElementById('team-feedback-section')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+                    }
+                    className="inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/30 text-cyan-200 border border-cyan-400/40 font-semibold text-xs cursor-pointer"
+                  >
+                    Complete Feedback to Unlock ↑
+                  </button>
                 ) : (
-                  <span className="text-xs px-3 py-1.5 rounded-lg bg-slate-800 text-slate-400">
-                    {isTeamQualified ? 'Pending Release' : 'Evaluation Required'}
+                  <span className="text-xs px-3 py-1.5 rounded-lg bg-slate-800 text-slate-400 text-center">
+                    {isTeamQualified ? 'Pending Release' : 'Steps Pending'}
                   </span>
                 )}
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-3 border-t border-slate-800 text-[11px] font-semibold text-center">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2 pt-3 border-t border-slate-800 text-[11px] font-semibold text-center">
                 <div
                   className={`px-2 py-1.5 rounded-lg border ${
                     ticket.checkedIn
@@ -876,6 +933,17 @@ export const TeamPortalView: React.FC<TeamPortalViewProps> = ({ onBackHome }) =>
                   }`}
                 >
                   3. Judge Evaluation {isEvaluated ? '✓' : 'Pending'}
+                </div>
+                <div
+                  className={`px-2 py-1.5 rounded-lg border ${
+                    feedbackSubmitted
+                      ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                      : feedbackRequired
+                        ? 'bg-amber-500/10 text-amber-300 border-amber-500/35'
+                        : 'bg-slate-950 text-slate-400 border-slate-800'
+                  }`}
+                >
+                  4. Feedback {feedbackSubmitted ? '✓' : feedbackRequired ? 'Required' : 'Optional'}
                 </div>
               </div>
             </div>

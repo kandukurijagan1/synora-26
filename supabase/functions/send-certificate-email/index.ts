@@ -261,6 +261,37 @@ Deno.serve(async (req: Request) => {
       }, 409);
     }
 
+    // Hard server-side Event & Website Feedback gate before releasing certificates via CollegeMailer
+    if (!allowIneligible) {
+      let feedbackRequired = false;
+      try {
+        const { data: cfgRow } = await adminClient
+          .from('event_config')
+          .select('feedback_required_for_certificates')
+          .eq('id', 'default')
+          .maybeSingle();
+        feedbackRequired = Boolean(cfgRow?.feedback_required_for_certificates);
+      } catch {
+        // Migration 021 not yet applied; keep legacy flow intact
+        feedbackRequired = false;
+      }
+      if (feedbackRequired) {
+        const { data: fbRow, error: fbErr } = await adminClient
+          .from('event_feedback')
+          .select('team_id')
+          .eq('team_id', teamId)
+          .maybeSingle();
+        if (!fbErr && !fbRow) {
+          return respond({
+            success: false,
+            code: 'FEEDBACK_REQUIRED',
+            message:
+              'Event & Website feedback is required before sending certificates for this team. Ask the Team Leader to submit feedback in the Team Portal (or enable "Allow Non-Eligible" as Admin to override).',
+          }, 409);
+        }
+      }
+    }
+
     if (teamRow.certificate_emailed_at && !forceResend) {
       const lastSent = new Date(teamRow.certificate_emailed_at).getTime();
       if (!Number.isNaN(lastSent) && Date.now() - lastSent < DUPLICATE_WINDOW_MS) {

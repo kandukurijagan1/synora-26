@@ -353,6 +353,43 @@ export const EventConfigManager: React.FC<EventConfigManagerProps> = ({
         )}
       </div>
 
+      {/* 0a. Certificate Feedback Gate Toggle */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-xl p-4 border bg-amber-950/20 border-amber-500/30">
+        <div>
+          <div className="text-sm font-semibold text-white flex flex-wrap items-center gap-2">
+            Certificate Feedback Gate (Event &amp; Website)
+            <span
+              className={`px-2 py-0.5 rounded-full text-[10px] font-semibold border ${
+                config.feedbackRequiredForCertificates !== false
+                  ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                  : 'bg-slate-800 text-slate-300 border-slate-700'
+              }`}
+            >
+              {config.feedbackRequiredForCertificates !== false ? 'Required (Active)' : 'Optional (Off)'}
+            </span>
+          </div>
+          <p className="text-xs text-slate-300 mt-1">
+            When ON, teams must submit Event &amp; Website feedback in Team Portal before downloading or receiving certificates via CollegeMailer.
+          </p>
+        </div>
+        <button
+          type="button"
+          disabled={saving}
+          onClick={() =>
+            void handleSaveConfig({
+              feedbackRequiredForCertificates: !(config.feedbackRequiredForCertificates !== false),
+            })
+          }
+          className={`inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg text-xs font-semibold border shrink-0 disabled:opacity-50 cursor-pointer ${
+            config.feedbackRequiredForCertificates !== false
+              ? 'bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 border-amber-400/40'
+              : 'bg-emerald-500 hover:bg-emerald-400 text-slate-950 border-emerald-300'
+          }`}
+        >
+          {config.feedbackRequiredForCertificates !== false ? 'Make Optional' : 'Require Feedback'}
+        </button>
+      </div>
+
       {/* 0b. Live Logged-In Users Monitor */}
       <LivePresencePanel
         teams={teams}

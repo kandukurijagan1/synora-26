@@ -53,6 +53,7 @@ import { JudgingLeaderboard } from './JudgingLeaderboard';
 import { RegistrationsHub } from './RegistrationsHub';
 import { SubmissionsHub, hasProjectSubmission } from './SubmissionsHub';
 import { AccessManager } from './AccessManager';
+import { FeedbackAnalyticsPanel } from './FeedbackAnalyticsPanel';
 import { CertificateHub } from './CertificateHub';
 import { OrganizerAnalyticsHub } from './OrganizerAnalyticsHub';
 import { EventConfigManager } from './EventConfigManager';
@@ -180,7 +181,7 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
   // Live Attendance Data
   const [teams, setTeams] = useState<TeamTicket[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
-  const [activeTab, setActiveTab] = useState<'all' | 'registrations' | 'present' | 'pending' | 'student' | 'faculty' | 'submissions' | 'judging' | 'certificates' | 'analytics' | 'inbox' | 'access' | 'live' | 'setup'>('all');
+  const [activeTab, setActiveTab] = useState<'all' | 'registrations' | 'present' | 'pending' | 'student' | 'faculty' | 'submissions' | 'judging' | 'certificates' | 'analytics' | 'inbox' | 'feedback' | 'access' | 'live' | 'setup'>('all');
   const [liveBadge, setLiveBadge] = useState<{ total: number; paymentRisk: number }>({ total: 0, paymentRisk: 0 });
   const [inboxBadge, setInboxBadge] = useState<{ open: number; urgent: number }>({ open: 0, urgent: 0 });
 
@@ -2609,6 +2610,20 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
                     </button>
                   )}
 
+                  {(isFullAdmin || effectiveRole === 'coordinator' || effectiveRole === 'verifier') && (
+                    <button
+                      type="button"
+                      onClick={() => { setActiveTab('feedback'); soundFX.playClick(); }}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer ${
+                        activeTab === 'feedback'
+                          ? 'bg-emerald-500/20 text-emerald-200 border border-emerald-400/50'
+                          : 'bg-stone-800/80 text-stone-400 hover:text-white border border-stone-700'
+                      }`}
+                    >
+                      ⭐ Feedback
+                    </button>
+                  )}
+
                   {isChiefAdmin && (
                     <>
                       <button
@@ -2917,6 +2932,12 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
                 </div>
               )}
 
+              {activeTab === 'feedback' && (isFullAdmin || effectiveRole === 'coordinator' || effectiveRole === 'verifier') && (
+                <div className="mb-6">
+                  <FeedbackAnalyticsPanel />
+                </div>
+              )}
+
               {(activeTab === 'live' || activeTab === 'setup') && isChiefAdmin && (
                 <div className="mb-6">
                   <EventConfigManager
@@ -2975,6 +2996,7 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
                   activeTab === 'certificates' ||
                   activeTab === 'analytics' ||
                   activeTab === 'inbox' ||
+                  activeTab === 'feedback' ||
                   activeTab === 'access' ||
                   activeTab === 'live' ||
                   activeTab === 'setup'

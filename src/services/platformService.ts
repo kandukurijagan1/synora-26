@@ -10,6 +10,9 @@ import {
   SupportTicketCategory,
   SupportTicketStatus,
   SupportTicketUrgency,
+  TeamFeedbackPayload,
+  TeamFeedbackRecord,
+  FeedbackAnalyticsSnapshot,
   UserPing,
 } from '../types';
 import { isPrimaryAdmin, PRIMARY_ADMIN_EMAIL } from './supabaseApi';
@@ -37,6 +40,7 @@ export const DEFAULT_EVENT_CONFIG: EventConfig = {
   activeRound: 'finals',
   projectSubmissionEnabled: false,
   teamPortalEnabled: false,
+  feedbackRequiredForCertificates: true,
 };
 
 export const DEFAULT_PROBLEM_STATEMENTS: ProblemStatementItem[] = [
@@ -218,6 +222,7 @@ function mapConfigRow(row: any): EventConfig {
     submissionDeadline: row.submission_deadline || '',
     projectSubmissionEnabled: Boolean(row.project_submission_enabled),
     teamPortalEnabled: Boolean(row.team_portal_enabled),
+    feedbackRequiredForCertificates: row.feedback_required_for_certificates !== false,
     updatedAt: row.updated_at ?? undefined,
   };
 }
@@ -226,15 +231,24 @@ export async function fetchEventConfig(forceRefresh = false): Promise<EventConfi
   return eventConfigCache.run(async () => {
     if (isSupabaseConfigured && supabase) {
       try {
-        const { data, error } = await supabase
+        let res = await supabase
           .from('event_config')
           .select(
-            'id, event_name, event_title, event_subtitle, institution, department, sponsor_full, venue, event_date, date_formatted, student_fee, faculty_fee, registration_open, leaderboard_frozen, certificate_template_url, whatsapp_group_url, active_round, submission_deadline, project_submission_enabled, team_portal_enabled, updated_at'
+            'id, event_name, event_title, event_subtitle, institution, department, sponsor_full, venue, event_date, date_formatted, student_fee, faculty_fee, registration_open, leaderboard_frozen, certificate_template_url, whatsapp_group_url, active_round, submission_deadline, project_submission_enabled, team_portal_enabled, feedback_required_for_certificates, updated_at'
           )
           .eq('id', 'default')
           .maybeSingle();
-        if (!error && data) {
-          const cfg = mapConfigRow(data);
+        if (res.error && res.error.message.toLowerCase().includes('feedback_required_for_certificates')) {
+          res = await supabase
+            .from('event_config')
+            .select(
+              'id, event_name, event_title, event_subtitle, institution, department, sponsor_full, venue, event_date, date_formatted, student_fee, faculty_fee, registration_open, leaderboard_frozen, certificate_template_url, whatsapp_group_url, active_round, submission_deadline, project_submission_enabled, team_portal_enabled, updated_at'
+            )
+            .eq('id', 'default')
+            .maybeSingle();
+        }
+        if (!res.error && res.data) {
+          const cfg = mapConfigRow(res.data);
           try {
             localStorage.setItem(LOCAL_EVENT_CONFIG_KEY, JSON.stringify(cfg));
           } catch {}
@@ -288,12 +302,20 @@ export async function saveEventConfig(
     submission_deadline: config.submissionDeadline || '',
     project_submission_enabled: Boolean(config.projectSubmissionEnabled),
     team_portal_enabled: Boolean(config.teamPortalEnabled),
+    feedback_required_for_certificates: config.feedbackRequiredForCertificates !== false,
     updated_at: new Date().toISOString(),
   };
 
   let { error } = await supabase.from('event_config').upsert(basePayload);
   let missingPortalColumn = false;
   let missingToggleColumn = false;
+
+  if (error && error.message.toLowerCase().includes('feedback_required_for_certificates')) {
+    const withoutFeedback = { ...basePayload };
+    delete withoutFeedback.feedback_required_for_certificates;
+    const retryFb = await supabase.from('event_config').upsert(withoutFeedback);
+    error = retryFb.error;
+  }
 
   if (error && error.message.toLowerCase().includes('team_portal_enabled')) {
     missingPortalColumn = true;
@@ -1502,4 +1524,150 @@ export function sendAdminExitBeacon(params: {
       navigator.sendBeacon(url, new Blob([payload], { type: 'text/plain;charset=UTF-8' }));
     }
   } catch {}
+}
+
+// ============================================================================
+// 9. EVENT & WEBSITE FEEDBACK GATE FOR CERTIFICATES (MIGRATION 021)
+// ============================================================================
+export async function fetchMyFeedbackStatus(): Promise<{
+  ok: boolean;
+  required: boolean;
+  submitted: boolean;
+  checkedIn: boolean;
+  teamId?: string;
+  feedback: TeamFeedbackRecord | null;
+}> {
+  if (!isSupabaseConfigured || !supabase) {
+    return { ok: false, required: false, submitted: false, checkedIn: false, feedback: null };
+  }
+  try {
+    const { data, error } = await supabase.rpc('get_my_feedback_status');
+    if (error || !data || typeof data !== 'object') {
+      // Migration 021 not yet applied — keep portal non-blocking
+      return { ok: false, required: false, submitted: false, checkedIn: false, feedback: null };
+    }
+    const d = data as Record<string, any>;
+    return {
+      ok: Boolean(d.ok),
+      required: d.required !== false,
+      submitted: Boolean(d.submitted),
+      checkedIn: Boolean(d.checkedIn),
+      teamId: d.teamId ? String(d.teamId) : undefined,
+      feedback: d.feedback ? (d.feedback as TeamFeedbackRecord) : null,
+    };
+  } catch {
+    return { ok: false, required: false, submitted: false, checkedIn: false, feedback: null };
+  }
+}
+
+export async function submitTeamFeedback(
+  payload: TeamFeedbackPayload
+): Promise<{ ok: boolean; alreadySubmitted?: boolean; feedback?: TeamFeedbackRecord; message: string }> {
+  if (!isSupabaseConfigured || !supabase) {
+    return { ok: false, message: 'Supabase is not configured.' };
+  }
+  try {
+    const { data, error } = await supabase.rpc('submit_team_feedback', {
+      p_event_overall: payload.eventOverallRating,
+      p_content_quality: payload.contentQualityRating,
+      p_hands_on: payload.handsOnRating,
+      p_mentorship: payload.mentorshipRating,
+      p_organization: payload.organizationRating,
+      p_website_overall: payload.websiteOverallRating,
+      p_registration_ease: payload.registrationEaseRating,
+      p_digital_pass: payload.digitalPassRating,
+      p_portal_speed: payload.portalSpeedRating,
+      p_nps_score: payload.npsScore,
+      p_would_recommend: payload.wouldRecommend,
+      p_favorite_part: payload.favoritePart.trim(),
+      p_website_issues: payload.websiteIssues?.trim() || null,
+      p_event_suggestions: payload.eventSuggestions?.trim() || null,
+      p_future_topics: payload.futureTopics.slice(0, 6),
+      p_testimonial_consent: Boolean(payload.testimonialConsent),
+    });
+    if (error) {
+      return { ok: false, message: error.message || 'Could not submit feedback.' };
+    }
+    const d = (data || {}) as Record<string, any>;
+    if (!d.ok) {
+      return { ok: false, message: String(d.message || 'Feedback validation failed.') };
+    }
+    return {
+      ok: true,
+      alreadySubmitted: Boolean(d.alreadySubmitted),
+      feedback: d.feedback ? (d.feedback as TeamFeedbackRecord) : undefined,
+      message: String(d.message || 'Feedback submitted — certificates unlocked!'),
+    };
+  } catch (err: any) {
+    return { ok: false, message: err?.message || 'Network error while submitting feedback.' };
+  }
+}
+
+export async function fetchFeedbackSubmittedTeamIds(): Promise<Set<string>> {
+  if (!isSupabaseConfigured || !supabase) return new Set();
+  try {
+    const { data, error } = await supabase.rpc('get_feedback_submitted_team_ids');
+    if (error || !data || !(data as any).ok || !Array.isArray((data as any).teamIds)) {
+      return new Set();
+    }
+    return new Set(
+      ((data as any).teamIds as string[]).map((id) => String(id || '').trim().toUpperCase())
+    );
+  } catch {
+    return new Set();
+  }
+}
+
+export async function fetchFeedbackAnalytics(): Promise<FeedbackAnalyticsSnapshot> {
+  const emptySummary = {
+    totalResponses: 0,
+    checkedInTeams: 0,
+    responseRatePct: 0,
+    npsScore: 0,
+    promoters: 0,
+    detractors: 0,
+    recommendPct: 0,
+    avgEventOverall: 0,
+    avgContentQuality: 0,
+    avgHandsOn: 0,
+    avgMentorship: 0,
+    avgOrganization: 0,
+    avgWebsiteOverall: 0,
+    avgRegistrationEase: 0,
+    avgDigitalPass: 0,
+    avgPortalSpeed: 0,
+  };
+  if (!isSupabaseConfigured || !supabase) {
+    return { ok: false, summary: emptySummary, topTopics: [], items: [], message: 'Supabase is not configured.' };
+  }
+  try {
+    const { data, error } = await supabase.rpc('list_event_feedback_analytics');
+    if (error) {
+      return { ok: false, summary: emptySummary, topTopics: [], items: [], message: error.message };
+    }
+    const d = (data || {}) as Record<string, any>;
+    if (!d.ok) {
+      return {
+        ok: false,
+        summary: emptySummary,
+        topTopics: [],
+        items: [],
+        message: String(d.message || 'Could not load feedback analytics.'),
+      };
+    }
+    return {
+      ok: true,
+      summary: { ...emptySummary, ...(d.summary || {}) },
+      topTopics: Array.isArray(d.topTopics) ? d.topTopics : [],
+      items: Array.isArray(d.items) ? d.items : [],
+    };
+  } catch (err: any) {
+    return {
+      ok: false,
+      summary: emptySummary,
+      topTopics: [],
+      items: [],
+      message: err?.message || 'Could not load feedback analytics.',
+    };
+  }
 }
