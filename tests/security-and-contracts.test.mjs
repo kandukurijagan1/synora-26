@@ -1140,3 +1140,59 @@ test('Migration 023, compact public assets, zero-blob teams insert, and campus-W
   assert.ok(fs.statSync(path.join(ROOT, 'public/favicon.ico')).size < 25 * 1024);
   assert.ok(fs.statSync(path.join(ROOT, 'public/indusind_qr.png')).size < 20 * 1024);
 });
+
+test('Global 10-minute cross-tab inactivity auto-logout protects Supabase and Organizer sessions', () => {
+  const appSrc = readText('src/App.tsx');
+  assert.match(appSrc, /const IDLE_LOGOUT_MS = 10 \* 60 \* 1000;/);
+  assert.match(appSrc, /synora_last_activity_at/);
+  assert.match(appSrc, /synora-idle-logout/);
+  assert.match(appSrc, /await signOutSupabaseAuth\(\)/);
+  assert.match(appSrc, /visibilitychange/);
+
+  const orgSrc = readText('src/components/organizer/OrganizerPortal.tsx');
+  assert.match(orgSrc, /const IDLE_LIMIT = 10 \* 60 \* 1000;/);
+  assert.match(orgSrc, /synora-idle-logout/);
+  assert.match(orgSrc, /void signOutSupabaseAuth\(\)/);
+
+  const teamSrc = readText('src/components/team/TeamPortalView.tsx');
+  assert.match(teamSrc, /event === 'SIGNED_OUT'/);
+  assert.match(teamSrc, /synora-idle-logout/);
+});
+
+test('Evaluation suite enforces safe URLs, formula-safe CSV, Z-score fairness, calibration, spread flags, and mobile scoring UX', () => {
+  const deskSrc = readText('src/components/organizer/JudgeEvaluationDesk.tsx');
+  assert.match(deskSrc, /safeExternalUrl/);
+  assert.match(deskSrc, /synora_eval_draft_v1/);
+  assert.match(deskSrc, /Save & Next Pending/);
+  assert.match(deskSrc, /confirmOutlier/);
+  assert.match(deskSrc, /type="range"/);
+  assert.match(deskSrc, /mobile-scroll-x/);
+
+  const boardSrc = readText('src/components/organizer/LeaderboardDashboard.tsx');
+  assert.match(boardSrc, /function csvSafeCell/);
+  assert.match(boardSrc, /Fairness Z-Score/);
+  assert.match(boardSrc, /Judge Calibration/);
+  assert.match(boardSrc, /HIGH_SPREAD_THRESHOLD = 20/);
+  assert.match(boardSrc, /Best Innovation/);
+  assert.match(boardSrc, /if \(a\.avgExec !== b\.avgExec\)/);
+
+  const wrapSrc = readText('src/components/organizer/JudgingLeaderboard.tsx');
+  assert.match(wrapSrc, /60_000/);
+});
+
+test('Dynamic Multi-Judge Panel Matrix auto-generates N judge sections, columns, blind mode, proxy entry, and CSV export', () => {
+  const matrixSrc = readText('src/components/organizer/MultiJudgePanelMatrix.tsx');
+  assert.match(matrixSrc, /function csvSafeCell/);
+  assert.match(matrixSrc, /Blind Mode On/);
+  assert.match(matrixSrc, /Judge \{slot\.index\} Section/);
+  assert.match(matrixSrc, /Enter Marks \(Admin Proxy\)/);
+  assert.match(matrixSrc, /Recorded by Admin/);
+  assert.match(matrixSrc, /missingJudgeEmail/);
+  assert.match(matrixSrc, /accessEntries\s*\.filter\(\(a\) => a\.role === 'judge'\)/);
+  assert.match(matrixSrc, /Z-Score Fair/);
+
+  const wrapSrc = readText('src/components/organizer/JudgingLeaderboard.tsx');
+  assert.match(wrapSrc, /MultiJudgePanelMatrix/);
+  assert.match(wrapSrc, /fetchAccessList/);
+  assert.match(wrapSrc, /Panel Matrix/);
+});

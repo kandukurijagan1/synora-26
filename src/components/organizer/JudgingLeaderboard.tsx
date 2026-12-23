@@ -1,15 +1,18 @@
-import React, { useEffect, useState } from 'react';
-import { ClipboardCheck, Trophy } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { ClipboardCheck, Layers, Trophy } from 'lucide-react';
 import { TeamTicket } from '../../types';
 import {
+  AccessEntry,
   JudgeScoreEntry,
   fetchAllMultiJudgeScores,
   fetchMyJudgeScores,
   isPrimaryAdmin,
+  fetchAccessList,
   subscribeToMultiJudgeRealtime,
 } from '../../services/supabaseApi';
 import { JudgeEvaluationDesk } from './JudgeEvaluationDesk';
 import { LeaderboardDashboard } from './LeaderboardDashboard';
+import { MultiJudgePanelMatrix } from './MultiJudgePanelMatrix';
 
 interface JudgingLeaderboardProps {
   teams: TeamTicket[];
@@ -35,10 +38,11 @@ export const JudgingLeaderboard: React.FC<JudgingLeaderboardProps> = ({
   onClearFocusTeam,
 }) => {
   const isOwner = Boolean(isMainAdmin ?? isPrimaryAdmin(judgeEmail));
-  const [subView, setSubView] = useState<'evaluate' | 'leaderboard'>(
-    showLeaderboardOnly ? 'leaderboard' : showJudgeDeskOnly ? 'evaluate' : isOwner ? 'leaderboard' : 'evaluate'
+  const [subView, setSubView] = useState<'evaluate' | 'matrix' | 'leaderboard'>(
+    showLeaderboardOnly ? 'leaderboard' : showJudgeDeskOnly ? 'evaluate' : isOwner ? 'matrix' : 'evaluate'
   );
   const [allEntries, setAllEntries] = useState<JudgeScoreEntry[]>([]);
+  const [accessEntries, setAccessEntries] = useState<AccessEntry[]>([]);
 
   useEffect(() => {
     if (focusTeamId && canEditScores && !showLeaderboardOnly) {
@@ -47,11 +51,33 @@ export const JudgingLeaderboard: React.FC<JudgingLeaderboardProps> = ({
   }, [focusTeamId, canEditScores, showLeaderboardOnly]);
 
   const loadAll = async () => {
-    const list = showJudgeDeskOnly
-      ? await fetchMyJudgeScores(judgeEmail)
-      : await fetchAllMultiJudgeScores();
+    if (showJudgeDeskOnly) {
+      const list = await fetchMyJudgeScores(judgeEmail);
+      setAllEntries(list);
+      return;
+    }
+    const [list, access] = await Promise.all([
+      fetchAllMultiJudgeScores(),
+      fetchAccessList().catch(() => [] as AccessEntry[]),
+    ]);
     setAllEntries(list);
+    setAccessEntries(access);
   };
+
+  const activeJudgeCount = useMemo(() => {
+    const emails = new Set<string>();
+    accessEntries
+      .filter((a) => a.role === 'judge')
+      .forEach((a) => {
+        const em = a.email.trim().toLowerCase();
+        if (em) emails.add(em);
+      });
+    allEntries.forEach((e) => {
+      const em = e.judgeEmail.trim().toLowerCase();
+      if (em) emails.add(em);
+    });
+    return emails.size;
+  }, [accessEntries, allEntries]);
 
   useEffect(() => {
     let debounceTimer: number | undefined;
@@ -71,7 +97,7 @@ export const JudgingLeaderboard: React.FC<JudgingLeaderboardProps> = ({
     };
     const interval = window.setInterval(() => {
       if (!document.hidden) void loadAll();
-    }, 25_000);
+    }, 60_000);
     document.addEventListener('visibilitychange', onVisibility);
     return () => {
       unsub();
@@ -129,6 +155,18 @@ export const JudgingLeaderboard: React.FC<JudgingLeaderboardProps> = ({
           )}
           <button
             type="button"
+            onClick={() => setSubView('matrix')}
+            className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-semibold border transition ${
+              subView === 'matrix'
+                ? 'bg-purple-500/20 text-purple-200 border-purple-400/40'
+                : 'bg-slate-900 text-slate-400 border-slate-800 hover:text-white'
+            }`}
+          >
+            <Layers className="w-4 h-4" />
+            Panel Matrix{activeJudgeCount > 0 ? ` (${activeJudgeCount} Judge${activeJudgeCount === 1 ? '' : 's'})` : ''}
+          </button>
+          <button
+            type="button"
             onClick={() => setSubView('leaderboard')}
             className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-semibold border transition ${
               subView === 'leaderboard'
@@ -151,6 +189,16 @@ export const JudgingLeaderboard: React.FC<JudgingLeaderboardProps> = ({
           focusTeamId={focusTeamId}
           onClearFocusTeam={onClearFocusTeam}
           onScoreSaved={handleScoreSaved}
+        />
+      ) : subView === 'matrix' && !showLeaderboardOnly && !showJudgeDeskOnly ? (
+        <MultiJudgePanelMatrix
+          teams={teams}
+          allEntries={allEntries}
+          accessEntries={accessEntries}
+          actorEmail={judgeEmail}
+          isMainAdmin={isOwner}
+          onScoreSaved={handleScoreSaved}
+          onUnlocked={handleUnlocked}
         />
       ) : (
         <LeaderboardDashboard

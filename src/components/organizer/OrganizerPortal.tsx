@@ -438,31 +438,38 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
     return () => clearInterval(interval);
   }, [isAuthenticated, session]);
 
-  // Inactivity auto-lock guard (15 minutes idle time)
+  // Inactivity auto-lock guard (10 minutes idle time, synced with global idle logout)
   useEffect(() => {
     if (!isAuthenticated) return;
 
-    let idleTimer: NodeJS.Timeout;
-    const IDLE_LIMIT = 15 * 60 * 1000; // 15 Minutes
+    let idleTimer: ReturnType<typeof setTimeout>;
+    const IDLE_LIMIT = 10 * 60 * 1000; // 10 Minutes
+    const lockMsg = 'Desk auto-locked and signed out due to 10 minutes of inactivity for security.';
+
+    const lockNow = () => {
+      soundFX.playClick();
+      terminateSession('Desk auto-locked due to 10 minutes of inactivity');
+      void signOutSupabaseAuth();
+      setIsAuthenticated(false);
+      setSession(null);
+      setAuthError(lockMsg);
+    };
 
     const resetIdle = () => {
       clearTimeout(idleTimer);
-      idleTimer = setTimeout(() => {
-        soundFX.playClick();
-        terminateSession('Desk auto-locked due to 15 minutes of inactivity');
-        setIsAuthenticated(false);
-        setSession(null);
-        setAuthError('🔒 Desk auto-locked due to 15 minutes of inactivity for security.');
-      }, IDLE_LIMIT);
+      idleTimer = setTimeout(lockNow, IDLE_LIMIT);
     };
 
+    const onGlobalIdle = () => lockNow();
     const events = ['mousemove', 'mousedown', 'keydown', 'touchstart', 'scroll'];
-    events.forEach((evt) => window.addEventListener(evt, resetIdle));
+    events.forEach((evt) => window.addEventListener(evt, resetIdle, { passive: true }));
+    window.addEventListener('synora-idle-logout', onGlobalIdle);
     resetIdle();
 
     return () => {
       clearTimeout(idleTimer);
       events.forEach((evt) => window.removeEventListener(evt, resetIdle));
+      window.removeEventListener('synora-idle-logout', onGlobalIdle);
     };
   }, [isAuthenticated]);
 

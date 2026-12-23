@@ -29,7 +29,9 @@ import {
   heartbeatActiveSession,
   notifyAdminEventOnce,
   sendAdminExitBeacon,
+  signOutSupabaseAuth,
 } from './services/platformService';
+import { getOrganizerSessionSync } from './utils/security';
 import { supabase, isSupabaseConfigured } from './services/supabaseClient';
 import { LiveStageMeta, UserPing } from './types';
 import { LIVE_STAGE_EVENT, LiveStageUpdate, detectDeviceType } from './utils/liveStage';
@@ -71,6 +73,7 @@ export const App: React.FC = () => {
   const [activePings, setActivePings] = useState<UserPing[]>([]);
   const [contactOpen, setContactOpen] = useState(false);
   const [contactPrefill, setContactPrefill] = useState<ContactAdminPrefill | undefined>(undefined);
+  const [idleLogoutNotice, setIdleLogoutNotice] = useState<string | null>(null);
   const stageSectionRef = React.useRef<string | null>(null);
   const stageMetaRef = React.useRef<LiveStageMeta>({ device: detectDeviceType() });
   const stageBeatTimerRef = React.useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -103,7 +106,13 @@ export const App: React.FC = () => {
 
     void supabase.auth.getSession().then(({ data }) => reportLogin(data?.session));
     const { data: sub } = supabase.auth.onAuthStateChange((event, session) => {
-      if (event === 'SIGNED_IN' || event === 'INITIAL_SESSION') {
+      if (event === 'SIGNED_IN') {
+        try {
+          localStorage.setItem('synora_last_activity_at', String(Date.now()));
+        } catch {}
+        setIdleLogoutNotice(null);
+        reportLogin(session);
+      } else if (event === 'INITIAL_SESSION') {
         reportLogin(session);
       } else if (event === 'SIGNED_OUT') {
         signedInEmailRef.current = '';
@@ -131,6 +140,109 @@ export const App: React.FC = () => {
       active = false;
       sub?.subscription?.unsubscribe();
       window.removeEventListener('pagehide', onPageHide);
+    };
+  }, []);
+
+  // Global cross-tab, sleep-safe 10-minute inactivity auto-logout (zero extra DB calls)
+  useEffect(() => {
+    const IDLE_LOGOUT_MS = 10 * 60 * 1000;
+    const IDLE_STORAGE_KEY = 'synora_last_activity_at';
+    const WRITE_THROTTLE_MS = 15_000;
+    let lastWriteAt = 0;
+    let loggingOut = false;
+
+    const readLastActivity = (): number => {
+      try {
+        const raw = localStorage.getItem(IDLE_STORAGE_KEY);
+        const parsed = raw ? Number(raw) : 0;
+        return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+      } catch {
+        return 0;
+      }
+    };
+
+    const writeActivity = (force = false) => {
+      const now = Date.now();
+      if (!force && now - lastWriteAt < WRITE_THROTTLE_MS) return;
+      lastWriteAt = now;
+      try {
+        localStorage.setItem(IDLE_STORAGE_KEY, String(now));
+      } catch {}
+    };
+
+    const hasSignedInSession = async (): Promise<boolean> => {
+      if (getOrganizerSessionSync()) return true;
+      if (signedInEmailRef.current) return true;
+      if (isSupabaseConfigured && supabase) {
+        try {
+          const { data } = await supabase.auth.getSession();
+          if (data?.session?.user?.email) {
+            signedInEmailRef.current = data.session.user.email.trim().toLowerCase();
+            return true;
+          }
+        } catch {}
+      }
+      return false;
+    };
+
+    const checkIdleExpiry = async () => {
+      if (loggingOut) return;
+      const active = await hasSignedInSession();
+      if (!active) return;
+
+      const lastAt = readLastActivity();
+      if (!lastAt) {
+        writeActivity(true);
+        return;
+      }
+      if (Date.now() - lastAt < IDLE_LOGOUT_MS) return;
+
+      loggingOut = true;
+      const msg = 'You were automatically logged out after 10 minutes of inactivity for security. Please sign in again.';
+      try {
+        localStorage.removeItem(IDLE_STORAGE_KEY);
+      } catch {}
+      signedInEmailRef.current = '';
+      try {
+        await signOutSupabaseAuth();
+      } catch {}
+      window.dispatchEvent(new CustomEvent('synora-idle-logout', { detail: { message: msg } }));
+      setIdleLogoutNotice(msg);
+      loggingOut = false;
+    };
+
+    const onActivity = () => {
+      void hasSignedInSession().then((active) => {
+        if (active) writeActivity(false);
+      });
+    };
+    const onWakeCheck = () => {
+      if (!document.hidden) void checkIdleExpiry();
+    };
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === IDLE_STORAGE_KEY && !e.newValue) {
+        void checkIdleExpiry();
+      }
+    };
+
+    // Check immediately on mount (catches tabs left open overnight / after sleep)
+    void checkIdleExpiry();
+
+    const events = ['pointerdown', 'keydown', 'touchstart', 'scroll', 'mousemove'];
+    events.forEach((evt) => window.addEventListener(evt, onActivity, { passive: true }));
+    document.addEventListener('visibilitychange', onWakeCheck);
+    window.addEventListener('focus', onWakeCheck);
+    window.addEventListener('storage', onStorage);
+    const interval = window.setInterval(() => {
+      void checkIdleExpiry();
+    }, 30_000);
+
+    return () => {
+      window.clearInterval(interval);
+      events.forEach((evt) => window.removeEventListener(evt, onActivity));
+      document.removeEventListener('visibilitychange', onWakeCheck);
+      window.removeEventListener('focus', onWakeCheck);
+      window.removeEventListener('storage', onStorage);
     };
   }, []);
 
@@ -364,6 +476,18 @@ export const App: React.FC = () => {
       )}
 
       <main>
+        {idleLogoutNotice && (
+          <div className="fixed top-20 left-1/2 -translate-x-1/2 z-50 w-[calc(100%-1.5rem)] max-w-xl rounded-xl bg-amber-950/95 border border-amber-500/50 px-4 py-3 text-xs sm:text-sm text-amber-100 shadow-2xl flex items-center justify-between gap-3">
+            <span>{idleLogoutNotice}</span>
+            <button
+              type="button"
+              onClick={() => setIdleLogoutNotice(null)}
+              className="px-2.5 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 text-xs font-semibold shrink-0 cursor-pointer"
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
         {activeView === 'home' && (
           <div className="max-w-6xl mx-auto px-3 sm:px-4 pt-20 sm:pt-24">
             <LiveAnnouncementBanner />

@@ -166,13 +166,33 @@ export const TeamPortalView: React.FC<TeamPortalViewProps> = ({ onBackHome }) =>
     if (isSupabaseConfigured && supabase) {
       const { data } = supabase.auth.onAuthStateChange((event, session) => {
         if (event === 'INITIAL_SESSION') return; // Already handled by tryRestoreGoogleLeader()
-        if (session?.user?.email) {
-          setGoogleEmailSignedIn(session.user.email.trim().toLowerCase());
-          void tryRestoreGoogleLeader();
+        if (event === 'SIGNED_OUT' || !session?.user?.email) {
+          setGoogleEmailSignedIn(null);
+          saveTeamSession(null);
+          setTicket(null);
+          setFeedbackRecord(null);
+          setFeedbackSubmitted(false);
+          setFeedbackLoading(false);
+          feedbackHydratedForRef.current = '';
+          return;
         }
+        setGoogleEmailSignedIn(session.user.email.trim().toLowerCase());
+        void tryRestoreGoogleLeader();
       });
       authSub = data?.subscription;
     }
+
+    const onGlobalIdle = () => {
+      setGoogleEmailSignedIn(null);
+      saveTeamSession(null);
+      setTicket(null);
+      setFeedbackRecord(null);
+      setFeedbackSubmitted(false);
+      setFeedbackLoading(false);
+      feedbackHydratedForRef.current = '';
+      setError('You were automatically logged out after 10 minutes of inactivity. Please sign in again.');
+    };
+    window.addEventListener('synora-idle-logout', onGlobalIdle);
 
     // Use SWR cache on mount (instant on tab switch, still refreshes in background)
     void Promise.all([
@@ -192,6 +212,7 @@ export const TeamPortalView: React.FC<TeamPortalViewProps> = ({ onBackHome }) =>
 
     return () => {
       authSub?.unsubscribe();
+      window.removeEventListener('synora-idle-logout', onGlobalIdle);
     };
   }, []);
 

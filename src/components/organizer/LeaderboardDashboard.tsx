@@ -1,5 +1,19 @@
 import React, { useMemo, useState } from 'react';
-import { Trophy, Download, Search, Sparkles, ChevronDown, ChevronUp, Lock, Unlock, ExternalLink } from 'lucide-react';
+import {
+  Trophy,
+  Download,
+  Search,
+  Sparkles,
+  ChevronDown,
+  ChevronUp,
+  Lock,
+  Unlock,
+  ExternalLink,
+  AlertTriangle,
+  Scale,
+  Users,
+  Award,
+} from 'lucide-react';
 import { TeamTicket } from '../../types';
 import { JudgeScoreEntry, unlockSingleJudgeScore } from '../../services/supabaseApi';
 
@@ -11,6 +25,16 @@ interface LeaderboardDashboardProps {
   onUnlocked: (teamId: string, judgeEmail: string) => void;
 }
 
+interface JudgeCalibration {
+  email: string;
+  count: number;
+  mean: number;
+  stdDev: number;
+  min: number;
+  max: number;
+  biasLabel: 'Strict' | 'Balanced' | 'Generous' | 'Pending';
+}
+
 interface AggregatedTeamRow {
   team: TeamTicket;
   entries: JudgeScoreEntry[];
@@ -20,6 +44,21 @@ interface AggregatedTeamRow {
   avgPitch: number;
   avgImpact: number;
   avgTotal: number;
+  normalizedTotal: number;
+  spread: number;
+  highSpread: boolean;
+}
+
+const HIGH_SPREAD_THRESHOLD = 20;
+
+function csvSafeCell(value: unknown): string {
+  const raw = String(value ?? '');
+  const neutralized = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+  return `"${neutralized.replace(/"/g, '""')}"`;
+}
+
+function round1(val: number): number {
+  return Math.round(val * 10) / 10;
 }
 
 export const LeaderboardDashboard: React.FC<LeaderboardDashboardProps> = ({
@@ -31,6 +70,9 @@ export const LeaderboardDashboard: React.FC<LeaderboardDashboardProps> = ({
 }) => {
   const [search, setSearch] = useState('');
   const [psFilter, setPsFilter] = useState('all');
+  const [coverageFilter, setCoverageFilter] = useState<'all' | 'zero' | 'single' | 'multi' | 'flagged'>('all');
+  const [rankingMode, setRankingMode] = useState<'raw' | 'normalized'>('raw');
+  const [showCalibration, setShowCalibration] = useState(false);
   const [expandedTeamId, setExpandedTeamId] = useState<string | null>(null);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
 
@@ -43,6 +85,71 @@ export const LeaderboardDashboard: React.FC<LeaderboardDashboardProps> = ({
     return map;
   }, [allEntries]);
 
+  // Compute global panel stats & per-judge Z-score calibration to eliminate strict/generous judge bias
+  const { globalMean, globalStd, judgeCalibrations, judgeStatsMap } = useMemo(() => {
+    const allTotals = allEntries.map((e) => e.totalScore);
+    const gMean =
+      allTotals.length > 0 ? allTotals.reduce((s, x) => s + x, 0) / allTotals.length : 0;
+    const gVar =
+      allTotals.length > 1
+        ? allTotals.reduce((s, x) => s + (x - gMean) ** 2, 0) / allTotals.length
+        : 0;
+    const gStd = Math.sqrt(gVar);
+
+    const byJudge: Record<string, number[]> = {};
+    allEntries.forEach((e) => {
+      const k = e.judgeEmail.trim().toLowerCase();
+      if (!byJudge[k]) byJudge[k] = [];
+      byJudge[k].push(e.totalScore);
+    });
+
+    const statsMap: Record<string, JudgeCalibration> = {};
+    const list: JudgeCalibration[] = Object.entries(byJudge).map(([email, scores]) => {
+      const mean = scores.reduce((s, x) => s + x, 0) / scores.length;
+      const variance =
+        scores.length > 1 ? scores.reduce((s, x) => s + (x - mean) ** 2, 0) / scores.length : 0;
+      const stdDev = Math.sqrt(variance);
+      const diff = mean - gMean;
+      const biasLabel: JudgeCalibration['biasLabel'] =
+        scores.length < 2
+          ? 'Pending'
+          : diff <= -6
+            ? 'Strict'
+            : diff >= 6
+              ? 'Generous'
+              : 'Balanced';
+
+      const cal: JudgeCalibration = {
+        email,
+        count: scores.length,
+        mean: round1(mean),
+        stdDev: round1(stdDev),
+        min: Math.min(...scores),
+        max: Math.max(...scores),
+        biasLabel,
+      };
+      statsMap[email] = cal;
+      return cal;
+    });
+
+    list.sort((a, b) => b.count - a.count || a.email.localeCompare(b.email));
+    return {
+      globalMean: gMean,
+      globalStd: gStd,
+      judgeCalibrations: list,
+      judgeStatsMap: statsMap,
+    };
+  }, [allEntries]);
+
+  const computeNormalizedScore = (entry: JudgeScoreEntry): number => {
+    const cal = judgeStatsMap[entry.judgeEmail.trim().toLowerCase()];
+    if (!cal || cal.count < 2 || cal.stdDev <= 0.01 || globalStd <= 0.01) {
+      return entry.totalScore;
+    }
+    const z = (entry.totalScore - cal.mean) / cal.stdDev;
+    return Math.max(0, Math.min(100, globalMean + z * globalStd));
+  };
+
   const problemStatements = useMemo(() => {
     const set = new Set<string>();
     teams.forEach((t) => {
@@ -51,25 +158,14 @@ export const LeaderboardDashboard: React.FC<LeaderboardDashboardProps> = ({
     return Array.from(set).sort();
   }, [teams]);
 
-  const rankedRows: AggregatedTeamRow[] = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    const filtered = teams.filter((t) => {
-      if (psFilter !== 'all' && t.problemStatement !== psFilter) return false;
-      if (!q) return true;
-      return (
-        t.teamName.toLowerCase().includes(q) ||
-        t.teamId.toLowerCase().includes(q) ||
-        (t.problemStatement || '').toLowerCase().includes(q) ||
-        t.college.toLowerCase().includes(q)
-      );
-    });
-
-    const rows = filtered.map((team) => {
+  const allAggregatedRows: AggregatedTeamRow[] = useMemo(() => {
+    return teams.map((team) => {
       const entries = entriesByTeam[team.teamId] || [];
       const n = entries.length;
-      const round1 = (val: number) => Math.round(val * 10) / 10;
       const avg = (fn: (e: JudgeScoreEntry) => number) =>
         n > 0 ? round1(entries.reduce((s, e) => s + fn(e), 0) / n) : 0;
+      const totals = entries.map((e) => e.totalScore);
+      const spread = n >= 2 ? round1(Math.max(...totals) - Math.min(...totals)) : 0;
 
       return {
         team,
@@ -80,21 +176,77 @@ export const LeaderboardDashboard: React.FC<LeaderboardDashboardProps> = ({
         avgPitch: avg((e) => e.presentation),
         avgImpact: avg((e) => e.impact),
         avgTotal: avg((e) => e.totalScore),
+        normalizedTotal: avg(computeNormalizedScore),
+        spread,
+        highSpread: n >= 2 && spread >= HIGH_SPREAD_THRESHOLD,
       };
     });
+  }, [teams, entriesByTeam, judgeStatsMap, globalMean, globalStd]);
 
-    return rows.sort((a, b) => {
+  const coverageStats = useMemo(() => {
+    let zero = 0;
+    let single = 0;
+    let multi = 0;
+    let flagged = 0;
+    allAggregatedRows.forEach((r) => {
+      if (r.judgeCount === 0) zero += 1;
+      else if (r.judgeCount === 1) single += 1;
+      else multi += 1;
+      if (r.highSpread) flagged += 1;
+    });
+    return { zero, single, multi, flagged };
+  }, [allAggregatedRows]);
+
+  const rankedRows = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    const filtered = allAggregatedRows.filter((r) => {
+      if (psFilter !== 'all' && r.team.problemStatement !== psFilter) return false;
+      if (coverageFilter === 'zero' && r.judgeCount !== 0) return false;
+      if (coverageFilter === 'single' && r.judgeCount !== 1) return false;
+      if (coverageFilter === 'multi' && r.judgeCount < 2) return false;
+      if (coverageFilter === 'flagged' && !r.highSpread) return false;
+      if (!q) return true;
+      return (
+        r.team.teamName.toLowerCase().includes(q) ||
+        r.team.teamId.toLowerCase().includes(q) ||
+        (r.team.problemStatement || '').toLowerCase().includes(q) ||
+        r.team.college.toLowerCase().includes(q)
+      );
+    });
+
+    const primaryScore = (r: AggregatedTeamRow) =>
+      rankingMode === 'normalized' ? r.normalizedTotal : r.avgTotal;
+
+    // Deterministic tie-breaker: Final -> Execution -> Innovation -> Impact -> Judge Count -> Name
+    return filtered.sort((a, b) => {
       if (a.judgeCount === 0 && b.judgeCount > 0) return 1;
       if (b.judgeCount === 0 && a.judgeCount > 0) return -1;
-      if (b.avgTotal !== a.avgTotal) return b.avgTotal - a.avgTotal;
+      if (primaryScore(a) !== primaryScore(b)) return primaryScore(b) - primaryScore(a);
+      if (a.avgExec !== b.avgExec) return b.avgExec - a.avgExec;
+      if (a.avgInnov !== b.avgInnov) return b.avgInnov - a.avgInnov;
+      if (a.avgImpact !== b.avgImpact) return b.avgImpact - a.avgImpact;
+      if (a.judgeCount !== b.judgeCount) return b.judgeCount - a.judgeCount;
       return a.team.teamName.localeCompare(b.team.teamName);
     });
-  }, [teams, entriesByTeam, psFilter, search]);
+  }, [allAggregatedRows, psFilter, coverageFilter, search, rankingMode]);
 
   const topThree = useMemo(
     () => rankedRows.filter((r) => r.judgeCount > 0).slice(0, 3),
     [rankedRows]
   );
+
+  const categoryWinners = useMemo(() => {
+    const scored = allAggregatedRows.filter((r) => r.judgeCount > 0);
+    if (scored.length === 0) return [];
+    const bestBy = (fn: (r: AggregatedTeamRow) => number) =>
+      [...scored].sort((a, b) => fn(b) - fn(a) || b.avgTotal - a.avgTotal)[0];
+    return [
+      { label: 'Best Innovation', winner: bestBy((r) => r.avgInnov), score: bestBy((r) => r.avgInnov).avgInnov, color: 'text-cyan-300 border-cyan-500/30 bg-cyan-950/30' },
+      { label: 'Best Execution', winner: bestBy((r) => r.avgExec), score: bestBy((r) => r.avgExec).avgExec, color: 'text-emerald-300 border-emerald-500/30 bg-emerald-950/30' },
+      { label: 'Best Pitch', winner: bestBy((r) => r.avgPitch), score: bestBy((r) => r.avgPitch).avgPitch, color: 'text-amber-300 border-amber-500/30 bg-amber-950/30' },
+      { label: 'Best Impact', winner: bestBy((r) => r.avgImpact), score: bestBy((r) => r.avgImpact).avgImpact, color: 'text-purple-300 border-purple-500/30 bg-purple-950/30' },
+    ];
+  }, [allAggregatedRows]);
 
   const handleUnlock = async (teamId: string, judgeEmail: string) => {
     const res = await unlockSingleJudgeScore(actorEmail, teamId, judgeEmail);
@@ -107,6 +259,7 @@ export const LeaderboardDashboard: React.FC<LeaderboardDashboardProps> = ({
   const handleExportCsv = () => {
     const headers = [
       'Rank',
+      'Ranking Mode',
       'Team ID',
       'Team Name',
       'College',
@@ -116,15 +269,19 @@ export const LeaderboardDashboard: React.FC<LeaderboardDashboardProps> = ({
       'Avg Execution',
       'Avg Presentation',
       'Avg Impact',
-      'Final Average (100)',
+      'Raw Average (100)',
+      'Z-Normalized Score (100)',
+      'Judge Spread (Max-Min)',
+      'High Spread Flag',
       'Per-Judge Breakdown',
     ];
     const rows = rankedRows.map((r, idx) => {
       const breakdown = r.entries
-        .map((e) => `${e.judgeEmail}: ${e.totalScore}/100`)
+        .map((e) => `${e.judgeEmail}: ${e.totalScore}/100${e.remarks ? ` [${e.remarks}]` : ''}`)
         .join(' | ');
       return [
         idx + 1,
+        rankingMode === 'normalized' ? 'Fairness Z-Score' : 'Raw Panel Avg',
         r.team.teamId,
         r.team.teamName,
         r.team.college,
@@ -135,111 +292,267 @@ export const LeaderboardDashboard: React.FC<LeaderboardDashboardProps> = ({
         r.judgeCount > 0 ? r.avgPitch : '',
         r.judgeCount > 0 ? r.avgImpact : '',
         r.judgeCount > 0 ? r.avgTotal : '',
+        r.judgeCount > 0 ? r.normalizedTotal : '',
+        r.judgeCount >= 2 ? r.spread : '',
+        r.highSpread ? 'YES' : 'NO',
         breakdown,
       ]
-        .map((val) => `"${String(val).replace(/"/g, '""')}"`)
+        .map(csvSafeCell)
         .join(',');
     });
-    const csv = [headers.join(','), ...rows].join('\n');
+    const csv = [headers.map(csvSafeCell).join(','), ...rows].join('\r\n');
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = 'synora26-multi-judge-leaderboard.csv';
+    a.download = `synora26-leaderboard-${rankingMode}-${new Date().toISOString().slice(0, 10)}.csv`;
     a.click();
     URL.revokeObjectURL(url);
   };
 
   return (
     <div className="space-y-4">
-      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 bg-slate-900/70 border border-amber-500/30 rounded-xl p-4">
-        <div className="flex items-center gap-3">
-          <div className="p-2.5 rounded-lg bg-amber-500/15 text-amber-400">
-            <Trophy className="w-5 h-5" />
+      {/* Header & Controls */}
+      <div className="flex flex-col gap-3 bg-slate-900/75 border border-amber-500/30 rounded-xl p-4">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <div className="p-2.5 rounded-lg bg-amber-500/15 text-amber-400 shrink-0">
+              <Trophy className="w-5 h-5" />
+            </div>
+            <div>
+              <h3 className="text-white font-semibold flex flex-wrap items-center gap-2">
+                <span>Aggregated Multi-Judge Leaderboard</span>
+                <span className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                  <Sparkles className="w-3 h-3" />{' '}
+                  {rankingMode === 'normalized' ? 'Fairness Normalized' : 'Live Panel Average'}
+                </span>
+              </h3>
+              <p className="text-xs text-slate-400">
+                Tie-breaker: Final → Execution → Innovation → Impact → Judges Count → Name.
+              </p>
+            </div>
           </div>
-          <div>
-            <h3 className="text-white font-semibold flex items-center gap-2">
-              Aggregated Multi-Judge Leaderboard
-              <span className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
-                <Sparkles className="w-3 h-3" /> Live Panel Average
-              </span>
-            </h3>
-            <p className="text-xs text-slate-400">
-              Automatically averages scores across all judges and ranks highest to lowest.
-            </p>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {/* Raw vs Z-score fairness toggle */}
+            <div className="inline-flex rounded-lg border border-slate-700 overflow-hidden text-xs">
+              <button
+                type="button"
+                onClick={() => setRankingMode('raw')}
+                className={`px-3 py-1.5 font-semibold cursor-pointer ${
+                  rankingMode === 'raw'
+                    ? 'bg-amber-500/20 text-amber-300'
+                    : 'bg-slate-950 text-slate-400 hover:text-white'
+                }`}
+              >
+                Raw Avg
+              </button>
+              <button
+                type="button"
+                onClick={() => setRankingMode('normalized')}
+                className={`inline-flex items-center gap-1 px-3 py-1.5 font-semibold cursor-pointer ${
+                  rankingMode === 'normalized'
+                    ? 'bg-cyan-500/20 text-cyan-300'
+                    : 'bg-slate-950 text-slate-400 hover:text-white'
+                }`}
+              >
+                <Scale className="w-3 h-3" />
+                Fairness Z-Score
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setShowCalibration((v) => !v)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-950 hover:bg-slate-800 text-slate-200 border border-slate-700 text-xs font-semibold cursor-pointer"
+            >
+              <Users className="w-3.5 h-3.5" />
+              Judge Calibration ({judgeCalibrations.length})
+            </button>
+
+            <button
+              type="button"
+              onClick={() =>
+                window.open(`${window.location.origin}${window.location.pathname}#stage`, '_blank')
+              }
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-500/20 hover:bg-indigo-500/30 text-indigo-300 border border-indigo-500/40 text-xs font-semibold cursor-pointer"
+            >
+              <ExternalLink className="w-3.5 h-3.5" />
+              Projector
+            </button>
+
+            <button
+              type="button"
+              onClick={handleExportCsv}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/30 text-xs font-semibold cursor-pointer"
+            >
+              <Download className="w-3.5 h-3.5" />
+              Export CSV
+            </button>
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <select
-            value={psFilter}
-            onChange={(e) => setPsFilter(e.target.value)}
-            className="px-3 py-1.5 rounded-lg text-xs bg-slate-950 text-slate-200 border border-slate-700 max-w-[200px]"
-          >
-            <option value="all">All Problem Statements</option>
-            {problemStatements.map((ps) => (
-              <option key={ps} value={ps}>
-                {ps}
-              </option>
+        {/* Coverage KPI pills + filters */}
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-800/80">
+          <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+            {(
+              [
+                ['all', `All (${allAggregatedRows.length})`, 'bg-slate-800 text-slate-200 border-slate-700'],
+                ['multi', `2+ Judges (${coverageStats.multi})`, 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'],
+                ['single', `1 Judge (${coverageStats.single})`, 'bg-cyan-500/15 text-cyan-300 border-cyan-500/30'],
+                ['zero', `Unevaluated (${coverageStats.zero})`, 'bg-slate-900 text-slate-400 border-slate-700'],
+                ['flagged', `High Spread ≥${HIGH_SPREAD_THRESHOLD} (${coverageStats.flagged})`, 'bg-rose-500/15 text-rose-300 border-rose-500/40'],
+              ] as const
+            ).map(([key, label, activeCls]) => (
+              <button
+                key={key}
+                type="button"
+                onClick={() => setCoverageFilter(key)}
+                className={`px-2.5 py-1 rounded-full border font-semibold cursor-pointer transition ${
+                  coverageFilter === key
+                    ? activeCls
+                    : 'bg-slate-950 text-slate-400 border-slate-800 hover:text-white'
+                }`}
+              >
+                {label}
+              </button>
             ))}
-          </select>
-
-          <div className="relative w-48">
-            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-            <input
-              type="text"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search team or PS..."
-              className="w-full pl-8 pr-3 py-1.5 text-xs bg-slate-950 border border-slate-700 rounded-lg text-white"
-            />
           </div>
 
-          <button
-            type="button"
-            onClick={() =>
-              window.open(`${window.location.origin}${window.location.pathname}#stage`, '_blank')
-            }
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-500/20 hover:bg-indigo-500/30 text-indigo-300 border border-indigo-500/40 text-xs font-semibold"
-          >
-            <ExternalLink className="w-3.5 h-3.5" />
-            Projector (#stage)
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              value={psFilter}
+              onChange={(e) => setPsFilter(e.target.value)}
+              className="px-3 py-1.5 rounded-lg text-xs bg-slate-950 text-slate-200 border border-slate-700 max-w-[200px]"
+            >
+              <option value="all">All Problem Statements</option>
+              {problemStatements.map((ps) => (
+                <option key={ps} value={ps}>
+                  {ps}
+                </option>
+              ))}
+            </select>
 
-          <button
-            type="button"
-            onClick={handleExportCsv}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/30 text-xs font-semibold"
-          >
-            <Download className="w-3.5 h-3.5" />
-            Export Results
-          </button>
+            <div className="relative w-44">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Search team or PS..."
+                className="w-full pl-8 pr-3 py-1.5 text-xs bg-slate-950 border border-slate-700 rounded-lg text-white"
+              />
+            </div>
+          </div>
         </div>
       </div>
 
+      {/* Collapsible Judge Calibration & Bias Monitor */}
+      {showCalibration && (
+        <div className="rounded-xl bg-slate-900/75 border border-cyan-500/30 p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h4 className="text-sm font-bold text-white flex items-center gap-2">
+                <Scale className="w-4 h-4 text-cyan-300" />
+                Judge Calibration &amp; Scoring Distribution
+              </h4>
+              <p className="text-[11px] text-slate-400">
+                Global mean: <strong className="text-white">{round1(globalMean)}</strong> / 100 · Spread (SD):{' '}
+                <strong className="text-white">{round1(globalStd)}</strong>. Z-Score mode adjusts judges with 2+ scores onto the same scale.
+              </p>
+            </div>
+          </div>
+          {judgeCalibrations.length === 0 ? (
+            <p className="text-xs text-slate-500">No judge evaluations submitted yet.</p>
+          ) : (
+            <div className="overflow-x-auto mobile-scroll-x">
+              <table className="w-full min-w-[520px] text-left text-xs">
+                <thead className="bg-slate-950 text-slate-400 uppercase text-[10px]">
+                  <tr>
+                    <th className="px-3 py-2">Judge Email</th>
+                    <th className="px-3 py-2 text-center">Teams Scored</th>
+                    <th className="px-3 py-2 text-center">Mean Given</th>
+                    <th className="px-3 py-2 text-center">Range</th>
+                    <th className="px-3 py-2 text-center">SD</th>
+                    <th className="px-3 py-2 text-right">Calibration</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-800/80">
+                  {judgeCalibrations.map((c) => {
+                    const tagCls =
+                      c.biasLabel === 'Strict'
+                        ? 'bg-rose-500/15 text-rose-300 border-rose-500/30'
+                        : c.biasLabel === 'Generous'
+                          ? 'bg-amber-500/15 text-amber-300 border-amber-500/30'
+                          : c.biasLabel === 'Balanced'
+                            ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                            : 'bg-slate-800 text-slate-400 border-slate-700';
+                    return (
+                      <tr key={c.email}>
+                        <td className="px-3 py-2 font-mono text-cyan-200">{c.email}</td>
+                        <td className="px-3 py-2 text-center font-bold text-white">{c.count}</td>
+                        <td className="px-3 py-2 text-center text-slate-200">{c.mean}</td>
+                        <td className="px-3 py-2 text-center text-slate-400">{c.min} – {c.max}</td>
+                        <td className="px-3 py-2 text-center text-slate-400">{c.stdDev}</td>
+                        <td className="px-3 py-2 text-right">
+                          <span className={`px-2 py-0.5 rounded-full text-[10px] font-semibold border ${tagCls}`}>
+                            {c.biasLabel}
+                          </span>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Top 3 Podium */}
       {topThree.length > 0 && (
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
           {topThree.map((row, idx) => {
             const medals = ['🥇 1st Place', '🥈 2nd Place', '🥉 3rd Place'];
+            const displayScore = rankingMode === 'normalized' ? row.normalizedTotal : row.avgTotal;
             return (
               <div
                 key={row.team.teamId}
-                className="bg-slate-900/80 border border-amber-500/30 rounded-xl p-4 flex items-center justify-between"
+                className="bg-slate-900/80 border border-amber-500/30 rounded-xl p-4 flex items-center justify-between gap-2"
               >
-                <div>
+                <div className="min-w-0">
                   <div className="text-xs font-semibold text-amber-300">{medals[idx]}</div>
-                  <div className="text-white font-bold mt-0.5">{row.team.teamName}</div>
+                  <div className="text-white font-bold mt-0.5 truncate">{row.team.teamName}</div>
                   <div className="text-[11px] text-slate-400">
-                    {row.judgeCount} Judge{row.judgeCount > 1 ? 's' : ''} evaluated
+                    {row.judgeCount} Judge{row.judgeCount > 1 ? 's' : ''}
+                    {row.highSpread ? ` · ⚠ Δ${row.spread}` : ''}
                   </div>
                 </div>
-                <div className="text-right">
-                  <div className="text-2xl font-extrabold text-cyan-300">{row.avgTotal}</div>
-                  <div className="text-[11px] text-slate-400">/ 100 avg</div>
+                <div className="text-right shrink-0">
+                  <div className="text-2xl font-extrabold text-cyan-300">{displayScore}</div>
+                  <div className="text-[10px] text-slate-400">
+                    {rankingMode === 'normalized' ? 'z-score' : '/ 100 avg'}
+                  </div>
                 </div>
               </div>
             );
           })}
+        </div>
+      )}
+
+      {/* Category Winners Spotlight */}
+      {categoryWinners.length > 0 && (
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-2">
+          {categoryWinners.map((item) => (
+            <div key={item.label} className={`rounded-xl border p-3 text-xs ${item.color}`}>
+              <div className="flex items-center gap-1 font-bold uppercase text-[10px] tracking-wider opacity-90">
+                <Award className="w-3.5 h-3.5" />
+                {item.label}
+              </div>
+              <div className="text-white font-semibold mt-1 truncate">{item.winner.team.teamName}</div>
+              <div className="font-mono text-[11px] opacity-90">{item.score} pts avg</div>
+            </div>
+          ))}
         </div>
       )}
 
@@ -249,18 +562,22 @@ export const LeaderboardDashboard: React.FC<LeaderboardDashboardProps> = ({
         </div>
       )}
 
-      <div className="overflow-x-auto bg-slate-900/60 border border-slate-800 rounded-xl">
-        <table className="w-full text-left text-sm">
+      {/* Main Ranked Table */}
+      <div className="overflow-x-auto mobile-scroll-x bg-slate-900/60 border border-slate-800 rounded-xl">
+        <table className="w-full min-w-[820px] text-left text-sm">
           <thead className="bg-slate-950/80 text-slate-400 text-xs uppercase">
             <tr>
               <th className="px-4 py-3">Rank</th>
-              <th className="px-4 py-3">Team & PS</th>
+              <th className="px-4 py-3">Team &amp; PS</th>
               <th className="px-3 py-3 text-center">Judges</th>
-              <th className="px-3 py-3 text-center">Avg Innov</th>
-              <th className="px-3 py-3 text-center">Avg Exec</th>
-              <th className="px-3 py-3 text-center">Avg Pitch</th>
-              <th className="px-3 py-3 text-center">Avg Impact</th>
-              <th className="px-4 py-3 text-center">Panel Avg (100)</th>
+              <th className="px-3 py-3 text-center">Innov</th>
+              <th className="px-3 py-3 text-center">Exec</th>
+              <th className="px-3 py-3 text-center">Pitch</th>
+              <th className="px-3 py-3 text-center">Impact</th>
+              <th className="px-3 py-3 text-center">Spread</th>
+              <th className="px-4 py-3 text-center">
+                {rankingMode === 'normalized' ? 'Fair Score' : 'Panel Avg'}
+              </th>
               <th className="px-4 py-3 text-right">Breakdown</th>
             </tr>
           </thead>
@@ -268,6 +585,7 @@ export const LeaderboardDashboard: React.FC<LeaderboardDashboardProps> = ({
             {rankedRows.map((row, idx) => {
               const isExpanded = expandedTeamId === row.team.teamId;
               const isTop3 = idx < 3 && row.judgeCount > 0;
+              const displayTotal = rankingMode === 'normalized' ? row.normalizedTotal : row.avgTotal;
 
               return (
                 <React.Fragment key={row.team.teamId}>
@@ -284,7 +602,18 @@ export const LeaderboardDashboard: React.FC<LeaderboardDashboardProps> = ({
                       </span>
                     </td>
                     <td className="px-4 py-3">
-                      <div className="font-medium text-white">{row.team.teamName}</div>
+                      <div className="font-medium text-white flex flex-wrap items-center gap-1.5">
+                        <span>{row.team.teamName}</span>
+                        {row.highSpread && (
+                          <span
+                            className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] font-bold bg-rose-500/15 text-rose-300 border border-rose-500/40"
+                            title="Large score disagreement across judges — review before finalizing winners"
+                          >
+                            <AlertTriangle className="w-3 h-3" />
+                            Review
+                          </span>
+                        )}
+                      </div>
                       <div className="text-xs text-cyan-300/90 max-w-[260px] truncate">
                         {row.team.problemStatement || 'PS not locked'}
                       </div>
@@ -306,8 +635,26 @@ export const LeaderboardDashboard: React.FC<LeaderboardDashboardProps> = ({
                     <td className="px-3 py-3 text-center text-slate-300">
                       {row.judgeCount > 0 ? row.avgImpact : '—'}
                     </td>
-                    <td className="px-4 py-3 text-center font-bold text-cyan-300">
-                      {row.judgeCount > 0 ? row.avgTotal : 'Pending'}
+                    <td className="px-3 py-3 text-center text-xs font-mono">
+                      {row.judgeCount >= 2 ? (
+                        <span className={row.highSpread ? 'text-rose-300 font-bold' : 'text-slate-400'}>
+                          Δ{row.spread}
+                        </span>
+                      ) : (
+                        <span className="text-slate-600">—</span>
+                      )}
+                    </td>
+                    <td className="px-4 py-3 text-center">
+                      {row.judgeCount > 0 ? (
+                        <div>
+                          <div className="font-bold text-cyan-300">{displayTotal}</div>
+                          {rankingMode === 'normalized' && (
+                            <div className="text-[10px] text-slate-500">raw {row.avgTotal}</div>
+                          )}
+                        </div>
+                      ) : (
+                        <span className="text-slate-500 text-xs">Pending</span>
+                      )}
                     </td>
                     <td className="px-4 py-3 text-right">
                       {row.judgeCount > 0 ? (
@@ -316,7 +663,7 @@ export const LeaderboardDashboard: React.FC<LeaderboardDashboardProps> = ({
                           onClick={() =>
                             setExpandedTeamId(isExpanded ? null : row.team.teamId)
                           }
-                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs"
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs cursor-pointer"
                         >
                           {isExpanded ? (
                             <>
@@ -336,59 +683,67 @@ export const LeaderboardDashboard: React.FC<LeaderboardDashboardProps> = ({
 
                   {isExpanded && (
                     <tr className="bg-slate-950/70">
-                      <td colSpan={9} className="px-4 py-3">
+                      <td colSpan={10} className="px-4 py-3">
                         <div className="space-y-2">
                           <div className="text-[11px] uppercase text-slate-400 font-semibold">
                             Individual Judge Evaluations for {row.team.teamName}
                           </div>
-                          {row.entries.map((entry) => (
-                            <div
-                              key={entry.judgeEmail}
-                              className="flex flex-wrap items-center justify-between gap-2 bg-slate-900 border border-slate-800 rounded-lg px-3 py-2 text-xs"
-                            >
-                              <div>
-                                <span className="text-cyan-300 font-semibold">
-                                  {entry.judgeEmail}
-                                </span>
-                                <span className="text-slate-400 ml-2">
-                                  (Innov: {entry.innovation} · Exec: {entry.execution} · Pitch:{' '}
-                                  {entry.presentation} · Impact: {entry.impact})
-                                </span>
-                                {entry.remarks && (
-                                  <div className="text-slate-400 italic mt-0.5">
-                                    "{entry.remarks}"
-                                  </div>
-                                )}
-                              </div>
-                              <div className="flex items-center gap-2">
-                                <span className="font-bold text-white">
-                                  {entry.totalScore} / 100
-                                </span>
-                                {entry.locked ? (
-                                  <>
-                                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300">
-                                      <Lock className="w-3 h-3" /> Locked
-                                    </span>
-                                    {isMainAdmin && (
-                                      <button
-                                        type="button"
-                                        onClick={() =>
-                                          void handleUnlock(row.team.teamId, entry.judgeEmail)
-                                        }
-                                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-500/30"
-                                      >
-                                        <Unlock className="w-3 h-3" /> Allow Edit
-                                      </button>
-                                    )}
-                                  </>
-                                ) : (
-                                  <span className="px-2 py-0.5 rounded bg-amber-500/15 text-amber-300">
-                                    Unlocked for Edit
+                          {row.entries.map((entry) => {
+                            const norm = round1(computeNormalizedScore(entry));
+                            return (
+                              <div
+                                key={entry.judgeEmail}
+                                className="flex flex-wrap items-center justify-between gap-2 bg-slate-900 border border-slate-800 rounded-lg px-3 py-2 text-xs"
+                              >
+                                <div>
+                                  <span className="text-cyan-300 font-semibold">
+                                    {entry.judgeEmail}
                                   </span>
-                                )}
+                                  <span className="text-slate-400 ml-2">
+                                    (Innov: {entry.innovation} · Exec: {entry.execution} · Pitch:{' '}
+                                    {entry.presentation} · Impact: {entry.impact})
+                                  </span>
+                                  {entry.remarks && (
+                                    <div className="text-slate-400 italic mt-0.5">
+                                      &ldquo;{entry.remarks}&rdquo;
+                                    </div>
+                                  )}
+                                </div>
+                                <div className="flex items-center gap-2">
+                                  <span className="font-bold text-white">
+                                    {entry.totalScore} / 100
+                                  </span>
+                                  {rankingMode === 'normalized' && (
+                                    <span className="text-[10px] text-cyan-300 font-mono">
+                                      (z: {norm})
+                                    </span>
+                                  )}
+                                  {entry.locked ? (
+                                    <>
+                                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300">
+                                        <Lock className="w-3 h-3" /> Locked
+                                      </span>
+                                      {isMainAdmin && (
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            void handleUnlock(row.team.teamId, entry.judgeEmail)
+                                          }
+                                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-500/30 cursor-pointer"
+                                        >
+                                          <Unlock className="w-3 h-3" /> Allow Edit
+                                        </button>
+                                      )}
+                                    </>
+                                  ) : (
+                                    <span className="px-2 py-0.5 rounded bg-amber-500/15 text-amber-300">
+                                      Unlocked for Edit
+                                    </span>
+                                  )}
+                                </div>
                               </div>
-                            </div>
-                          ))}
+                            );
+                          })}
                         </div>
                       </td>
                     </tr>
@@ -396,6 +751,13 @@ export const LeaderboardDashboard: React.FC<LeaderboardDashboardProps> = ({
                 </React.Fragment>
               );
             })}
+            {rankedRows.length === 0 && (
+              <tr>
+                <td colSpan={10} className="px-4 py-8 text-center text-slate-500">
+                  No teams match the current filters.
+                </td>
+              </tr>
+            )}
           </tbody>
         </table>
       </div>
