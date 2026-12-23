@@ -248,10 +248,11 @@ begin
   returning * into v_row;
 
   if to_regclass('public.audit_logs') is not null then
-    insert into public.audit_logs (action, actor, target_type, target_id, details)
+    insert into public.audit_logs (actor_email, actor_role, action, target_type, target_id, details)
     values (
-      case when v_is_update then 'FEEDBACK_UPDATED' else 'FEEDBACK_SUBMITTED' end,
       v_email,
+      'team_leader',
+      case when v_is_update then 'FEEDBACK_UPDATED' else 'FEEDBACK_SUBMITTED' end,
       'team',
       v_team.team_id,
       pg_catalog.jsonb_build_object(

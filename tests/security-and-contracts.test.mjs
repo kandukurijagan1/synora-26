@@ -801,6 +801,8 @@ test('Migration 021, Edge Function, Team Portal, Certificate Hub, and Analytics 
   assert.match(m21, /get_my_feedback_status/);
   assert.match(m21, /get_feedback_submitted_team_ids/);
   assert.match(m21, /list_event_feedback_analytics/);
+  assert.match(m21, /insert into public\.audit_logs \(actor_email, actor_role, action, target_type, target_id, details\)/i);
+  assert.doesNotMatch(m21, /audit_logs \(action, actor,/i);
   assert.match(m21, /set search_path = pg_catalog, public, pg_temp/i);
   assert.doesNotMatch(
     m21,
