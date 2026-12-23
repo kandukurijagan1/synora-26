@@ -262,7 +262,7 @@ export const EventConfigManager: React.FC<EventConfigManagerProps> = ({
   };
 
   const openStageBoard = () => {
-    window.open(`${window.location.origin}${window.location.pathname}#stage`, '_blank');
+    window.open(`${window.location.origin}${window.location.pathname}#stage`, '_blank', 'noopener,noreferrer');
   };
 
   return (
@@ -492,13 +492,24 @@ export const EventConfigManager: React.FC<EventConfigManagerProps> = ({
                 <span className="text-slate-300 font-medium">Auto-Open At (optional)</span>
                 <input
                   type="datetime-local"
-                  value={config.registrationOpensAt ? config.registrationOpensAt.slice(0, 16) : ''}
-                  onChange={(e) =>
-                    setConfig((prev) => ({
-                      ...prev,
-                      registrationOpensAt: e.target.value ? new Date(e.target.value).toISOString() : null,
-                    }))
-                  }
+                  value={(() => {
+                    if (!config.registrationOpensAt) return '';
+                    const d = new Date(config.registrationOpensAt);
+                    if (Number.isNaN(d.getTime())) return '';
+                    const pad = (n: number) => String(n).padStart(2, '0');
+                    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+                  })()}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    if (!val) {
+                      setConfig((prev) => ({ ...prev, registrationOpensAt: null }));
+                      return;
+                    }
+                    const d = new Date(val);
+                    if (!Number.isNaN(d.getTime())) {
+                      setConfig((prev) => ({ ...prev, registrationOpensAt: d.toISOString() }));
+                    }
+                  }}
                   className="w-full px-2.5 py-2 rounded-lg bg-slate-950 border border-slate-700 text-white"
                 />
               </label>
@@ -507,13 +518,24 @@ export const EventConfigManager: React.FC<EventConfigManagerProps> = ({
                 <span className="text-slate-300 font-medium">Auto-Close Deadline At (optional)</span>
                 <input
                   type="datetime-local"
-                  value={config.registrationClosesAt ? config.registrationClosesAt.slice(0, 16) : ''}
-                  onChange={(e) =>
-                    setConfig((prev) => ({
-                      ...prev,
-                      registrationClosesAt: e.target.value ? new Date(e.target.value).toISOString() : null,
-                    }))
-                  }
+                  value={(() => {
+                    if (!config.registrationClosesAt) return '';
+                    const d = new Date(config.registrationClosesAt);
+                    if (Number.isNaN(d.getTime())) return '';
+                    const pad = (n: number) => String(n).padStart(2, '0');
+                    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+                  })()}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    if (!val) {
+                      setConfig((prev) => ({ ...prev, registrationClosesAt: null }));
+                      return;
+                    }
+                    const d = new Date(val);
+                    if (!Number.isNaN(d.getTime())) {
+                      setConfig((prev) => ({ ...prev, registrationClosesAt: d.toISOString() }));
+                    }
+                  }}
                   className="w-full px-2.5 py-2 rounded-lg bg-slate-950 border border-slate-700 text-white"
                 />
               </label>
@@ -930,13 +952,14 @@ export const EventConfigManager: React.FC<EventConfigManagerProps> = ({
                 <input
                   type="number"
                   min={5}
-                  max={100}
+                  max={25}
                   value={r.maxScore}
                   onChange={(e) => {
                     const next = [...rubrics];
-                    next[idx] = { ...r, maxScore: Number(e.target.value) };
+                    next[idx] = { ...r, maxScore: Math.max(1, Math.min(25, Number(e.target.value) || 25)) };
                     setRubrics(next);
                   }}
+                  title="Per-criterion max is 25 (4 criteria × 25 = 100 total)"
                   className="w-16 px-2 py-1.5 bg-slate-900 border border-slate-700 rounded text-cyan-300 text-center font-mono"
                 />
                 <button

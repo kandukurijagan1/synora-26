@@ -376,6 +376,12 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
     let authSub: { unsubscribe: () => void } | undefined;
     if (isSupabaseConfigured && supabase) {
       const { data } = supabase.auth.onAuthStateChange((event, authSession) => {
+        if (event === 'SIGNED_OUT') {
+          setIsAuthenticated(false);
+          setSession(null);
+          setOrganizerName('');
+          return;
+        }
         if (event === 'SIGNED_IN' && authSession?.user?.email) {
           void restoreSupabaseOrganizerSession().then((sbSession) => {
             if (sbSession) {
@@ -511,22 +517,26 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
           return;
         }
         if (e.key.toLowerCase() === 'q') {
+          if (!canViewAttendance) return;
           e.preventDefault();
           if (isScannerOpen) stopCameraScanner();
           else startCameraScanner();
           return;
         }
         if (e.key.toLowerCase() === 'e') {
+          if (!isFullAdmin) return;
           e.preventDefault();
           handleExportCsv();
           return;
         }
         if (e.key.toLowerCase() === 'm') {
+          if (!isFullAdmin) return;
           e.preventDefault();
           handleCopyCertificateEmails();
           return;
         }
         if (e.key.toLowerCase() === 'b' && selectedTeamIds.length > 0) {
+          if (!canViewAttendance) return;
           e.preventDefault();
           void handleBulkMarkPresent();
           return;
@@ -706,12 +716,21 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
   // Print Pass Badge Helper
   const handlePrintBadge = (team: TeamTicket) => {
     soundFX.playClick();
+    const esc = (v: unknown): string =>
+      String(v ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
     const printWindow = window.open('', '_blank', 'width=800,height=700');
     if (!printWindow) return;
     printWindow.document.write(`
+      <!DOCTYPE html>
       <html>
         <head>
-          <title>CRISPR '26 Entry Pass - ${team.teamId}</title>
+          <meta charset="utf-8" />
+          <title>CRISPR '26 Entry Pass - ${esc(team.teamId)}</title>
           <style>
             body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; padding: 24px; color: #111; }
             .card { border: 2px solid #000; border-radius: 16px; padding: 24px; max-width: 500px; margin: 0 auto; }
@@ -730,25 +749,28 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
             <div class="header">
               <div class="title">CRISPR '26 Workshop</div>
               <div class="subtitle">SIMATS Engineering · Department of Medical Biotechnology (Sponsored by IET)</div>
-              <div style="margin-top:8px;"><span class="tag">${team.teamId}</span></div>
+              <div style="margin-top:8px;"><span class="tag">${esc(team.teamId)}</span></div>
             </div>
-            <div class="row"><span class="label">Team / Delegate:</span><span class="value">${team.teamName}</span></div>
-            <div class="row"><span class="label">Team Leader:</span><span class="value">${team.leaderName}</span></div>
-            <div class="row"><span class="label">Mobile:</span><span class="value">${team.leaderPhone || 'N/A'}</span></div>
-            <div class="row"><span class="label">Email:</span><span class="value">${team.leaderEmail}</span></div>
-            <div class="row"><span class="label">College:</span><span class="value">${team.college}</span></div>
-            <div class="row"><span class="label">Category:</span><span class="value">${(team.participantCategory || 'student').toUpperCase()} TIER</span></div>
+            <div class="row"><span class="label">Team / Delegate:</span><span class="value">${esc(team.teamName)}</span></div>
+            <div class="row"><span class="label">Team Leader:</span><span class="value">${esc(team.leaderName)}</span></div>
+            <div class="row"><span class="label">Mobile:</span><span class="value">${esc(team.leaderPhone || 'N/A')}</span></div>
+            <div class="row"><span class="label">Email:</span><span class="value">${esc(team.leaderEmail)}</span></div>
+            <div class="row"><span class="label">College:</span><span class="value">${esc(team.college)}</span></div>
+            <div class="row"><span class="label">Category:</span><span class="value">${esc(String(team.participantCategory || 'student').toUpperCase())} TIER</span></div>
             <div class="row"><span class="label">Venue:</span><span class="value">RB Seminar Hall</span></div>
             <div class="row"><span class="label">Status:</span><span class="value">${team.checkedIn ? 'PRESENT (VERIFIED)' : 'REGISTERED DELEGATE'}</span></div>
             <div class="footer">Please present this pass badge at the registration desk for verification.</div>
           </div>
-          <script>
-            window.onload = function() { window.print(); }
-          </script>
         </body>
       </html>
     `);
     printWindow.document.close();
+    setTimeout(() => {
+      try {
+        printWindow.focus();
+        printWindow.print();
+      } catch {}
+    }, 150);
   };
 
   const loadAttendanceData = () => {
@@ -920,9 +942,9 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
     }
   };
 
-  // Chief Organizer Access Check (Strictly restricted to primary admin)
+  // Chief Organizer Access Check (Strictly server-verified primary admin email — never display name)
   const isStrictOwner =
-    isPrimaryAdmin(session?.email) || isPrimaryAdmin(organizerName);
+    Boolean(session?.serverVerified) && isPrimaryAdmin(session?.email);
 
   const handleUnlockSelectedTeamPS = async (teamId: string) => {
     setBusyDetailAction(true);
@@ -1074,9 +1096,8 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
   };
 
   const isChiefAdmin =
-    session?.email?.toLowerCase().trim() === PRIMARY_ADMIN_EMAIL ||
-    isPrimaryAdmin(organizerName) ||
-    organizerName.toLowerCase().includes('kandukuri jagan');
+    Boolean(session?.serverVerified) &&
+    (session?.email?.toLowerCase().trim() === PRIMARY_ADMIN_EMAIL || session?.role === 'superadmin');
 
   // Role-Based Access Control (RBAC)
   const effectiveRole = isChiefAdmin ? 'superadmin' : session?.role || 'coordinator';
@@ -1155,7 +1176,7 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
       judge: 'judge',
     };
 
-    const res = await grantAccess(PRIMARY_ADMIN_EMAIL, cleanEmail, sbRoleMap[newOrgRole]);
+    const res = await grantAccess(session?.email || '', cleanEmail, sbRoleMap[newOrgRole]);
     if (!res.ok) {
       alert(`Failed to save to Supabase: ${res.message}`);
       return;
@@ -1191,7 +1212,7 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
       return;
     }
     soundFX.playClick();
-    const res = await revokeAccess(PRIMARY_ADMIN_EMAIL, email);
+    const res = await revokeAccess(session?.email || '', email);
     if (!res.ok) {
       alert(`Failed to remove from Supabase: ${res.message}`);
       return;
@@ -1633,8 +1654,21 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
       }
 
       if (hit) {
+        const liveStatus = isSupabaseConfigured ? await fetchTeamStatusFromSupabase(hit.teamId) : null;
+        if (liveStatus && liveStatus.checkedIn) {
+          setSelectedTeam({
+            ...hit,
+            checkedIn: true,
+            checkinTime: liveStatus.checkinTime || hit.checkinTime,
+            verifiedBy: liveStatus.verifiedBy || hit.verifiedBy,
+          });
+          setIsDetailModalOpen(true);
+          setSyncFeedback(`Already checked in! Team ${hit.teamName} was verified earlier.`);
+          return;
+        }
         soundFX.playSuccess();
-        const res = await SynoraApi.markAttendance(hit.teamId, organizerName);
+        const actorLabel = session?.name || session?.email || organizerName;
+        const res = await SynoraApi.markAttendance(hit.teamId, actorLabel);
         loadAttendanceData();
         setSelectedTeam(res.ticket || hit);
         setIsDetailModalOpen(true);
@@ -2935,12 +2969,8 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
                 <div className="mb-6">
                   <JudgingLeaderboard
                     teams={teams}
-                    judgeEmail={
-                      isChiefAdmin
-                        ? PRIMARY_ADMIN_EMAIL
-                        : session?.email || ''
-                    }
-                    judgeName={session?.name || organizerName}
+                    judgeEmail={session?.email || ''}
+                    judgeName={session?.name || session?.email || ''}
                     canEditScores={canEditJudging}
                     isMainAdmin={isChiefAdmin}
                     showJudgeDeskOnly={isJudge}
@@ -3016,13 +3046,7 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
                         });
                       }
                     }}
-                    currentUserEmail={
-                      isPrimaryAdmin(session?.email) ||
-                      isPrimaryAdmin(organizerName) ||
-                      organizerName.toLowerCase().includes('kandukuri jagan')
-                        ? PRIMARY_ADMIN_EMAIL
-                        : session?.email || ''
-                    }
+                    currentUserEmail={session?.email || ''}
                   />
                 </div>
               )}
@@ -3030,13 +3054,7 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
               {activeTab === 'access' && isChiefAdmin && (
                 <div className="mb-6">
                   <AccessManager
-                    currentUserEmail={
-                      isPrimaryAdmin(session?.email) ||
-                      isPrimaryAdmin(organizerName) ||
-                      organizerName.toLowerCase().includes('kandukuri jagan')
-                        ? PRIMARY_ADMIN_EMAIL
-                        : session?.email || ''
-                    }
+                    currentUserEmail={session?.email || ''}
                     teams={teams}
                     onTeamProblemStatementUnlocked={(teamId) => {
                       setTeams((prev) =>

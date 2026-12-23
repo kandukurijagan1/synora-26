@@ -95,9 +95,8 @@ export function normalizeEvaluationRounds(raw?: unknown): EvaluationRoundConfig[
 }
 
 export function createNextRound(existing: EvaluationRoundConfig[]): EvaluationRoundConfig {
-  const usedNums = new Set(existing.map((r) => extractRoundNumber(r.id)));
-  let nextNum = 1;
-  while (usedNums.has(nextNum)) nextNum += 1;
+  const maxNum = existing.reduce((m, r) => Math.max(m, extractRoundNumber(r.id)), 0);
+  const nextNum = maxNum + 1;
   const presets: Record<number, string> = {
     1: 'Ideation & Screening',
     2: 'Prototype & Mid-Review',
@@ -182,7 +181,8 @@ export interface CumulativeTeamBreakdown {
 
 export function computeMultiRoundCumulative(
   entriesForTeam: JudgeScoreEntry[],
-  rounds: EvaluationRoundConfig[]
+  rounds: EvaluationRoundConfig[],
+  globalScoredRoundIds?: Set<string>
 ): CumulativeTeamBreakdown {
   const activeRounds = rounds.length > 0 ? rounds : DEFAULT_EVALUATION_ROUNDS;
   const buckets: Record<string, number[]> = {};
@@ -198,31 +198,42 @@ export function computeMultiRoundCumulative(
   const roundAverages: Record<string, number | null> = {};
   const roundCounts: Record<string, number> = {};
   let activeWeightSum = 0;
+  let globalActiveWeightSum = 0;
   let totalWeightSum = 0;
   let weightedSum = 0;
   let scoredRoundCount = 0;
   let totalJudges = 0;
+  let hasAnyPositiveWeight = false;
 
   activeRounds.forEach((r) => {
+    const w = Math.max(0, Number(r.weight) || 0);
+    if (w > 0) hasAnyPositiveWeight = true;
+    totalWeightSum += w;
+    if (globalScoredRoundIds && globalScoredRoundIds.has(r.id)) {
+      globalActiveWeightSum += w;
+    }
     const scores = buckets[r.id] || [];
     roundCounts[r.id] = scores.length;
     totalJudges += scores.length;
-    totalWeightSum += Math.max(0, Number(r.weight) || 0);
     if (scores.length > 0) {
-      const avg = round1Dec(scores.reduce((s, x) => s + x, 0) / scores.length);
-      roundAverages[r.id] = avg;
-      const w = Math.max(0, Number(r.weight) || 0);
+      const rawAvg = scores.reduce((s, x) => s + x, 0) / scores.length;
+      roundAverages[r.id] = round1Dec(rawAvg);
       activeWeightSum += w;
-      weightedSum += avg * w;
+      weightedSum += rawAvg * w;
       scoredRoundCount += 1;
     } else {
       roundAverages[r.id] = null;
     }
   });
 
-  // Fallback to equal mean when all weights are set to 0
-  const fallbackEqualAvg =
-    scoredRoundCount > 0
+  const denom =
+    globalScoredRoundIds && globalScoredRoundIds.size > 0
+      ? globalActiveWeightSum
+      : activeWeightSum;
+
+  // Only fall back to equal mean when ALL configured rounds have weight 0
+  const equalAvg =
+    !hasAnyPositiveWeight && scoredRoundCount > 0
       ? round1Dec(
           Object.values(roundAverages)
             .filter((v): v is number => v !== null)
@@ -235,9 +246,11 @@ export function computeMultiRoundCumulative(
     roundCounts,
     totalJudges,
     scoredRoundCount,
-    weightedNormalized:
-      activeWeightSum > 0 ? round1Dec(weightedSum / activeWeightSum) : fallbackEqualAvg,
-    weightedStrict:
-      totalWeightSum > 0 ? round1Dec(weightedSum / totalWeightSum) : fallbackEqualAvg,
+    weightedNormalized: hasAnyPositiveWeight
+      ? (denom > 0 ? round1Dec(weightedSum / denom) : 0)
+      : equalAvg,
+    weightedStrict: hasAnyPositiveWeight
+      ? (totalWeightSum > 0 ? round1Dec(weightedSum / totalWeightSum) : 0)
+      : equalAvg,
   };
 }

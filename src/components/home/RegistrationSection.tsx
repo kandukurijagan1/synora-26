@@ -773,11 +773,11 @@ export const RegistrationSection: React.FC<RegistrationSectionProps> = ({
     }
   };
 
-  // Delegate Count & Pricing Calculations
+  // Delegate Count & Pricing Calculations (use live event_config fees so payment matches server floor)
   const totalDelegates = 1 + (hasMember1 ? 1 : 0) + (hasMember2 ? 1 : 0) + (hasMember3 ? 1 : 0);
   const perPersonFee = collegeType === 'internal'
     ? 0
-    : (participantCategory === 'faculty' ? EVENT_DETAILS.facultyFee : EVENT_DETAILS.studentFee);
+    : (participantCategory === 'faculty' ? liveFacultyFee : liveStudentFee);
   const totalFee = collegeType === 'internal' ? 0 : totalDelegates * perPersonFee;
 
   const defaultDesignationsStudent = [
@@ -802,7 +802,7 @@ export const RegistrationSection: React.FC<RegistrationSectionProps> = ({
 
   const copyUpiId = () => {
     soundFX.playClick();
-    navigator.clipboard.writeText('9014978716@indus');
+    navigator.clipboard?.writeText?.('9014978716@indus')?.catch(() => {});
     setCopiedUpi(true);
     setTimeout(() => setCopiedUpi(false), 2000);
   };
@@ -967,7 +967,7 @@ export const RegistrationSection: React.FC<RegistrationSectionProps> = ({
 
       const cleanLEmail = verifiedGoogleEmail.trim().toLowerCase();
       const cleanLPhone = cleanPhone.slice(-10);
-      const isLeaderWhitelisted = cleanLEmail === 'kandukurijagan99@gmail.com' || cleanLEmail.includes('kandukurijagan99');
+      const isLeaderWhitelisted = cleanLEmail === 'kandukurijagan99@gmail.com';
 
       if (!isLeaderWhitelisted) {
         const existingTeams = SynoraApi.getAllTeams();
@@ -1021,7 +1021,7 @@ export const RegistrationSection: React.FC<RegistrationSectionProps> = ({
         return false;
       }
 
-      const isWhitelisted = cleanLEmail === 'kandukurijagan99@gmail.com' || cleanLEmail.includes('kandukurijagan99');
+      const isWhitelisted = cleanLEmail === 'kandukurijagan99@gmail.com';
 
       if (!isWhitelisted) {
         const existingTeams = SynoraApi.getAllTeams();

@@ -1012,6 +1012,9 @@ export async function fetchAccessList(forceRefresh = false): Promise<AccessEntry
   }
 
   const run = async (): Promise<AccessEntry[]> => {
+    const { data: sessionData } = await supabase!.auth.getSession();
+    if (!sessionData?.session) return [];
+
     const { data, error } = await supabase!
       .from('organizer_access')
       .select('email, role, granted_by, created_at')
@@ -1336,7 +1339,7 @@ function toIsoTimestampOrNull(value?: string): string | null {
 }
 
 function toSupabaseTeamRow(ticket: TeamTicket) {
-  return {
+  const row: Record<string, any> = {
     team_id: ticket.teamId,
     team_name: ticket.teamName,
     track: ticket.track ?? null,
@@ -1348,7 +1351,6 @@ function toSupabaseTeamRow(ticket: TeamTicket) {
     leader_phone: ticket.leaderPhone ?? null,
     leader_designation: ticket.leaderDesignation ?? null,
     members: Array.isArray(ticket.members) ? ticket.members : [],
-    member_details: Array.isArray(ticket.memberDetails) ? ticket.memberDetails : [],
     checked_in: Boolean(ticket.checkedIn),
     checkin_time: ticket.checkedIn ? toIsoTimestampOrNull(ticket.checkinTime) ?? new Date().toISOString() : null,
     total_fee: ticket.totalFee ?? 0,
@@ -1359,6 +1361,64 @@ function toSupabaseTeamRow(ticket: TeamTicket) {
     problem_statement: ticket.problemStatement ?? null,
     problem_statement_locked: Boolean(ticket.problemStatementLocked),
   };
+  if (ticket.problemStatementCode) {
+    row.problem_statement_code = ticket.problemStatementCode;
+  }
+  if (Array.isArray(ticket.memberDetails) && ticket.memberDetails.length > 0) {
+    row.member_details = ticket.memberDetails;
+  }
+  return row;
+}
+
+export async function setTeamCheckinPartialInSupabase(
+  teamId: string,
+  checkedIn: boolean,
+  verifiedBy: string,
+  checkinTime?: string,
+  existingCertStatus?: string
+): Promise<{ ok: boolean; message?: string }> {
+  if (!isSupabaseConfigured || !supabase) return { ok: false, message: 'Supabase is not configured.' };
+  const cleanId = String(teamId || '').trim().toUpperCase();
+  if (!cleanId) return { ok: false, message: 'Invalid team ID.' };
+  const payload: Record<string, any> = {
+    checked_in: checkedIn,
+    checkin_time: checkedIn ? (toIsoTimestampOrNull(checkinTime) ?? new Date().toISOString()) : null,
+    verified_by: checkedIn ? (verifiedBy || null) : null,
+  };
+  if (checkedIn && existingCertStatus !== 'issued') {
+    payload.certificate_status = 'eligible';
+  } else if (!checkedIn && existingCertStatus !== 'issued') {
+    payload.certificate_status = 'pending';
+  }
+  const { error } = await supabase.from('teams').update(payload).eq('team_id', cleanId);
+  if (error) return { ok: false, message: error.message };
+  invalidateTeamsCache();
+  return { ok: true };
+}
+
+export async function bulkSetTeamCheckinInSupabase(
+  teamIds: string[],
+  checkedIn: boolean,
+  verifiedBy: string
+): Promise<{ ok: boolean; count: number; message?: string }> {
+  if (!isSupabaseConfigured || !supabase) return { ok: false, count: 0, message: 'Supabase is not configured.' };
+  const cleanIds = Array.from(new Set(teamIds.map((id) => String(id || '').trim().toUpperCase()).filter(Boolean)));
+  if (cleanIds.length === 0) return { ok: true, count: 0 };
+  const nowIso = new Date().toISOString();
+  const payload: Record<string, any> = {
+    checked_in: checkedIn,
+    checkin_time: checkedIn ? nowIso : null,
+    verified_by: checkedIn ? (verifiedBy || null) : null,
+  };
+  const { error } = await supabase.from('teams').update(payload).in('team_id', cleanIds);
+  if (error) return { ok: false, count: 0, message: error.message };
+  await supabase
+    .from('teams')
+    .update({ certificate_status: checkedIn ? 'eligible' : 'pending' })
+    .in('team_id', cleanIds)
+    .neq('certificate_status', 'issued');
+  invalidateTeamsCache();
+  return { ok: true, count: cleanIds.length };
 }
 
 export async function upsertTeamToSupabase(ticket: TeamTicket): Promise<void> {
@@ -1920,25 +1980,34 @@ export async function issueCertificateInSupabase(
     return { ok: false, message: 'Supabase is not configured.' };
   }
 
-  // If a full TeamTicket was passed, ensure the row exists in Supabase first
-  if (typeof teamOrId !== 'string') {
-    const existing = await fetchTicketFromSupabase(teamId);
-    if (!existing) {
-      await upsertTeamToSupabase({
-        ...teamOrId,
-        certificateStatus: issued ? 'issued' : 'pending',
-      });
-      return { ok: true };
-    }
-  }
-
+  // Update only certificate_status on existing row (never full-row upsert slim tickets)
   const { error } = await supabase
     .from('teams')
     .update({ certificate_status: issued ? 'issued' : 'pending' })
-    .eq('team_id', teamId);
+    .eq('team_id', String(teamId || '').trim().toUpperCase());
 
   if (error) return { ok: false, message: error.message };
+  invalidateTeamsCache();
   return { ok: true };
+}
+
+export async function batchIssueCertificatesInSupabase(
+  teamIds: string[],
+  issued: boolean
+): Promise<{ ok: boolean; count: number; message?: string }> {
+  if (!isSupabaseConfigured || !supabase) {
+    return { ok: false, count: 0, message: 'Supabase is not configured.' };
+  }
+  const cleanIds = Array.from(new Set(teamIds.map((id) => String(id || '').trim().toUpperCase()).filter(Boolean)));
+  if (cleanIds.length === 0) return { ok: true, count: 0 };
+  const { error } = await supabase
+    .from('teams')
+    .update({ certificate_status: issued ? 'issued' : 'pending' })
+    .in('team_id', cleanIds);
+  if (error) return { ok: false, count: 0, message: error.message };
+  for (const id of cleanIds) setLocalTeamCertificateReleased(id, issued);
+  invalidateTeamsCache();
+  return { ok: true, count: cleanIds.length };
 }
 
 
@@ -2665,17 +2734,10 @@ export async function resetTeamPassword(
   setLocalTeamPassword(teamId, newPwd);
 
   if (isSupabaseConfigured && supabase) {
-    if (typeof teamOrId !== 'string') {
-      const existing = await fetchTicketFromSupabase(teamId);
-      if (!existing) {
-        await upsertTeamToSupabase({ ...teamOrId, teamPassword: newPwd });
-      }
-    }
-
     let { error } = await supabase
       .from('teams')
       .update({ team_password: newPwd, team_password_hash: null })
-      .eq('team_id', teamId);
+      .eq('team_id', String(teamId || '').trim().toUpperCase());
     if (error && error.message.toLowerCase().includes('team_password_hash')) {
       const fallback = await supabase
         .from('teams')

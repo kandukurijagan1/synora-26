@@ -471,13 +471,20 @@ export const FeedbackAnalyticsPanel: React.FC<FeedbackAnalyticsPanelProps> = ({
                         <td className="px-4 py-3 space-y-0.5">
                           <div className="font-medium text-slate-200">{t.leaderName}</div>
                           <div className="flex flex-wrap items-center gap-2 text-[10px] text-slate-400">
-                            <a
-                              href={`mailto:${t.leaderEmail}`}
-                              className="inline-flex items-center gap-1 text-cyan-300 hover:underline truncate max-w-[200px]"
-                            >
-                              <Mail className="w-3 h-3 shrink-0" />
-                              {t.leaderEmail}
-                            </a>
+                            {/^[^\s@?#&]+@[^\s@?#&]+\.[^\s@?#&]+$/.test(String(t.leaderEmail || '').trim()) ? (
+                              <a
+                                href={`mailto:${String(t.leaderEmail).trim()}`}
+                                className="inline-flex items-center gap-1 text-cyan-300 hover:underline truncate max-w-[200px]"
+                              >
+                                <Mail className="w-3 h-3 shrink-0" />
+                                {t.leaderEmail}
+                              </a>
+                            ) : (
+                              <span className="inline-flex items-center gap-1 text-slate-400 truncate max-w-[200px]">
+                                <Mail className="w-3 h-3 shrink-0" />
+                                {t.leaderEmail}
+                              </span>
+                            )}
                             {t.leaderPhone && (
                               <a
                                 href={`tel:${t.leaderPhone.replace(/[^+\d]/g, '')}`}

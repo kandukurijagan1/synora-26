@@ -8,7 +8,8 @@ import {
   fetchTicketFromSupabase,
   listTeamsFromSupabase,
   setCheckinInSupabase,
-  upsertTeamToSupabase,
+  setTeamCheckinPartialInSupabase,
+  bulkSetTeamCheckinInSupabase,
   upsertTeamsBatchToSupabase,
   generateTeamPassword,
 } from './supabaseApi';
@@ -468,7 +469,6 @@ export class SynoraApi {
       });
 
       const deduped = Array.from(map.values());
-      localStorage.setItem(ATTENDANCE_TEAMS_KEY, encryptPayload(deduped));
       return deduped;
     } catch {
       return [];
@@ -489,16 +489,17 @@ export class SynoraApi {
       adminKey: authToken
     });
 
-    const fetchSupabase = async (): Promise<TeamTicket[]> => {
-      if (!isSupabaseConfigured) return [];
+    const fetchSupabase = async (): Promise<{ ok: boolean; teams: TeamTicket[] }> => {
+      if (!isSupabaseConfigured) return { ok: false, teams: [] };
       try {
-        return await listTeamsFromSupabase();
+        const rows = await listTeamsFromSupabase();
+        return { ok: true, teams: rows };
       } catch {
-        return [];
+        return { ok: false, teams: [] };
       }
     };
 
-    const fetchSheet = async (): Promise<TeamTicket[]> => {
+    const fetchSheet = async (): Promise<{ ok: boolean; teams: TeamTicket[] }> => {
       try {
         const controller = new AbortController();
         const timeoutId = setTimeout(() => controller.abort(), 12000);
@@ -509,44 +510,66 @@ export class SynoraApi {
         clearTimeout(timeoutId);
         const json = await res.json();
         if (json && json.status === 'success' && Array.isArray(json.data)) {
-          return json.data.map((raw: any) => this.normalizeTicket(raw));
+          return { ok: true, teams: json.data.map((raw: any) => this.normalizeTicket(raw)) };
         }
       } catch (err) {
         console.warn('Failed to sync Google Sheet teams:', err);
       }
-      return [];
+      return { ok: false, teams: [] };
     };
 
-    const [sbTeams, sheetTeams] = await Promise.all([fetchSupabase(), fetchSheet()]);
+    const [sbRes, sheetRes] = await Promise.all([fetchSupabase(), fetchSheet()]);
+    const sbTeams = sbRes.teams;
+    const sheetTeams = sheetRes.teams;
+
+    if (!sbRes.ok && !sheetRes.ok) {
+      const fallbackList = this.getAllTeams();
+      return {
+        success: false,
+        count: fallbackList.length,
+        teams: fallbackList,
+        message: 'Could not reach Supabase or Google Sheets. Showing last cached records.'
+      };
+    }
 
     if (sbTeams.length > 0 || sheetTeams.length > 0) {
       const mergedMap = new Map<string, TeamTicket>();
 
       const deletedIds = this.getDeletedTeamIds();
 
+      // If Supabase failed transiently, preserve existing cached Supabase fields rather than wiping them with Sheet-only rows
+      if (!sbRes.ok && isSupabaseConfigured) {
+        this.getAllTeams().forEach((t) => {
+          const key = String(t?.teamId || '').toUpperCase();
+          if (key && !deletedIds.has(key)) mergedMap.set(key, t);
+        });
+      }
+
       // 1. Seed with all Google Sheet teams so legacy registrations are never lost
       //    (skipping any team ID explicitly deleted by Admin)
       sheetTeams.forEach((t) => {
-        const key = t.teamId.toUpperCase();
-        if (!deletedIds.has(key)) mergedMap.set(key, t);
+        const key = String(t?.teamId || '').toUpperCase();
+        if (!key || deletedIds.has(key)) return;
+        const prev = mergedMap.get(key);
+        mergedMap.set(key, prev ? { ...t, ...prev } : t);
       });
 
       // 2. Overlay Supabase records (authoritative live check-in, PS lock, and certificates)
       const sbIds = new Set<string>();
       sbTeams.forEach((raw) => {
         const t = this.normalizeTicket(raw);
-        const key = t.teamId.toUpperCase();
-        if (deletedIds.has(key)) return;
+        const key = String(t?.teamId || '').toUpperCase();
+        if (!key || deletedIds.has(key)) return;
         sbIds.add(key);
         const existing = mergedMap.get(key);
         mergedMap.set(key, existing ? { ...existing, ...t, checkedIn: Boolean(t.checkedIn || existing.checkedIn) } : t);
       });
 
       // 3. Background batch backfill any Google Sheet-only teams into Supabase (1 request)
-      if (isSupabaseConfigured && sheetTeams.length > 0) {
+      if (isSupabaseConfigured && sbRes.ok && sheetTeams.length > 0) {
         const missingFromSupabase = sheetTeams.filter((t) => {
-          const key = t.teamId.toUpperCase();
-          return !sbIds.has(key) && !deletedIds.has(key);
+          const key = String(t?.teamId || '').toUpperCase();
+          return key && !sbIds.has(key) && !deletedIds.has(key);
         });
         if (missingFromSupabase.length > 0) {
           upsertTeamsBatchToSupabase(missingFromSupabase).catch(() => {});
@@ -554,22 +577,32 @@ export class SynoraApi {
       }
 
       const authoritative = Array.from(mergedMap.values());
-      localStorage.setItem(ATTENDANCE_TEAMS_KEY, encryptPayload(authoritative));
-      authoritative.forEach((t) => this.saveTicketToCache(t));
+      const slimForStorage = authoritative.map((t) => ({
+        ...t,
+        paymentScreenshotBase64: undefined,
+        collegeIdCardBase64: undefined,
+      }));
+      try {
+        localStorage.setItem(ATTENDANCE_TEAMS_KEY, encryptPayload(slimForStorage));
+      } catch (storageErr) {
+        console.warn('LocalStorage quota exceeded during sync; keeping data in memory.', storageErr);
+      }
       return {
         success: true,
         count: authoritative.length,
         teams: authoritative,
-        message: `Synchronized ${authoritative.length} live records (Supabase + Google Sheets)!`
+        message: sbRes.ok
+          ? `Synchronized ${authoritative.length} live records (${sheetRes.ok ? 'Supabase + Google Sheets' : 'Supabase'})!`
+          : `Showing ${authoritative.length} records (Sheets refreshed; Supabase temporarily unreachable).`
       };
     }
 
     const fallbackList = this.getAllTeams();
     return {
-      success: true,
+      success: sbRes.ok || sheetRes.ok,
       count: fallbackList.length,
       teams: fallbackList,
-      message: 'Using active attendance records.'
+      message: 'No teams found in remote database yet.'
     };
   }
 
@@ -649,35 +682,41 @@ export class SynoraApi {
         (t.leaderPhone && t.leaderPhone.replace(/\D/g, '') === cleanId.replace(/\D/g, ''))
     );
 
-    const now = new Date().toLocaleString();
-
     if (targetIdx < 0) {
       // 1. Check local cache
       let foundTicket = this.getCachedTicket(cleanId);
 
-      // 2. Try reconstruct directly from scanned QR payload if provided
-      if (!foundTicket) {
-        foundTicket = reconstructTicketFromQr(teamId);
-      }
-
-      // 3. If not in local cache, fetch live from Google Apps Script!
+      // 2. Authoritative live fetch (never trust forged unverified QR JSON payloads)
       if (!foundTicket) {
         foundTicket = await this.getTicket(cleanId);
       }
 
       if (foundTicket) {
-        // OPTIMISTIC: Update local state instantly
+        const prevCert = foundTicket.certificateStatus;
+        const isoNow = new Date().toISOString();
+        if (isSupabaseConfigured) {
+          const sbUpdate = await setTeamCheckinPartialInSupabase(
+            foundTicket.teamId,
+            true,
+            organizerName,
+            isoNow,
+            prevCert
+          );
+          if (!sbUpdate.ok) {
+            return {
+              success: false,
+              ticket: foundTicket,
+              message: `Check-in failed in Supabase: ${sbUpdate.message || 'Please retry.'}`,
+            };
+          }
+        }
         foundTicket.checkedIn = true;
-        foundTicket.checkinTime = now;
+        foundTicket.checkinTime = isoNow;
         foundTicket.verifiedBy = organizerName;
-        foundTicket.certificateStatus = 'eligible';
+        if (prevCert !== 'issued') foundTicket.certificateStatus = 'eligible';
         this.saveToAttendanceRoster(foundTicket);
         this.saveTicketToCache(foundTicket);
 
-        // BACKGROUND: Fire backend sync without blocking UI
-        if (isSupabaseConfigured) {
-          upsertTeamToSupabase(foundTicket).catch(() => {});
-        }
         this.syncCheckInToAppsScript(foundTicket, organizerName).catch((err) =>
           console.warn('Background check-in sync failed (will reconcile on next Sync Live):', err)
         );
@@ -696,17 +735,34 @@ export class SynoraApi {
       };
     }
 
-    // OPTIMISTIC: Update local state instantly
-    teams[targetIdx].checkedIn = true;
-    teams[targetIdx].checkinTime = now;
-    teams[targetIdx].verifiedBy = organizerName;
-    teams[targetIdx].certificateStatus = 'eligible';
+    const isoNow = new Date().toISOString();
+    const prevCert = teams[targetIdx].certificateStatus;
     if (isSupabaseConfigured) {
-      upsertTeamToSupabase(teams[targetIdx]).catch(() => {});
+      const sbUpdate = await setTeamCheckinPartialInSupabase(
+        teams[targetIdx].teamId,
+        true,
+        organizerName,
+        isoNow,
+        prevCert
+      );
+      if (!sbUpdate.ok) {
+        return {
+          success: false,
+          ticket: teams[targetIdx],
+          message: `Check-in failed in Supabase: ${sbUpdate.message || 'Please retry.'}`,
+        };
+      }
     }
 
+    teams[targetIdx].checkedIn = true;
+    teams[targetIdx].checkinTime = isoNow;
+    teams[targetIdx].verifiedBy = organizerName;
+    if (prevCert !== 'issued') teams[targetIdx].certificateStatus = 'eligible';
+
     const updated = teams[targetIdx];
-    localStorage.setItem(ATTENDANCE_TEAMS_KEY, encryptPayload(teams));
+    try {
+      localStorage.setItem(ATTENDANCE_TEAMS_KEY, encryptPayload(teams));
+    } catch {}
     this.saveTicketToCache(updated);
 
     // BACKGROUND: Fire backend sync without blocking UI
@@ -812,32 +868,42 @@ export class SynoraApi {
     organizerName = 'Desk Coordinator'
   ): Promise<{ success: boolean; count: number; updatedTeams: TeamTicket[] }> {
     const teams = this.getAllTeams();
-    const now = new Date().toLocaleString();
-    const targetSet = new Set(teamIds.map((id) => id.toUpperCase()));
+    const nowIso = new Date().toISOString();
+    const targetSet = new Set(teamIds.map((id) => String(id || '').toUpperCase()));
     let count = 0;
     const updated: TeamTicket[] = [];
 
-    const targetTeams = teams.filter((t) => targetSet.has(t.teamId.toUpperCase()));
-    
-    // Process backend syncs concurrently
-    const syncResults = await Promise.all(
-      targetTeams.map((t) => this.syncCheckInToAppsScript(t, organizerName))
-    );
+    const targetTeams = teams.filter((t) => targetSet.has(String(t?.teamId || '').toUpperCase()));
+    if (targetTeams.length === 0) return { success: true, count: 0, updatedTeams: [] };
 
-    targetTeams.forEach((t, index) => {
-      if (syncResults[index].success) {
-        t.checkedIn = true;
-        t.checkinTime = now;
-        t.verifiedBy = organizerName;
-        t.certificateStatus = 'eligible';
-        this.saveTicketToCache(t);
-        count++;
-        updated.push(t);
+    if (isSupabaseConfigured) {
+      const sbBulk = await bulkSetTeamCheckinInSupabase(
+        targetTeams.map((t) => t.teamId),
+        true,
+        organizerName
+      );
+      if (!sbBulk.ok) {
+        return { success: false, count: 0, updatedTeams: [] };
       }
+    }
+
+    // Mirror to Apps Script in background (best-effort)
+    Promise.all(targetTeams.map((t) => this.syncCheckInToAppsScript(t, organizerName))).catch(() => {});
+
+    targetTeams.forEach((t) => {
+      t.checkedIn = true;
+      t.checkinTime = nowIso;
+      t.verifiedBy = organizerName;
+      if (t.certificateStatus !== 'issued') t.certificateStatus = 'eligible';
+      this.saveTicketToCache(t);
+      count++;
+      updated.push(t);
     });
 
     if (count > 0) {
-      localStorage.setItem(ATTENDANCE_TEAMS_KEY, encryptPayload(teams));
+      try {
+        localStorage.setItem(ATTENDANCE_TEAMS_KEY, encryptPayload(teams));
+      } catch {}
     }
     
     return { success: true, count, updatedTeams: updated };
@@ -850,49 +916,58 @@ export class SynoraApi {
     teamIds: string[]
   ): Promise<{ success: boolean; count: number }> {
     const teams = this.getAllTeams();
-    const targetSet = new Set(teamIds.map((id) => id.toUpperCase()));
+    const targetSet = new Set(teamIds.map((id) => String(id || '').toUpperCase()));
     let count = 0;
 
-    const targetTeams = teams.filter((t) => targetSet.has(t.teamId.toUpperCase()));
+    const targetTeams = teams.filter((t) => targetSet.has(String(t?.teamId || '').toUpperCase()));
+    if (targetTeams.length === 0) return { success: true, count: 0 };
 
-    // Process backend syncs concurrently
-    const syncResults = await Promise.all(
-      targetTeams.map(async (t) => {
-        try {
-          const authToken = getOrganizerSessionSync()?.token || '';
-          const params = new URLSearchParams({
-            action: 'uncheck',
-            teamId: t.teamId,
-            sessionToken: authToken,
-            adminKey: authToken
-          });
-          const res = await fetch(this.getScriptUrl(), { 
-            method: 'POST',
-            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-            body: params.toString()
-          });
-          const data = await res.json();
-          return data && data.status === 'success';
-        } catch (err) {
-          console.error('Background bulk uncheck error:', err);
-          return false;
-        }
-      })
-    );
-
-    targetTeams.forEach((t, index) => {
-      if (syncResults[index]) {
-        t.checkedIn = false;
-        t.checkinTime = undefined;
-        t.certificateStatus = 'pending';
-        t.verifiedBy = undefined;
-        this.saveTicketToCache(t);
-        count++;
+    if (isSupabaseConfigured) {
+      const sbBulk = await bulkSetTeamCheckinInSupabase(
+        targetTeams.map((t) => t.teamId),
+        false,
+        ''
+      );
+      if (!sbBulk.ok) {
+        return { success: false, count: 0 };
       }
+    }
+
+    // Best-effort Apps Script mirror
+    const authToken = getOrganizerSessionSync()?.token || '';
+    if (authToken) {
+      Promise.all(
+        targetTeams.map(async (t) => {
+          try {
+            const params = new URLSearchParams({
+              action: 'uncheck',
+              teamId: t.teamId,
+              sessionToken: authToken,
+              adminKey: authToken
+            });
+            await fetch(this.getScriptUrl(), { 
+              method: 'POST',
+              headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+              body: params.toString()
+            });
+          } catch {}
+        })
+      ).catch(() => {});
+    }
+
+    targetTeams.forEach((t) => {
+      t.checkedIn = false;
+      t.checkinTime = undefined;
+      if (t.certificateStatus !== 'issued') t.certificateStatus = 'pending';
+      t.verifiedBy = undefined;
+      this.saveTicketToCache(t);
+      count++;
     });
 
     if (count > 0) {
-      localStorage.setItem(ATTENDANCE_TEAMS_KEY, encryptPayload(teams));
+      try {
+        localStorage.setItem(ATTENDANCE_TEAMS_KEY, encryptPayload(teams));
+      } catch {}
     }
     
     return { success: true, count };
@@ -994,16 +1069,19 @@ export class SynoraApi {
    */
   public static saveTicketToCache(ticket: TeamTicket): void {
     try {
+      const slim: TeamTicket = {
+        ...ticket,
+        paymentScreenshotBase64: undefined,
+        collegeIdCardBase64: undefined,
+      };
       const existing = localStorage.getItem(CACHE_KEY);
       const map: Record<string, TeamTicket> = existing ? decryptPayload<Record<string, TeamTicket>>(existing, {}) : {};
 
-      if (ticket.teamId) map[ticket.teamId.toUpperCase()] = ticket;
-      if (ticket.leaderEmail) map[ticket.leaderEmail.toLowerCase()] = ticket;
-      if (ticket.teamName) map[ticket.teamName.toLowerCase()] = ticket;
+      if (slim.teamId) map[String(slim.teamId).toUpperCase()] = slim;
 
       localStorage.setItem(CACHE_KEY, encryptPayload(map));
-      localStorage.setItem(LAST_REGISTERED_KEY, encryptPayload(ticket));
-      this.saveToAttendanceRoster(ticket);
+      localStorage.setItem(LAST_REGISTERED_KEY, encryptPayload(slim));
+      this.saveToAttendanceRoster(slim);
     } catch (e) {
       console.warn('LocalStorage cache write error:', e);
     }
@@ -1014,17 +1092,17 @@ export class SynoraApi {
    */
   public static getCachedTicket(query: string, verifyEmail?: string): TeamTicket | null {
     try {
-      const clean = query.trim();
+      const clean = String(query || '').trim();
       if (!clean) return null;
 
       // 1. Check full attendance list first
       const allTeams = this.getAllTeams();
       const match = allTeams.find(
         (t) =>
-          t.teamId.toUpperCase() === clean.toUpperCase() ||
-          t.leaderEmail.toLowerCase() === clean.toLowerCase() ||
-          t.teamName.toLowerCase() === clean.toLowerCase() ||
-          (t.leaderPhone && t.leaderPhone.replace(/\D/g, '') === clean.replace(/\D/g, ''))
+          String(t?.teamId || '').toUpperCase() === clean.toUpperCase() ||
+          String(t?.leaderEmail || '').toLowerCase() === clean.toLowerCase() ||
+          String(t?.teamName || '').toLowerCase() === clean.toLowerCase() ||
+          (t?.leaderPhone && String(t.leaderPhone).replace(/\D/g, '') === clean.replace(/\D/g, '') && clean.replace(/\D/g, '').length >= 10)
       );
       if (match) return match;
 
@@ -1035,9 +1113,9 @@ export class SynoraApi {
         if (rawDecrypted) {
           const parsed = this.normalizeTicket(rawDecrypted, verifyEmail);
           if (
-            parsed.teamId.toUpperCase() === clean.toUpperCase() ||
-            parsed.leaderEmail.toLowerCase() === clean.toLowerCase() ||
-            parsed.teamName.toLowerCase() === clean.toLowerCase()
+            String(parsed?.teamId || '').toUpperCase() === clean.toUpperCase() ||
+            String(parsed?.leaderEmail || '').toLowerCase() === clean.toLowerCase() ||
+            String(parsed?.teamName || '').toLowerCase() === clean.toLowerCase()
           ) {
             return parsed;
           }
@@ -1315,8 +1393,8 @@ export class SynoraApi {
     if (formData.paymentScreenshotBase64) {
       params.append('fileData', formData.paymentScreenshotBase64);
       params.append('fileName', formData.paymentScreenshotName || 'receipt.jpg');
-      const mime = formData.paymentScreenshotBase64.split(';')[0]?.replace('data:', '') || 'image/jpeg';
-      params.append('fileMime', mime);
+      const mimeMatch = formData.paymentScreenshotBase64.match(/^data:([^;]+);base64,/i);
+      params.append('fileMime', mimeMatch?.[1] || 'image/jpeg');
       params.append('receiptBase64', 'attached');
     }
 
@@ -1325,15 +1403,22 @@ export class SynoraApi {
       params.append('idCardName', formData.collegeIdCardName || 'college_id.jpg');
     }
 
-    // 2. Mirror committed team to Google Apps Script (Sheet1 + private Drive receipt + confirmation email)
+    // 2. Mirror committed team to Google Apps Script (12s timeout prevents infinite spin under load)
     let backendResponse: any = null;
     try {
-      const res = await fetch(this.getScriptUrl(), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-        body: params
-      });
-      backendResponse = await res.json();
+      const mirrorCtrl = new AbortController();
+      const mirrorTimer = setTimeout(() => mirrorCtrl.abort(), 12000);
+      try {
+        const res = await fetch(this.getScriptUrl(), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: params,
+          signal: mirrorCtrl.signal,
+        });
+        backendResponse = await res.json();
+      } finally {
+        clearTimeout(mirrorTimer);
+      }
     } catch (err) {
       console.error('Registration Apps Script mirror error:', err);
       if (!isSupabaseConfigured) {
@@ -1492,57 +1577,11 @@ export class SynoraApi {
         }
       })();
 
-      const jsonpPromise = new Promise<{ ticket: TeamTicket | null; failed: boolean }>((resolve) => {
-        const callbackName = 'synora_get_' + Date.now() + '_' + Math.floor(Math.random() * 10000);
-        let isDone = false;
-        let scriptEl: HTMLScriptElement | null = null;
-
-        const finish = (ticket: TeamTicket | null, failed: boolean) => {
-          if (isDone) return;
-          isDone = true;
-          clearTimeout(timer);
-          try {
-            delete (window as unknown as Record<string, unknown>)[callbackName];
-          } catch {}
-          if (scriptEl && scriptEl.parentNode) {
-            scriptEl.parentNode.removeChild(scriptEl);
-          }
-          resolve({ ticket, failed });
-        };
-
-        const timer = setTimeout(() => finish(null, true), 5000);
-
-        (window as unknown as Record<string, (resp: { status: string; data?: any }) => void>)[callbackName] = (resp) => {
-          if (resp && resp.status === 'success' && resp.data) {
-            const normalized = this.normalizeTicket(resp.data, cleanVerify);
-            this.saveTicketToCache(normalized);
-            finish(normalized, false);
-          } else {
-            finish(null, false);
-          }
-        };
-
-        try {
-          scriptEl = document.createElement('script');
-          scriptEl.src = `${url}&callback=${callbackName}&_t=${Date.now()}`;
-          scriptEl.onerror = () => finish(null, true);
-          document.body.appendChild(scriptEl);
-        } catch {
-          finish(null, true);
-        }
-      });
-
-      const first = await Promise.race([fetchPromise, jsonpPromise]);
-      if (first.ticket) {
-        return { ticket: first.ticket, networkError: false, source: 'apps_script' };
+      const fRes = await fetchPromise;
+      if (fRes.ticket) {
+        return { ticket: fRes.ticket, networkError: false, source: 'apps_script' };
       }
-
-      const [fRes, jRes] = await Promise.all([fetchPromise, jsonpPromise]);
-      const finalTicket = fRes.ticket || jRes.ticket;
-      if (finalTicket) {
-        return { ticket: finalTicket, networkError: false, source: 'apps_script' };
-      }
-      appsScriptFailed = fRes.failed && jRes.failed;
+      appsScriptFailed = fRes.failed;
 
       const offlineFallback = this.getCachedTicket(cleanQuery, cleanVerify);
       if (offlineFallback) {

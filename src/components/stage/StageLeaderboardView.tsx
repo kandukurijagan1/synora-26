@@ -20,7 +20,7 @@ export const StageLeaderboardView: React.FC<StageLeaderboardViewProps> = ({ onBa
 
   const loadData = async () => {
     const [cfg, leaderboard] = await Promise.all([
-      fetchEventConfig(),
+      fetchEventConfig(true),
       fetchPublicLeaderboard(),
     ]);
     setConfig(cfg);

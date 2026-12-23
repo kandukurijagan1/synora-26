@@ -257,13 +257,13 @@ export const CertificateHub: React.FC<CertificateHubProps> = ({
       if (filterMode === 'ineligible' && qualified) return false;
       if (!q) return true;
       return (
-        t.teamName.toLowerCase().includes(q) ||
-        t.teamId.toLowerCase().includes(q) ||
-        t.leaderName.toLowerCase().includes(q) ||
-        t.leaderEmail.toLowerCase().includes(q)
+        String(t.teamName || '').toLowerCase().includes(q) ||
+        String(t.teamId || '').toLowerCase().includes(q) ||
+        String(t.leaderName || '').toLowerCase().includes(q) ||
+        String(t.leaderEmail || '').toLowerCase().includes(q)
       );
     });
-  }, [teams, filterMode, search, releasedAllFlag, scoresMap, emailedMap, feedbackIds, feedbackRequired]);
+  }, [teams, filterMode, search, releasedAllFlag, scoresMap, topRankMap, emailedMap, feedbackIds, feedbackRequired]);
 
   const mailSentCount = useMemo(
     () => teams.filter((t) => Boolean(getMailSentAt(t))).length,
@@ -298,13 +298,19 @@ export const CertificateHub: React.FC<CertificateHubProps> = ({
     }
     setReleasingAll(true);
     setStatusMsg(null);
-    for (const t of targets) {
-      await issueCertificateInSupabase(t, true);
-      onUpdateTeamCertificateStatus?.(t.teamId, true);
-    }
+    const { batchIssueCertificatesInSupabase } = await import('../../services/supabaseApi');
+    const relRes = await batchIssueCertificatesInSupabase(
+      targets.map((t) => t.teamId),
+      true
+    );
     setReleasingAll(false);
+    if (!relRes.ok) {
+      setStatusMsg(`Release failed in Supabase: ${relRes.message || 'Please retry.'}`);
+      return;
+    }
+    targets.forEach((t) => onUpdateTeamCertificateStatus?.(t.teamId, true));
     setStatusMsg(
-      `Released certificates for ${targets.length} qualified team(s)! Un-evaluated teams remain locked.`
+      `Released certificates for ${relRes.count} qualified team(s)! Un-evaluated teams remain locked.`
     );
   };
 
@@ -412,7 +418,12 @@ export const CertificateHub: React.FC<CertificateHubProps> = ({
 
     // Auto-release eligible team inside 1-click flow so Edge Function DB eligibility check passes
     if (autoReleaseIfNeeded && qualified && team.certificateStatus !== 'issued') {
-      await issueCertificateInSupabase(team, true);
+      const rel = await issueCertificateInSupabase(team, true);
+      if (!rel.ok) {
+        const failMsg = `Could not release certificate in Supabase: ${rel.message || 'Unknown error'}`;
+        setFailedMsgMap((prev) => ({ ...prev, [String(team?.teamId || '').toUpperCase()]: failMsg }));
+        return { ok: false, msg: failMsg };
+      }
       onUpdateTeamCertificateStatus?.(team.teamId, true);
     }
 
@@ -441,8 +452,11 @@ export const CertificateHub: React.FC<CertificateHubProps> = ({
       const qMatch = edgeRes.message.match(/\((\d+)\s+emails?\s+left/i);
       const parsedQuota = qMatch ? Number(qMatch[1]) : undefined;
       if (typeof parsedQuota === 'number' && Number.isFinite(parsedQuota)) {
-        setExactEmailsLeft(parsedQuota);
-        saveStoredMailQuota(parsedQuota);
+        setExactEmailsLeft((prev) => {
+          const next = typeof prev === 'number' ? Math.min(prev, parsedQuota) : parsedQuota;
+          saveStoredMailQuota(next);
+          return next;
+        });
       }
       return {
         ok: true,
@@ -453,10 +467,16 @@ export const CertificateHub: React.FC<CertificateHubProps> = ({
     const failMsg =
       edgeRes.message ||
       'Could not dispatch certificate ZIP. Check College Mailer secrets in Supabase Edge Functions.';
+    const hitQuota = /quota exhausted|0 emails left/i.test(failMsg);
+    if (hitQuota) {
+      setExactEmailsLeft(0);
+      saveStoredMailQuota(0);
+    }
     setFailedMsgMap((prev) => ({ ...prev, [String(team?.teamId || '').toUpperCase()]: failMsg }));
     return {
       ok: false,
       msg: failMsg,
+      remainingQuota: hitQuota ? 0 : undefined,
     };
   };
 
@@ -498,12 +518,13 @@ export const CertificateHub: React.FC<CertificateHubProps> = ({
       setStatusMsg('No matching teams to send right now.');
       return;
     }
-    const CONCURRENCY = Math.min(5, targets.length);
+    const CONCURRENCY = Math.min(2, targets.length);
     const startedAt = Date.now();
     let cursor = 0;
     let done = 0;
     let sent = 0;
     let failed = 0;
+    let stopForQuota = false;
     let latestQuota: number | undefined;
     const failedTeams: TeamTicket[] = [];
     const errorsSample: string[] = [];
@@ -511,10 +532,10 @@ export const CertificateHub: React.FC<CertificateHubProps> = ({
     setMailingAll(true);
     setFailedQueue([]);
     setBatchProgress({ done: 0, total: targets.length, sent: 0, failed: 0, startedAt });
-    setStatusMsg(`Sending ${targets.length} certificate ZIP(s) in parallel (${CONCURRENCY} at a time)...`);
+    setStatusMsg(`Sending ${targets.length} certificate ZIP(s) safely (${CONCURRENCY} at a time)...`);
 
     const worker = async () => {
-      while (true) {
+      while (!stopForQuota) {
         const idx = cursor++;
         if (idx >= targets.length) break;
         const team = targets[idx];
@@ -527,10 +548,15 @@ export const CertificateHub: React.FC<CertificateHubProps> = ({
                 typeof latestQuota === 'number'
                   ? Math.min(latestQuota, outcome.remainingQuota)
                   : outcome.remainingQuota;
+              if (outcome.remainingQuota <= 0) stopForQuota = true;
             }
           } else {
             failed++;
             failedTeams.push(team);
+            if (outcome.remainingQuota === 0) {
+              latestQuota = 0;
+              stopForQuota = true;
+            }
             if (errorsSample.length < 2) errorsSample.push(`${team.teamName}: ${outcome.msg}`);
           }
         } catch (err: any) {
@@ -1022,14 +1048,15 @@ export const CertificateHub: React.FC<CertificateHubProps> = ({
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-800/80">
-            {filteredTeams.map((team) => {
+            {(() => {
               const localReleased = getLocalReleasedMap();
+              return filteredTeams.map((team) => {
               const hasAtt = Boolean(team.checkedIn);
               const hasPS = Boolean(team.problemStatementLocked);
               const evalScore = scoresMap[team.teamId];
-              const hasEval = Boolean(evalScore);
+              const hasEval = Boolean(evalScore || topRankMap[team.teamId]);
               const hasFb = hasSubmittedFeedback(team.teamId);
-              const qualified = hasAtt && hasPS && hasEval && (!feedbackRequired || hasFb);
+              const qualified = isTeamQualified(team);
               const isIssued =
                 qualified &&
                 (team.certificateStatus === 'issued' ||
@@ -1207,7 +1234,8 @@ export const CertificateHub: React.FC<CertificateHubProps> = ({
                   </td>
                 </tr>
               );
-            })}
+            });
+            })()}
             {filteredTeams.length === 0 && (
               <tr>
                 <td colSpan={6} className="px-4 py-8 text-center text-slate-500">

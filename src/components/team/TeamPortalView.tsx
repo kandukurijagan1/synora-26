@@ -20,7 +20,6 @@ import {
   fetchMyLeaderTeamFromSupabase,
   fetchMyLeaderTeamStatusFromSupabase,
   lockProblemStatement,
-  getLocalReleasedMap,
 } from '../../services/supabaseApi';
 import {
   DEFAULT_PROBLEM_STATEMENTS,
@@ -127,7 +126,7 @@ export const TeamPortalView: React.FC<TeamPortalViewProps> = ({ onBackHome }) =>
         if (window.location.search.includes('team=') || window.location.search.includes('code=') || window.location.hash.includes('access_token=')) {
           window.history.replaceState({}, '', `${window.location.pathname}#team`);
         }
-        // Fire team lookup + feedback status IN PARALLEL (eliminates mount waterfall!)
+        // Fire team status + feedback status IN PARALLEL (eliminates mount waterfall & immediately sets isEvaluated!)
         setFeedbackLoading(true);
         const [res, fbStatus] = await Promise.all([
           fetchMyLeaderTeamFromSupabase(),
@@ -136,9 +135,11 @@ export const TeamPortalView: React.FC<TeamPortalViewProps> = ({ onBackHome }) =>
         setFeedbackLoading(false);
         if (res.ok && res.ticket) {
           setTicket(res.ticket);
-          saveTeamSession(res.ticket);
           hydrateTeamFields(res.ticket);
           setError(null);
+          void fetchMyLeaderTeamStatusFromSupabase().then((st) => {
+            if (st.ok && typeof st.evaluated === 'boolean') setIsEvaluated(st.evaluated);
+          });
           if (fbStatus.ok) {
             setFeedbackRequired(fbStatus.required);
             setFeedbackSubmitted(fbStatus.submitted);
@@ -151,6 +152,7 @@ export const TeamPortalView: React.FC<TeamPortalViewProps> = ({ onBackHome }) =>
           setTicket(null);
           setFeedbackRecord(null);
           setFeedbackSubmitted(false);
+          setIsEvaluated(false);
           feedbackHydratedForRef.current = '';
           setError(res.message);
         }
@@ -309,9 +311,10 @@ export const TeamPortalView: React.FC<TeamPortalViewProps> = ({ onBackHome }) =>
     setSubmissionMsg(null);
     const up = await uploadFileToStorage('submissions', ticket.teamId, file.name, file);
     setUploadingDeck(false);
-    if (up.ok && up.url) {
-      setDeckUrl(up.url);
-      setSubmissionMsg('Pitch deck uploaded to Supabase Storage! Click "Save Project Submission" to confirm.');
+    if (up.ok && (up.path || up.url)) {
+      // Persist private storage path (never an expiring 1-hour signed URL)
+      setDeckUrl(up.path || up.url || '');
+      setSubmissionMsg('Pitch deck uploaded to private Supabase Storage! Click "Save Project Submission" to confirm.');
     } else {
       setSubmissionMsg(`Could not upload file (${up.message}). Paste a Google Drive / PDF link instead.`);
     }
@@ -482,13 +485,12 @@ export const TeamPortalView: React.FC<TeamPortalViewProps> = ({ onBackHome }) =>
     ticket?.checkedIn && ticket?.problemStatementLocked && isEvaluated
   );
 
+  // Strictly trust server-returned certificateStatus === 'issued' (never localStorage overrides)
   const certsReleased = Boolean(
     storageTick >= 0 &&
       ticket &&
       isTeamQualified &&
-      (ticket.certificateStatus === 'issued' ||
-        getLocalReleasedMap()[ticket.teamId.toUpperCase()] ||
-        localStorage.getItem('synora_certificates_released_all') === 'true')
+      ticket.certificateStatus === 'issued'
   );
 
   return (
@@ -511,7 +513,14 @@ export const TeamPortalView: React.FC<TeamPortalViewProps> = ({ onBackHome }) =>
                 saveTeamSession(null);
                 setTicket(null);
                 setGoogleEmailSignedIn(null);
-                void signOutSupabaseAuth();
+                setIsEvaluated(false);
+                setFeedbackSubmitted(false);
+                setFeedbackRecord(null);
+                setFeedbackJustSubmittedMsg(null);
+                setPsMessage(null);
+                setSubmissionMsg(null);
+                feedbackHydratedForRef.current = '';
+                void signOutSupabaseAuth('local');
               }}
               className="inline-flex items-center gap-1.5 text-xs px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300"
             >

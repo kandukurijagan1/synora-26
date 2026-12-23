@@ -1146,7 +1146,7 @@ test('Global 10-minute cross-tab inactivity auto-logout protects Supabase and Or
   assert.match(appSrc, /const IDLE_LOGOUT_MS = 10 \* 60 \* 1000;/);
   assert.match(appSrc, /synora_last_activity_at/);
   assert.match(appSrc, /synora-idle-logout/);
-  assert.match(appSrc, /await signOutSupabaseAuth\(\)/);
+  assert.match(appSrc, /await signOutSupabaseAuth\('local'\)/);
   assert.match(appSrc, /visibilitychange/);
 
   const orgSrc = readText('src/components/organizer/OrganizerPortal.tsx');
@@ -1422,7 +1422,7 @@ test('Audit hardening: safeExternalUrl, CSV formula neutralization, tel sanitiza
   }
   const swSrc = readText('public/sw.js');
   assert.match(swSrc, /url\.pathname\.endsWith\('\/sw\.js'\)/);
-  assert.match(swSrc, /crispr26-pwa-v4/);
+  assert.match(swSrc, /crispr26-pwa-v5/);
   assert.match(readText('public/_headers'), /\/sw\.js[\s\S]{0,60}no-store/);
   assert.match(readText('netlify.toml'), /for = "\/sw\.js"[\s\S]{0,80}no-store/);
 });
@@ -1487,4 +1487,98 @@ test('Migration 028 & CertificateHub display live daily mail quota left, DB stor
   assert.match(certSrc, /File Storage/);
   assert.match(certSrc, /synora_daily_mail_quota_v1/);
   assert.match(certSrc, /COLLEGE_DAILY_MAIL_LIMIT = 1500/);
+});
+
+test('QA fixes: Print Badge HTML escaping, fetchAccessList session guard, noopener, local signOut, and upload IP limit', () => {
+  const orgSrc = readText('src/components/organizer/OrganizerPortal.tsx');
+  const badgeStart = orgSrc.indexOf('const handlePrintBadge =');
+  const badgeEnd = orgSrc.indexOf('const loadAttendanceData =', badgeStart);
+  assert.ok(badgeStart > -1 && badgeEnd > badgeStart);
+  const badgeBlock = orgSrc.slice(badgeStart, badgeEnd);
+  assert.match(badgeBlock, /const esc = \(v: unknown\): string =>/);
+  assert.match(badgeBlock, /esc\(team\.teamId\)/);
+  assert.match(badgeBlock, /esc\(team\.teamName\)/);
+  assert.match(badgeBlock, /esc\(team\.leaderName\)/);
+  assert.match(badgeBlock, /esc\(team\.leaderEmail\)/);
+  assert.match(badgeBlock, /esc\(team\.college\)/);
+  assert.doesNotMatch(badgeBlock, /<script>/i);
+  assert.match(badgeBlock, /printWindow\.print\(\)/);
+
+  const apiSrc = readText('src/services/supabaseApi.ts');
+  const fetchStart = apiSrc.indexOf('export async function fetchAccessList');
+  const fetchBlock = apiSrc.slice(fetchStart, fetchStart + 800);
+  assert.match(fetchBlock, /auth\.getSession\(\)/);
+  assert.ok(fetchBlock.indexOf('auth.getSession()') < fetchBlock.indexOf(".from('organizer_access')"));
+
+  const cfgSrc = readText('src/components/organizer/EventConfigManager.tsx');
+  assert.match(cfgSrc, /#stage`, '_blank', 'noopener,noreferrer'\)/);
+
+  const platSrc = readText('src/services/platformService.ts');
+  assert.match(platSrc, /signOutSupabaseAuth\(scope: 'local' \| 'global' = 'local'\)/);
+  assert.match(platSrc, /supabase\.auth\.signOut\(\{ scope \}\)/);
+
+  const secSrc = readText('src/utils/security.ts');
+  assert.match(secSrc, /supabase\.auth\.signOut\(\{ scope: 'local' \}\)/);
+
+  const appSrc = readText('src/App.tsx');
+  assert.doesNotMatch(appSrc, /telegram/i);
+
+  const uploadFn = readText('supabase/functions/upload-registration-doc/index.ts');
+  assert.match(uploadFn, /const RATE_MAX_PER_IP = 120;/);
+});
+
+test('Migration 029 & comprehensive audit fixes lock down RLS, fee bypass, data loss, auth, certs, SW, and Code.gs', () => {
+  const m29 = readText('supabase/migrations/029_comprehensive_security_and_data_fixes.sql');
+  assert.match(m29, /Admin or unlocked owner updates score/);
+  assert.match(m29, /Changing from External to SIMATS Internal requires Admin verification/);
+  assert.match(m29, /greatest\(v_details_len, v_members_len\)/);
+  assert.match(m29, /global_denom/);
+  assert.match(m29, /project_submission_enabled/);
+  assert.match(m29, /addon_txn_id/);
+
+  const sbApi = readText('src/services/supabaseApi.ts');
+  assert.match(sbApi, /setTeamCheckinPartialInSupabase/);
+  assert.match(sbApi, /bulkSetTeamCheckinInSupabase/);
+  assert.match(sbApi, /batchIssueCertificatesInSupabase/);
+
+  const apiSrc = readText('src/services/api.ts');
+  assert.match(apiSrc, /bulkSetTeamCheckinInSupabase/);
+  assert.match(apiSrc, /setTeamCheckinPartialInSupabase/);
+  assert.doesNotMatch(apiSrc, /foundTicket = reconstructTicketFromQr\(teamId\)/);
+
+  const orgSrc = readText('src/components/organizer/OrganizerPortal.tsx');
+  assert.doesNotMatch(orgSrc, /organizerName\.toLowerCase\(\)\.includes\('kandukuri jagan'\)/);
+  assert.match(orgSrc, /event === 'SIGNED_OUT'/);
+  assert.match(orgSrc, /if \(!isFullAdmin\) return;/);
+
+  const secSrc = readText('src/utils/security.ts');
+  assert.match(secSrc, /synora_attendance_teams_v5/);
+  assert.match(secSrc, /session\.authProvider === 'supabase'/);
+
+  const teamSrc = readText('src/components/team/TeamPortalView.tsx');
+  assert.doesNotMatch(teamSrc, /synora_certificates_released_all/);
+  assert.match(teamSrc, /setDeckUrl\(up\.path \|\| up\.url \|\| ''\)/);
+
+  const certFn = readText('supabase/functions/send-certificate-email/index.ts');
+  assert.match(certFn, /MAX_ATTACHMENTS = 5/);
+  assert.match(certFn, /CONFIG_UNAVAILABLE/);
+  assert.match(certFn, /FEEDBACK_CHECK_FAILED/);
+  assert.match(certFn, /QUOTA_EXCEEDED/);
+
+  const adminFn = readText('supabase/functions/admin-comms/index.ts');
+  assert.match(adminFn, /Authentication required for event alerts/);
+
+  const sw = readText('public/sw.js');
+  assert.match(sw, /crispr26-pwa-v5/);
+  assert.match(sw, /!ct\.includes\('text\/html'\)/);
+
+  const passHtml = readText('public/pass.html');
+  assert.doesNotMatch(passHtml, /<script>/i);
+  assert.match(passHtml, /CRISPR '26/);
+
+  const codeGs = readText('google-apps-script/Code.gs');
+  assert.match(codeGs, /escapePassHtml_\(details\.teamName\)/);
+  assert.match(codeGs, /escapePassHtml_\(validM\[v\]\)/);
+  assert.match(codeGs, /getRemainingDailyQuota\(\)/);
+  assert.doesNotMatch(codeGs, /"2600"/);
 });

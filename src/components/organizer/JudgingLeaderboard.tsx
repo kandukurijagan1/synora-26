@@ -102,10 +102,14 @@ export const JudgingLeaderboard: React.FC<JudgingLeaderboardProps> = ({
     return normRounds[0]?.id || 'round1';
   };
 
-  const loadAll = async () => {
-    const cfgPromise = fetchEventConfig();
+  const loadSeqRef = useRef(0);
+
+  const loadAll = async (forceConfig = false) => {
+    const seq = ++loadSeqRef.current;
+    const cfgPromise = fetchEventConfig(forceConfig);
     if (showJudgeDeskOnly) {
       const [list, cfg] = await Promise.all([fetchMyJudgeScores(judgeEmail), cfgPromise]);
+      if (seq !== loadSeqRef.current) return;
       const normRounds = normalizeEvaluationRounds(cfg.evaluationRounds);
       setAllEntries(list);
       setEventConfig(cfg);
@@ -125,6 +129,7 @@ export const JudgingLeaderboard: React.FC<JudgingLeaderboardProps> = ({
       fetchAccessList().catch(() => [] as AccessEntry[]),
       cfgPromise,
     ]);
+    if (seq !== loadSeqRef.current) return;
     const normRounds = normalizeEvaluationRounds(cfg.evaluationRounds);
     setAllEntries(list);
     setAccessEntries(access);
@@ -151,19 +156,19 @@ export const JudgingLeaderboard: React.FC<JudgingLeaderboardProps> = ({
     const scheduleReload = () => {
       if (debounceTimer !== undefined) window.clearTimeout(debounceTimer);
       debounceTimer = window.setTimeout(() => {
-        if (!document.hidden) void loadAll();
+        if (!document.hidden) void loadAll(true);
       }, 450);
     };
 
-    void loadAll();
+    void loadAll(true);
     const unsub = subscribeToMultiJudgeRealtime(() => {
       scheduleReload();
     });
     const onVisibility = () => {
-      if (!document.hidden) void loadAll();
+      if (!document.hidden) void loadAll(true);
     };
     const interval = window.setInterval(() => {
-      if (!document.hidden) void loadAll();
+      if (!document.hidden) void loadAll(true);
     }, 60_000);
     document.addEventListener('visibilitychange', onVisibility);
     return () => {
@@ -172,7 +177,7 @@ export const JudgingLeaderboard: React.FC<JudgingLeaderboardProps> = ({
       window.clearInterval(interval);
       document.removeEventListener('visibilitychange', onVisibility);
     };
-  }, []);
+  }, [judgeEmail, showJudgeDeskOnly]);
 
   const persistRounds = async (
     nextRounds: EvaluationRoundConfig[],
@@ -299,22 +304,23 @@ export const JudgingLeaderboard: React.FC<JudgingLeaderboardProps> = ({
 
   const handleToggleShortlist = async (targetRound: EvaluationRoundId, teamId: string) => {
     if (!isOwner) return;
-    const upper = teamId.toUpperCase();
-    const nextRounds = rounds.map((r) => {
+    const upper = String(teamId || '').toUpperCase();
+    const baseRounds = draftRounds.length === rounds.length ? rounds : rounds;
+    const alreadyIn = getRoundMeta(baseRounds, targetRound).shortlistedTeamIds.includes(upper);
+    const nextRounds = baseRounds.map((r) => {
       if (r.id !== targetRound) return r;
-      const has = r.shortlistedTeamIds.includes(upper);
+      const cur = r.shortlistedTeamIds || [];
       return {
         ...r,
-        shortlistedTeamIds: has
-          ? r.shortlistedTeamIds.filter((id) => id !== upper)
-          : [...r.shortlistedTeamIds, upper],
+        shortlistedTeamIds: alreadyIn
+          ? cur.filter((id) => id !== upper)
+          : Array.from(new Set([...cur, upper])),
       };
     });
-    const added = !getRoundMeta(rounds, targetRound).shortlistedTeamIds.includes(upper);
     await persistRounds(
       nextRounds,
       undefined,
-      `${added ? 'Added' : 'Removed'} ${upper} ${added ? 'to' : 'from'} ${getRoundMeta(rounds, targetRound).label} shortlist.`
+      `${alreadyIn ? 'Removed' : 'Added'} ${upper} ${alreadyIn ? 'from' : 'to'} ${getRoundMeta(baseRounds, targetRound).label} shortlist.`
     );
   };
 

@@ -81,7 +81,8 @@ export function validateStorageUpload(
     const mb = Math.round(rule.maxBytes / (1024 * 1024));
     return { ok: false, message: `File exceeds ${mb} MB limit for ${bucket}.` };
   }
-  const mime = String(file.type || '').toLowerCase().trim();
+  const rawMime = String(file.type || '').toLowerCase().trim();
+  const mime = rawMime === 'image/jpg' ? 'image/jpeg' : rawMime;
   if (!mime || !rule.allowedMimes.has(mime)) {
     return {
       ok: false,
@@ -129,8 +130,16 @@ export async function uploadFileToStorage(
     return { ok: false, message: 'File contents do not match the declared file type (rejected for security).' };
   }
 
-  const safeFolder = sanitizePathSegment(folder, 48);
-  const safeName = sanitizePathSegment(fileName || 'file.bin', 72);
+  const safeFolder = String(folder || 'uploads')
+    .split('/')
+    .map((seg) => sanitizePathSegment(seg, 40))
+    .filter(Boolean)
+    .join('/') || 'uploads';
+  const dotIdx = String(fileName || 'file.bin').lastIndexOf('.');
+  const rawExt = dotIdx > 0 ? String(fileName).slice(dotIdx).replace(/[^a-zA-Z0-9.]/g, '').slice(0, 10) : '';
+  const rawBase = dotIdx > 0 ? String(fileName).slice(0, dotIdx) : String(fileName || 'file');
+  const safeBase = sanitizePathSegment(rawBase, Math.max(12, 72 - rawExt.length));
+  const safeName = `${safeBase}${rawExt}`;
   const filePath = `${safeFolder}/${Date.now()}_${randomSuffix()}_${safeName}`;
 
   const { error } = await supabase.storage.from(bucket).upload(filePath, file, {

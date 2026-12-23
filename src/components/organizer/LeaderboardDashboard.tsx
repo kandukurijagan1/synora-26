@@ -189,6 +189,14 @@ export const LeaderboardDashboard: React.FC<LeaderboardDashboardProps> = ({
     return Array.from(set).sort();
   }, [teams]);
 
+  const globalScoredRoundIds = useMemo(() => {
+    const s = new Set<string>();
+    allEntries.forEach((e) => {
+      s.add(normalizeEvaluationRound(e.round));
+    });
+    return s;
+  }, [allEntries]);
+
   const allAggregatedRows: AggregatedTeamRow[] = useMemo(() => {
     return teams.map((team) => {
       const entries = entriesByTeam[team.teamId] || [];
@@ -196,8 +204,9 @@ export const LeaderboardDashboard: React.FC<LeaderboardDashboardProps> = ({
       const avg = (fn: (e: JudgeScoreEntry) => number) =>
         n > 0 ? round1(entries.reduce((s, e) => s + fn(e), 0) / n) : 0;
       const totals = entries.map((e) => e.totalScore);
-      const spread = n >= 2 ? round1(Math.max(...totals) - Math.min(...totals)) : 0;
-      const cum = computeMultiRoundCumulative(entries, activeRounds);
+      // Only compute judge-disagreement spread within a single round (avoid false cross-round growth flags)
+      const spread = !isOverall && n >= 2 ? round1(Math.max(...totals) - Math.min(...totals)) : 0;
+      const cum = computeMultiRoundCumulative(entries, activeRounds, globalScoredRoundIds);
 
       return {
         team,
@@ -210,12 +219,12 @@ export const LeaderboardDashboard: React.FC<LeaderboardDashboardProps> = ({
         avgTotal: isOverall ? cum.weightedNormalized : avg((e) => e.totalScore),
         normalizedTotal: isOverall ? cum.weightedNormalized : avg(computeNormalizedScore),
         spread,
-        highSpread: n >= 2 && spread >= HIGH_SPREAD_THRESHOLD,
+        highSpread: !isOverall && n >= 2 && spread >= HIGH_SPREAD_THRESHOLD,
         roundAverages: cum.roundAverages,
         weightedStrict: cum.weightedStrict,
       };
     });
-  }, [teams, entriesByTeam, judgeStatsMap, globalMean, globalStd, isOverall, activeRounds]);
+  }, [teams, entriesByTeam, judgeStatsMap, globalMean, globalStd, isOverall, activeRounds, globalScoredRoundIds]);
 
   const coverageStats = useMemo(() => {
     let zero = 0;
@@ -241,10 +250,10 @@ export const LeaderboardDashboard: React.FC<LeaderboardDashboardProps> = ({
       if (coverageFilter === 'flagged' && !r.highSpread) return false;
       if (!q) return true;
       return (
-        r.team.teamName.toLowerCase().includes(q) ||
-        r.team.teamId.toLowerCase().includes(q) ||
-        (r.team.problemStatement || '').toLowerCase().includes(q) ||
-        r.team.college.toLowerCase().includes(q)
+        String(r.team.teamName || '').toLowerCase().includes(q) ||
+        String(r.team.teamId || '').toLowerCase().includes(q) ||
+        String(r.team.problemStatement || '').toLowerCase().includes(q) ||
+        String(r.team.college || '').toLowerCase().includes(q)
       );
     });
 
@@ -274,11 +283,15 @@ export const LeaderboardDashboard: React.FC<LeaderboardDashboardProps> = ({
     if (scored.length === 0) return [];
     const bestBy = (fn: (r: AggregatedTeamRow) => number) =>
       [...scored].sort((a, b) => fn(b) - fn(a) || b.avgTotal - a.avgTotal)[0];
+    const innovW = bestBy((r) => r.avgInnov);
+    const execW = bestBy((r) => r.avgExec);
+    const pitchW = bestBy((r) => r.avgPitch);
+    const impactW = bestBy((r) => r.avgImpact);
     return [
-      { label: 'Best Innovation', winner: bestBy((r) => r.avgInnov), score: bestBy((r) => r.avgInnov).avgInnov, color: 'text-cyan-300 border-cyan-500/30 bg-cyan-950/30' },
-      { label: 'Best Execution', winner: bestBy((r) => r.avgExec), score: bestBy((r) => r.avgExec).avgExec, color: 'text-emerald-300 border-emerald-500/30 bg-emerald-950/30' },
-      { label: 'Best Pitch', winner: bestBy((r) => r.avgPitch), score: bestBy((r) => r.avgPitch).avgPitch, color: 'text-amber-300 border-amber-500/30 bg-amber-950/30' },
-      { label: 'Best Impact', winner: bestBy((r) => r.avgImpact), score: bestBy((r) => r.avgImpact).avgImpact, color: 'text-purple-300 border-purple-500/30 bg-purple-950/30' },
+      { label: 'Best Innovation', winner: innovW, score: innovW.avgInnov, color: 'text-cyan-300 border-cyan-500/30 bg-cyan-950/30' },
+      { label: 'Best Execution', winner: execW, score: execW.avgExec, color: 'text-emerald-300 border-emerald-500/30 bg-emerald-950/30' },
+      { label: 'Best Pitch', winner: pitchW, score: pitchW.avgPitch, color: 'text-amber-300 border-amber-500/30 bg-amber-950/30' },
+      { label: 'Best Impact', winner: impactW, score: impactW.avgImpact, color: 'text-purple-300 border-purple-500/30 bg-purple-950/30' },
     ];
   }, [allAggregatedRows]);
 

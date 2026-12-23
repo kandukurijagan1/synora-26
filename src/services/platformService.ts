@@ -523,8 +523,9 @@ export async function saveEventConfig(
   }
 
   if (error) {
-    return { ok: true, message: `Saved locally (run migration SQL to sync globally: ${error.message})` };
+    return { ok: false, message: `Failed to save to Supabase (kept locally only): ${error.message}` };
   }
+  eventConfigCache.clear();
   return { ok: true, message: 'Event configuration saved live to Supabase!' };
 }
 
@@ -620,7 +621,7 @@ export async function saveProblemStatement(
   });
 
   if (error) {
-    return { ok: true, message: `Saved locally (${error.message})` };
+    return { ok: false, message: `Failed to save ${item.code} to Supabase (${error.message})` };
   }
   return { ok: true, message: `Saved ${item.code} to Supabase!` };
 }
@@ -805,7 +806,7 @@ export async function saveJudgingRubric(
       sort_order: Number(rubric.sortOrder) || 0,
       active: rubric.active,
     });
-    if (error) return { ok: true, message: `Saved locally (${error.message})` };
+    if (error) return { ok: false, message: `Failed to update rubric in Supabase (${error.message})` };
   }
   return { ok: true, message: `Updated rubric "${rubric.label}".` };
 }
@@ -1195,6 +1196,7 @@ export async function signInWithSupabaseGoogleOAuth(): Promise<{ ok: boolean; me
     provider: 'google',
     options: {
       redirectTo: `${window.location.origin}${window.location.pathname}?organizer=1`,
+      queryParams: { prompt: 'select_account' },
     },
   });
   if (error) return { ok: false, message: error.message };
@@ -1212,6 +1214,7 @@ export async function signInTeamLeaderWithGoogleOAuth(): Promise<{ ok: boolean; 
     provider: 'google',
     options: {
       redirectTo: `${window.location.origin}${window.location.pathname}?team=1`,
+      queryParams: { prompt: 'select_account' },
     },
   });
   if (error) return { ok: false, message: error.message };
@@ -1229,6 +1232,7 @@ export async function signInForRegistrationWithGoogleOAuth(): Promise<{ ok: bool
     provider: 'google',
     options: {
       redirectTo: `${window.location.origin}${window.location.pathname}?register=1`,
+      queryParams: { prompt: 'select_account' },
     },
   });
   if (error) return { ok: false, message: error.message };
@@ -1246,19 +1250,20 @@ export async function signInForPassLookupWithGoogleOAuth(): Promise<{ ok: boolea
     provider: 'google',
     options: {
       redirectTo: `${window.location.origin}${window.location.pathname}?pass=1`,
+      queryParams: { prompt: 'select_account' },
     },
   });
   if (error) return { ok: false, message: error.message };
   return { ok: true };
 }
 
-export async function signOutSupabaseAuth(): Promise<void> {
+export async function signOutSupabaseAuth(scope: 'local' | 'global' = 'local'): Promise<void> {
   if (!isSupabaseConfigured || !supabase) return;
   try {
     await clearMyActiveSession();
   } catch {}
   try {
-    await supabase.auth.signOut();
+    await supabase.auth.signOut({ scope });
   } catch {}
 }
 

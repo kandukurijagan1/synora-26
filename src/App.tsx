@@ -31,7 +31,7 @@ import {
   sendAdminExitBeacon,
   signOutSupabaseAuth,
 } from './services/platformService';
-import { getOrganizerSessionSync } from './utils/security';
+import { getOrganizerSessionSync, terminateSession } from './utils/security';
 import { supabase, isSupabaseConfigured } from './services/supabaseClient';
 import { LiveStageMeta, UserPing } from './types';
 import { LIVE_STAGE_EVENT, LiveStageUpdate, detectDeviceType } from './utils/liveStage';
@@ -86,7 +86,7 @@ export const App: React.FC = () => {
     regStepRef.current = registrationStep;
   }, [activeView, registrationStep]);
 
-  // Live Telegram telemetry for user login & tab exit (de-duplicated, non-blocking, zero email spam)
+  // Live session telemetry for user login & tab exit (de-duplicated, non-blocking, zero email spam)
   useEffect(() => {
     if (!isSupabaseConfigured || !supabase) return;
     let active = true;
@@ -170,9 +170,33 @@ export const App: React.FC = () => {
       } catch {}
     };
 
-    const hasSignedInSession = async (): Promise<boolean> => {
+    const hasSignedInSessionSync = (): boolean => {
       if (getOrganizerSessionSync()) return true;
       if (signedInEmailRef.current) return true;
+      return false;
+    };
+
+    const forceIdleLogout = async () => {
+      if (loggingOut) return;
+      loggingOut = true;
+      const msg = 'You were automatically logged out after 10 minutes of inactivity for security. Please sign in again.';
+      try {
+        localStorage.removeItem(IDLE_STORAGE_KEY);
+      } catch {}
+      signedInEmailRef.current = '';
+      try {
+        terminateSession('Inactivity timeout (10 minutes)');
+      } catch {}
+      try {
+        await signOutSupabaseAuth('local');
+      } catch {}
+      window.dispatchEvent(new CustomEvent('synora-idle-logout', { detail: { message: msg } }));
+      setIdleLogoutNotice(msg);
+      loggingOut = false;
+    };
+
+    const hasSignedInSession = async (): Promise<boolean> => {
+      if (hasSignedInSessionSync()) return true;
       if (isSupabaseConfigured && supabase) {
         try {
           const { data } = await supabase.auth.getSession();
@@ -185,43 +209,37 @@ export const App: React.FC = () => {
       return false;
     };
 
-    const checkIdleExpiry = async () => {
-      if (loggingOut) return;
+    const checkIdleExpiry = async (): Promise<boolean> => {
+      if (loggingOut) return true;
       const active = await hasSignedInSession();
-      if (!active) return;
+      if (!active) return false;
 
       const lastAt = readLastActivity();
       if (!lastAt) {
         writeActivity(true);
-        return;
+        return false;
       }
-      if (Date.now() - lastAt < IDLE_LOGOUT_MS) return;
+      if (Date.now() - lastAt < IDLE_LOGOUT_MS) return false;
 
-      loggingOut = true;
-      const msg = 'You were automatically logged out after 10 minutes of inactivity for security. Please sign in again.';
-      try {
-        localStorage.removeItem(IDLE_STORAGE_KEY);
-      } catch {}
-      signedInEmailRef.current = '';
-      try {
-        await signOutSupabaseAuth();
-      } catch {}
-      window.dispatchEvent(new CustomEvent('synora-idle-logout', { detail: { message: msg } }));
-      setIdleLogoutNotice(msg);
-      loggingOut = false;
+      await forceIdleLogout();
+      return true;
     };
 
     const onActivity = () => {
-      void hasSignedInSession().then((active) => {
-        if (active) writeActivity(false);
-      });
+      if (loggingOut || !hasSignedInSessionSync()) return;
+      const lastAt = readLastActivity();
+      if (lastAt && Date.now() - lastAt >= IDLE_LOGOUT_MS) {
+        void forceIdleLogout();
+        return;
+      }
+      writeActivity(false);
     };
     const onWakeCheck = () => {
       if (!document.hidden) void checkIdleExpiry();
     };
     const onStorage = (e: StorageEvent) => {
-      if (e.key === IDLE_STORAGE_KEY && !e.newValue) {
-        void checkIdleExpiry();
+      if (e.key === IDLE_STORAGE_KEY && !e.newValue && hasSignedInSessionSync()) {
+        void forceIdleLogout();
       }
     };
 

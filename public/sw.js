@@ -1,4 +1,4 @@
-const CACHE_NAME = 'crispr26-pwa-v4';
+const CACHE_NAME = 'crispr26-pwa-v5';
 const STATIC_ASSETS = [
   './',
   './index.html',
@@ -48,7 +48,7 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Network-first for HTML navigation, cache-first for static assets
+  // Network-first for HTML navigation, never cache error pages
   if (req.mode === 'navigate') {
     event.respondWith(
       fetch(req)
@@ -65,12 +65,35 @@ self.addEventListener('fetch', (event) => {
   }
 
   if (url.origin === self.location.origin) {
+    const isHashedBundle = url.pathname.includes('/assets/');
+    // Stale-while-revalidate for non-hashed assets (payment QRs, logo, template) so updates reach returning users
+    if (!isHashedBundle) {
+      event.respondWith(
+        caches.match(req).then((cached) => {
+          const networkFetch = fetch(req)
+            .then((res) => {
+              const ct = (res.headers.get('content-type') || '').toLowerCase();
+              if (res.ok && res.type === 'basic' && !ct.includes('text/html')) {
+                const clone = res.clone();
+                caches.open(CACHE_NAME).then((c) => c.put(req, clone)).catch(() => {});
+              }
+              return res;
+            })
+            .catch(() => cached);
+          return cached || networkFetch;
+        })
+      );
+      return;
+    }
+
+    // Cache-first for immutable hashed /assets/* bundles — refuse SPA HTML fallback responses
     event.respondWith(
       caches.match(req).then(
         (cached) =>
           cached ||
           fetch(req).then((res) => {
-            if (res.ok && res.type === 'basic') {
+            const ct = (res.headers.get('content-type') || '').toLowerCase();
+            if (res.ok && res.type === 'basic' && !ct.includes('text/html')) {
               const clone = res.clone();
               caches.open(CACHE_NAME).then((c) => c.put(req, clone)).catch(() => {});
             }

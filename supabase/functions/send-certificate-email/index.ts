@@ -40,7 +40,7 @@ function buildCorsHeaders(req: Request): Record<string, string> {
 
 const ALLOWED_ROLES = new Set(['admin', 'verifier', 'coordinator']);
 const ALLOWED_MIME_TYPES = new Set(['application/zip', 'application/pdf', 'image/png', 'image/jpeg']);
-const MAX_ATTACHMENTS = 10;
+const MAX_ATTACHMENTS = 5;
 const MAX_SINGLE_BYTES = 10 * 1024 * 1024; // 10 MB decoded (supports 4-member 300 DPI ZIP)
 const MAX_TOTAL_BYTES = 15 * 1024 * 1024; // 15 MB total decoded
 const MAX_RAW_REQUEST_BYTES = 22 * 1024 * 1024; // 22 MB raw JSON envelope cap
@@ -188,16 +188,22 @@ Deno.serve(async (req: Request) => {
       return respond({ success: false, message: 'Request payload exceeds maximum allowed size.' }, 413);
     }
     const rawBody = await req.text();
-    if (rawBody.length > MAX_RAW_REQUEST_BYTES) {
+    if (new TextEncoder().encode(rawBody).byteLength > MAX_RAW_REQUEST_BYTES) {
       return respond({ success: false, message: 'Request payload exceeds maximum allowed size.' }, 413);
     }
 
-    const body = JSON.parse(rawBody) as RequestBody;
+    let body: RequestBody;
+    try {
+      body = JSON.parse(rawBody) as RequestBody;
+    } catch {
+      return respond({ success: false, message: 'Invalid JSON request body.' }, 400);
+    }
     const teamId = String(body?.teamId || '').trim().toUpperCase();
     const attachments = Array.isArray(body?.attachments) ? body.attachments : [];
     const eventName = String(body?.eventName || "CRISPR '26").trim().slice(0, 80);
-    // Strict server-side RBAC: ONLY admin role may override eligibility or resend cooldown
+    // Strict server-side RBAC: ONLY admin role may override eligibility, feedback gate, or resend cooldown
     const allowIneligible = Boolean(body?.allowIneligible) && isAdmin;
+    const allowWithoutFeedback = Boolean((body as Record<string, unknown>)?.allowWithoutFeedback) && isAdmin;
     const forceResend = Boolean(body?.forceResend) && isAdmin;
 
     if (!/^[A-Z0-9-]{4,32}$/.test(teamId) || attachments.length === 0) {
@@ -261,46 +267,69 @@ Deno.serve(async (req: Request) => {
       }, 409);
     }
 
-    // Hard server-side Event & Website Feedback gate before releasing certificates via CollegeMailer
-    if (!allowIneligible) {
-      let feedbackRequired = false;
-      try {
-        const { data: cfgRow } = await adminClient
-          .from('event_config')
-          .select('feedback_required_for_certificates')
-          .eq('id', 'default')
-          .maybeSingle();
-        feedbackRequired = Boolean(cfgRow?.feedback_required_for_certificates);
-      } catch {
-        // Migration 021 not yet applied; keep legacy flow intact
-        feedbackRequired = false;
+    // Hard FAIL-CLOSED server-side Event & Website Feedback gate before releasing certificates
+    if (!allowWithoutFeedback) {
+      const { data: cfgRow, error: cfgErr } = await adminClient
+        .from('event_config')
+        .select('feedback_required_for_certificates')
+        .eq('id', 'default')
+        .maybeSingle();
+      if (cfgErr || !cfgRow) {
+        return respond({
+          success: false,
+          code: 'CONFIG_UNAVAILABLE',
+          message: 'Could not verify feedback policy right now. Please retry shortly.',
+        }, 503);
       }
+      const feedbackRequired = Boolean(cfgRow.feedback_required_for_certificates);
       if (feedbackRequired) {
         const { data: fbRow, error: fbErr } = await adminClient
           .from('event_feedback')
           .select('team_id')
           .eq('team_id', teamId)
           .maybeSingle();
-        if (!fbErr && !fbRow) {
+        if (fbErr) {
+          return respond({
+            success: false,
+            code: 'FEEDBACK_CHECK_FAILED',
+            message: 'Could not verify team feedback status right now. Please retry shortly.',
+          }, 503);
+        }
+        if (!fbRow) {
           return respond({
             success: false,
             code: 'FEEDBACK_REQUIRED',
             message:
-              'Event & Website feedback is required before sending certificates for this team. Ask the Team Leader to submit feedback in the Team Portal (or enable "Allow Non-Eligible" as Admin to override).',
+              'Event & Website feedback is required before sending certificates for this team. Ask the Team Leader to submit feedback in the Team Portal.',
           }, 409);
         }
       }
     }
 
-    if (teamRow.certificate_emailed_at && !forceResend) {
-      const lastSent = new Date(teamRow.certificate_emailed_at).getTime();
-      if (!Number.isNaN(lastSent) && Date.now() - lastSent < DUPLICATE_WINDOW_MS) {
+    // Atomic pre-send dispatch claim prevents concurrent duplicate sends (TOCTOU fix)
+    const prevEmailedAt = teamRow.certificate_emailed_at || null;
+    const claimTs = new Date().toISOString();
+    let claimed = false;
+    if (!forceResend) {
+      const cutoffIso = new Date(Date.now() - DUPLICATE_WINDOW_MS).toISOString();
+      const { data: claimedRow, error: claimErr } = await adminClient
+        .from('teams')
+        .update({ certificate_emailed_at: claimTs })
+        .eq('team_id', teamId)
+        .or(`certificate_emailed_at.is.null,certificate_emailed_at.lt.${cutoffIso}`)
+        .select('team_id')
+        .maybeSingle();
+      if (claimErr) {
+        return respond({ success: false, message: 'Could not reserve email dispatch slot. Please retry.' }, 503);
+      }
+      if (!claimedRow) {
         return respond({
           success: false,
           code: 'DUPLICATE_DISPATCH',
-          message: 'Certificates were recently dispatched for this team. Use Resend (Admin) or wait 2 minutes.',
+          message: 'Certificates were recently dispatched (or are currently sending) for this team. Use Resend (Admin) or wait 2 minutes.',
         }, 429);
       }
+      claimed = true;
     }
 
     const recipientEmail = String(teamRow.leader_email || '').trim().toLowerCase();
@@ -529,7 +558,9 @@ Deno.serve(async (req: Request) => {
     let errorMsg = '';
     let remainingQuota: number | undefined;
 
-    if (collegeMailerUrl && collegeMailerSecret) {
+    let quotaExceeded = false;
+
+    if (collegeMailerUrl && collegeMailerSecret && collegeMailerUrl.startsWith('https://script.google.com/macros/s/')) {
       provider = 'college_apps_script';
       const gsRes = await fetch(collegeMailerUrl, {
         method: 'POST',
@@ -560,6 +591,10 @@ Deno.serve(async (req: Request) => {
         sent = true;
         if (typeof gsJson.remainingQuota === 'number') remainingQuota = gsJson.remainingQuota;
       } else {
+        if (gsJson.status === 'quota_exceeded' || gsJson.remainingQuota === 0) {
+          quotaExceeded = true;
+          remainingQuota = 0;
+        }
         errorMsg = gsJson.message || gsRaw.slice(0, 300) || `HTTP ${gsRes.status}`;
         console.error('College mailer error:', gsRes.status, errorMsg);
       }
@@ -641,24 +676,36 @@ Deno.serve(async (req: Request) => {
     });
 
     if (sent) {
+      if (forceResend) {
+        await adminClient
+          .from('teams')
+          .update({ certificate_emailed_at: new Date().toISOString() })
+          .eq('team_id', teamId);
+      }
+    } else if (claimed) {
+      // Revert atomic claim on delivery failure so retries are not blocked for 2 minutes
       await adminClient
         .from('teams')
-        .update({ certificate_emailed_at: new Date().toISOString() })
-        .eq('team_id', teamId);
+        .update({ certificate_emailed_at: prevEmailedAt })
+        .eq('team_id', teamId)
+        .eq('certificate_emailed_at', claimTs);
     }
 
     return respond(
       {
         success: sent,
+        code: quotaExceeded ? 'QUOTA_EXCEEDED' : undefined,
         provider: loggedProvider,
         remainingQuota,
         message: sent
           ? `${forceResend ? 'Resent' : 'Delivered'} ${hasZip ? 'certificate ZIP' : `${sanitizedAttachments.length} certificate(s)`} to ${recipientEmail} via ${provider}${
               !isTeamEligible && allowIneligible ? ' [admin override]' : ''
             }${typeof remainingQuota === 'number' ? ` (${remainingQuota} emails left today)` : ''}.`
-          : 'Email provider rejected the dispatch request. Check Edge Function logs for details.',
+          : quotaExceeded
+            ? 'Daily College Mailer quota exhausted (0 emails left today). Remaining teams paused.'
+            : 'Email provider rejected the dispatch request. Check Edge Function logs for details.',
       },
-      sent ? 200 : 502
+      sent ? 200 : quotaExceeded ? 429 : 502
     );
   } catch (err) {
     console.error('send-certificate-email error:', err);

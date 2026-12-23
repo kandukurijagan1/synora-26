@@ -372,33 +372,46 @@ export async function buildTeamCertificatesZipAttachment(
   rankLabel?: string,
   templateUrl?: string
 ): Promise<GeneratedAttachment> {
-  const zip = new JSZip();
   const participants = getTeamParticipants(team);
   const sharedCanvas = document.createElement('canvas');
+  const MAX_DECODED_ZIP_BYTES = 9.2 * 1024 * 1024;
+  const safeTeam = String(team.teamName || team.teamId || 'TEAM').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 40);
+  const safeId = String(team.teamId || 'TEAM').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 24);
+  const suffix = rankLabel ? `-${rankLabel.replace(/[^a-zA-Z0-9]+/g, '_')}` : '';
 
-  for (const person of participants) {
-    const canvas = await renderCertificateCanvas(person, team.teamName, team.college, {
-      rankLabel,
-      templateUrl,
-      reuseCanvas: sharedCanvas,
-    });
-    const dataUrl = canvas.toDataURL('image/jpeg', CERTIFICATE_EMAIL_JPEG_QUALITY);
-    const base64Data = dataUrl.includes(',') ? dataUrl.split(',')[1] : dataUrl;
-    const safeName = person.replace(/[^a-zA-Z0-9_-]/g, '_');
-    const suffix = rankLabel ? `-${rankLabel.replace(/[^a-zA-Z0-9]+/g, '_')}` : '';
-    zip.file(`${safeName}${suffix}-certificate.jpg`, base64Data, { base64: true });
+  try {
+    let quality = CERTIFICATE_EMAIL_JPEG_QUALITY;
+    let zipBase64 = '';
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const zip = new JSZip();
+      for (const person of participants) {
+        const canvas = await renderCertificateCanvas(person, team.teamName, team.college, {
+          rankLabel,
+          templateUrl,
+          reuseCanvas: sharedCanvas,
+        });
+        const dataUrl = canvas.toDataURL('image/jpeg', quality);
+        const base64Data = dataUrl.includes(',') ? dataUrl.split(',')[1] : dataUrl;
+        const safeName = String(person || 'Participant').replace(/[^a-zA-Z0-9_-]/g, '_');
+        zip.file(`${safeName}${suffix}-certificate.jpg`, base64Data, { base64: true });
+      }
+      zipBase64 = await zip.generateAsync({
+        type: 'base64',
+        compression: 'STORE',
+      });
+      const decodedBytes = Math.floor((zipBase64.length * 3) / 4);
+      if (decodedBytes <= MAX_DECODED_ZIP_BYTES) break;
+      quality = Math.max(0.55, quality - 0.14);
+    }
+
+    return {
+      name: `${safeTeam}-${safeId}-certificates.zip`,
+      mimeType: 'application/zip',
+      base64Data: zipBase64,
+    };
+  } finally {
+    // Release ~35 MB RGBA backing store immediately after ZIP build
+    sharedCanvas.width = 0;
+    sharedCanvas.height = 0;
   }
-
-  const safeTeam = (team.teamName || team.teamId).replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 40);
-  const safeId = (team.teamId || 'TEAM').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 24);
-  const zipBase64 = await zip.generateAsync({
-    type: 'base64',
-    compression: 'STORE',
-  });
-
-  return {
-    name: `${safeTeam}-${safeId}-certificates.zip`,
-    mimeType: 'application/zip',
-    base64Data: zipBase64,
-  };
 }

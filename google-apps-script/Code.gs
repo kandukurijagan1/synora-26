@@ -1490,13 +1490,13 @@ function setupEvaluatorHeaders(sheet) {
 
     var now = formatISTDateTime(new Date());
     var seedJudges = [
-      ["JURY-CHIEF", "Dr. Ieshita Pan", "Chief Jury Head & HOD", "Dept. of Medical Biotechnology", "All Tracks / Cross-Domain", "2600", "ACTIVE", "🎓", now, now],
-      ["JURY-01", "Dr. Sathya A B", "Faculty Evaluator", "Dept. of Medical Biotechnology", "CRISPR-Cas9 Fundamentals & Molecular Biology", "2601", "ACTIVE", "🧬", now, now],
-      ["JURY-02", "Dr. Vijayalakshmi R", "Faculty Evaluator", "Dept. of Medical Biotechnology", "Guide RNA (gRNA) Design & Target Selection", "2602", "ACTIVE", "✂️", now, now],
-      ["JURY-03", "Dr. I. Praveen Kumar", "Faculty Evaluator", "Dept. of Medical Biotechnology", "In Silico CRISPR Bioinformatics & Off-Target Screening", "2603", "ACTIVE", "💻", now, now],
-      ["JURY-04", "Dr. Ashley George Thomas", "Faculty Evaluator", "Dept. of Medical Biotechnology", "Base Editing & Prime Editing Next-Gen Technologies", "2604", "ACTIVE", "🧪", now, now],
-      ["JURY-05", "Dr. S. Moogambigai", "Faculty Evaluator", "Dept. of Medical Biotechnology", "Clinical Therapeutics, Gene Therapy & Diagnostics", "2605", "ACTIVE", "🔬", now, now],
-      ["JURY-GUEST", "External / Industry Judge", "Visiting Industry Evaluator", "IET Technical Council", "All Tracks / Cross-Domain", "2026", "ACTIVE", "⚖️", now, now]
+      ["JURY-CHIEF", "Dr. Ieshita Pan", "Chief Jury Head & HOD", "Dept. of Medical Biotechnology", "All Tracks / Cross-Domain", "RESET_REQUIRED", "REVOKED", "🎓", now, now],
+      ["JURY-01", "Dr. Sathya A B", "Faculty Evaluator", "Dept. of Medical Biotechnology", "CRISPR-Cas9 Fundamentals & Molecular Biology", "RESET_REQUIRED", "REVOKED", "🧬", now, now],
+      ["JURY-02", "Dr. Vijayalakshmi R", "Faculty Evaluator", "Dept. of Medical Biotechnology", "Guide RNA (gRNA) Design & Target Selection", "RESET_REQUIRED", "REVOKED", "✂️", now, now],
+      ["JURY-03", "Dr. I. Praveen Kumar", "Faculty Evaluator", "Dept. of Medical Biotechnology", "In Silico CRISPR Bioinformatics & Off-Target Screening", "RESET_REQUIRED", "REVOKED", "💻", now, now],
+      ["JURY-04", "Dr. Ashley George Thomas", "Faculty Evaluator", "Dept. of Medical Biotechnology", "Base Editing & Prime Editing Next-Gen Technologies", "RESET_REQUIRED", "REVOKED", "🧪", now, now],
+      ["JURY-05", "Dr. S. Moogambigai", "Faculty Evaluator", "Dept. of Medical Biotechnology", "Clinical Therapeutics, Gene Therapy & Diagnostics", "RESET_REQUIRED", "REVOKED", "🔬", now, now],
+      ["JURY-GUEST", "External / Industry Judge", "Visiting Industry Evaluator", "IET Technical Council", "All Tracks / Cross-Domain", "RESET_REQUIRED", "REVOKED", "⚖️", now, now]
     ];
 
     for (var i = 0; i < seedJudges.length; i++) {
@@ -1758,6 +1758,12 @@ function processPendingRegistrationEmails(ignoreDelays) {
         
         // Dispatch when scheduled delay elapsed OR when manually forced
         if ((ignoreDelays || (schedTimeMs && nowMs >= schedTimeMs)) && leaderEmail && leaderEmail.indexOf("@") !== -1) {
+          var remainingMailQuota = 0;
+          try { remainingMailQuota = MailApp.getRemainingDailyQuota(); } catch (qErr) { remainingMailQuota = 1; }
+          if (remainingMailQuota <= 0) {
+            Logger.log("⚠️ Daily MailApp quota exhausted (0 left). Pausing queue cleanly.");
+            break;
+          }
           console.log("⏳ Dispatching confirmation email for Team: " + teamName + " [ID: " + teamId + "] to Team Leader: " + leaderEmail);
           
           // Atomic lock: mark as sending to prevent duplicate dispatches
@@ -1879,7 +1885,7 @@ function sendRegistrationConfirmationEmail(details) {
         validM.push(mText);
       }
       for (var v = 0; v < validM.length; v++) {
-        membersListHtml += "<li style='margin-bottom:6px; color:#334155;'><strong>Member " + (v + 1) + ":</strong> " + validM[v] + "</li>";
+        membersListHtml += "<li style='margin-bottom:6px; color:#334155;'><strong>Member " + (v + 1) + ":</strong> " + escapePassHtml_(validM[v]) + "</li>";
       }
     }
 
@@ -1915,13 +1921,13 @@ function sendRegistrationConfirmationEmail(details) {
                 <tr>
                   <td style="padding: 28px 28px 12px 28px;">
                     <div style="display:inline-block; background-color:#ecfdf5; border:1px solid #a7f3d0; color:#065f46; font-size:12px; font-weight:700; padding:4px 12px; border-radius:9999px; text-transform:uppercase; letter-spacing:0.5px; margin-bottom:16px;">
-                      ✅ Registration Verified · ID: ${details.teamId}
+                      ✅ Registration Verified · ID: ${escapePassHtml_(details.teamId)}
                     </div>
                     <h2 style="margin:0 0 12px 0; font-size:20px; color:#0f172a;">
-                      Hello ${details.leaderName},
+                      Hello ${escapePassHtml_(details.leaderName)},
                     </h2>
                     <p style="margin:0; font-size:15px; line-height:1.6; color:#475569;">
-                      Congratulations! Your team <strong>${details.teamName}</strong> has been officially confirmed for <strong>CRISPR '26</strong>.
+                      Congratulations! Your team <strong>${escapePassHtml_(details.teamName)}</strong> has been officially confirmed for <strong>CRISPR '26</strong>.
                     </p>
                   </td>
                 </tr>
@@ -1936,18 +1942,18 @@ function sendRegistrationConfirmationEmail(details) {
                             🛡️ OFFICIAL VENUE ENTRY PASS
                           </div>
                           <div style="font-size: 19px; font-weight: 800; color: #0f172a; margin-bottom: 12px;">
-                            ${details.teamName} <span style="color:#0284c7; font-size:15px;">(${details.teamId})</span>
+                            ${escapePassHtml_(details.teamName)} <span style="color:#0284c7; font-size:15px;">(${escapePassHtml_(details.teamId)})</span>
                           </div>
                           
                           <div style="background: #ffffff; padding: 10px; border-radius: 12px; border: 1px solid #cbd5e1; display: inline-block; box-shadow: 0 4px 15px rgba(0,0,0,0.06); margin-bottom: 10px;">
-                            <img src="${qrImgSrc}" alt="CRISPR 26 Desk QR Pass" width="220" height="220" style="display: block; border-radius: 4px;" />
+                            <img src="${escapePassHtml_(qrImgSrc)}" alt="CRISPR 26 Desk QR Pass" width="220" height="220" style="display: block; border-radius: 4px;" />
                           </div>
 
                           <div style="font-size: 13px; font-weight: 700; color: #059669; letter-spacing: 0.5px;">
                             ✓ SCAN AT REGISTRATION DESK FOR CHECK-IN
                           </div>
                           <div style="margin-top: 8px;">
-                            <a href="${passUrl}" target="_blank" style="display:inline-block; background-color:#0284c7; color:#ffffff; font-size:12px; font-weight:700; text-decoration:none; padding:8px 18px; border-radius:6px;">
+                            <a href="${escapePassHtml_(passUrl)}" target="_blank" style="display:inline-block; background-color:#0284c7; color:#ffffff; font-size:12px; font-weight:700; text-decoration:none; padding:8px 18px; border-radius:6px;">
                               ⚡ View Live Web Pass & Attendance Status
                             </a>
                           </div>
@@ -1968,21 +1974,21 @@ function sendRegistrationConfirmationEmail(details) {
                       </tr>
                       <tr>
                         <td style="padding: 10px 16px; font-size: 13px; color: #64748b; width: 35%; border-bottom: 1px solid #e2e8f0;">Pass ID</td>
-                        <td style="padding: 10px 16px; font-size: 13px; font-weight: 700; color: #0284c7; border-bottom: 1px solid #e2e8f0;">${details.teamId}</td>
+                        <td style="padding: 10px 16px; font-size: 13px; font-weight: 700; color: #0284c7; border-bottom: 1px solid #e2e8f0;">${escapePassHtml_(details.teamId)}</td>
                       </tr>
                       ${details.refCode ? `
                       <tr>
                         <td style="padding: 10px 16px; font-size: 13px; color: #64748b; border-bottom: 1px solid #e2e8f0;">Entry Ref</td>
-                        <td style="padding: 10px 16px; font-size: 13px; font-weight: 600; color: #334155; font-family: monospace; letter-spacing: 0.5px; border-bottom: 1px solid #e2e8f0;">${details.refCode}</td>
+                        <td style="padding: 10px 16px; font-size: 13px; font-weight: 600; color: #334155; font-family: monospace; letter-spacing: 0.5px; border-bottom: 1px solid #e2e8f0;">${escapePassHtml_(details.refCode)}</td>
                       </tr>
                       ` : ''}
                       <tr>
                         <td style="padding: 10px 16px; font-size: 13px; color: #64748b; border-bottom: 1px solid #e2e8f0;">Team Name</td>
-                        <td style="padding: 10px 16px; font-size: 13px; font-weight: 600; color: #0f172a; border-bottom: 1px solid #e2e8f0;">${details.teamName}</td>
+                        <td style="padding: 10px 16px; font-size: 13px; font-weight: 600; color: #0f172a; border-bottom: 1px solid #e2e8f0;">${escapePassHtml_(details.teamName)}</td>
                       </tr>
                       <tr>
                         <td style="padding: 10px 16px; font-size: 13px; color: #64748b; border-bottom: 1px solid #e2e8f0;">College / Inst.</td>
-                        <td style="padding: 10px 16px; font-size: 13px; font-weight: 600; color: #0f172a; border-bottom: 1px solid #e2e8f0;">${details.college}</td>
+                        <td style="padding: 10px 16px; font-size: 13px; font-weight: 600; color: #0f172a; border-bottom: 1px solid #e2e8f0;">${escapePassHtml_(details.college)}</td>
                       </tr>
                       <tr>
                         <td style="padding: 10px 16px; font-size: 13px; color: #64748b; border-bottom: 1px solid #e2e8f0;">Workshop Date</td>
@@ -2679,7 +2685,7 @@ function findTicketByIdOrEmail(ss, query, verifyEmail) {
             role: "Member 4" 
           } : null
         ].filter(Boolean),
-        totalFee: String(collegeType || "").toLowerCase().indexOf("internal") !== -1 ? 0 : (colMap.totalFee !== undefined && row[colMap.totalFee] ? Number(row[colMap.totalFee]) : 400),
+        totalFee: String(collegeType || "").toLowerCase().indexOf("internal") !== -1 ? 0 : (colMap.totalFee !== undefined && row[colMap.totalFee] !== "" && row[colMap.totalFee] !== null && row[colMap.totalFee] !== undefined ? Number(row[colMap.totalFee]) : 400),
         txnId: colMap.txnId !== undefined ? String(row[colMap.txnId] || "") : "",
         paymentReceiptUrl: colMap.receiptUrl !== undefined ? String(row[colMap.receiptUrl] || "") : "",
         checkedIn: isPresent,
@@ -2769,7 +2775,7 @@ function getAllTeamsFromRegistrationSheet(ss) {
           role: "Member 4" 
         } : null
       ].filter(Boolean),
-      totalFee: colMap.totalFee !== undefined && row[colMap.totalFee] ? Number(row[colMap.totalFee]) : 400,
+      totalFee: String(collegeType || "").toLowerCase().indexOf("internal") !== -1 ? 0 : (colMap.totalFee !== undefined && row[colMap.totalFee] !== "" && row[colMap.totalFee] !== null && row[colMap.totalFee] !== undefined ? Number(row[colMap.totalFee]) : 400),
       txnId: colMap.txnId !== undefined ? String(row[colMap.txnId] || "") : "",
       paymentReceiptUrl: colMap.receiptUrl !== undefined ? String(row[colMap.receiptUrl] || "") : "",
       checkedIn: isPresent,
@@ -2858,7 +2864,22 @@ function handleCheckIn(ss, params, callback) {
 
     if (!alreadyInAtt) {
       attSheet.appendRow([
-        timestamp, query, params.teamName || "", params.leaderName || "", params.leaderEmail || "", params.leaderPhone || "", params.member1Name || "", params.member2Name || "", params.member3Name || "", params.presentHeadcount || "", params.college || "", params.category || "", params.totalFee || "", params.txnId || "", verifier, "PRESENT"
+        timestamp,
+        sanitizeSheetCell(query),
+        sanitizeSheetCell(params.teamName || ""),
+        sanitizeSheetCell(params.leaderName || ""),
+        sanitizeSheetCell(params.leaderEmail || ""),
+        sanitizeSheetCell(params.leaderPhone || ""),
+        sanitizeSheetCell(params.member1Name || ""),
+        sanitizeSheetCell(params.member2Name || ""),
+        sanitizeSheetCell(params.member3Name || ""),
+        sanitizeSheetCell(params.presentHeadcount || ""),
+        sanitizeSheetCell(params.college || ""),
+        sanitizeSheetCell(params.category || ""),
+        params.totalFee !== undefined && params.totalFee !== "" ? Number(params.totalFee) : "",
+        sanitizeSheetCell(params.txnId || ""),
+        sanitizeSheetCell(verifier),
+        "PRESENT"
       ]);
     }
     
@@ -2902,7 +2923,7 @@ function handleUncheck(ss, params) {
     if (hMap.teamId !== -1 && hMap.status !== -1 && hMap.checkInTime !== -1) {
       for (var r = 1; r < regData.length; r++) {
         var tid = String(regData[r][hMap.teamId] || "").trim().toUpperCase();
-        if (tid === query || (hMap.passId !== -1 && String(regData[r][hMap.passId] || "").trim().toUpperCase() === query)) {
+        if (tid === query) {
           regSheet.getRange(r + 1, hMap.status + 1).setValue("Registered");
           regSheet.getRange(r + 1, hMap.checkInTime + 1).setValue("");
           break;
@@ -2944,8 +2965,7 @@ function handleDeleteTeam(ss, params) {
       var colId = hMap.teamId !== -1 ? hMap.teamId : 0;
       for (var r = regData.length - 1; r >= 1; r--) {
         var tid = String(regData[r][colId] || "").trim().toUpperCase();
-        var pid = hMap.passId !== -1 ? String(regData[r][hMap.passId] || "").trim().toUpperCase() : "";
-        if (tid === query || pid === query) {
+        if (tid === query) {
           regSheet.deleteRow(r + 1);
           removedRegRows++;
         }
@@ -3142,22 +3162,22 @@ function handleSubmitEvaluation(ss, params, callback, authSession) {
 
     var rowValues = [
       timestamp,
-      teamId,
-      teamName,
-      college,
-      track,
-      leaderName,
-      judgeId,
-      judgeName,
+      sanitizeSheetCell(teamId),
+      sanitizeSheetCell(teamName),
+      sanitizeSheetCell(college),
+      sanitizeSheetCell(track),
+      sanitizeSheetCell(leaderName),
+      sanitizeSheetCell(judgeId),
+      sanitizeSheetCell(judgeName),
       inno,
       tech,
       exec,
       defn,
       totalScoreVal,
-      quickTags,
-      feedback,
-      round,
-      leaderEmail
+      sanitizeSheetCell(quickTags),
+      sanitizeSheetCell(feedback),
+      sanitizeSheetCell(round),
+      sanitizeSheetCell(leaderEmail)
     ];
 
     evalSheet.appendRow(rowValues);
@@ -3486,11 +3506,11 @@ function handleAddEvaluator(ss, params, callback) {
     }
 
     var rowValues = [
-      id,
-      name,
-      role,
-      department,
-      track,
+      sanitizeSheetCell(id),
+      sanitizeSheetCell(name),
+      sanitizeSheetCell(role),
+      sanitizeSheetCell(department),
+      sanitizeSheetCell(track),
       storedPinHash,
       "ACTIVE",
       avatar,

@@ -314,7 +314,7 @@ export async function restoreSupabaseOrganizerSession(): Promise<OrganizerSessio
 
     if (!accessRow) return null;
 
-    const mappedRole: OrganizerSession['role'] =
+    const mappedRole: OrganizerSession['role'] | null =
       email === PRIMARY_ADMIN_EMAIL || accessRow.role === 'admin'
         ? 'superadmin'
         : accessRow.role === 'reception'
@@ -323,7 +323,10 @@ export async function restoreSupabaseOrganizerSession(): Promise<OrganizerSessio
             ? 'verifier'
             : accessRow.role === 'judge'
               ? 'judge'
-              : 'coordinator';
+              : accessRow.role === 'coordinator' || accessRow.role === 'organizer'
+                ? 'coordinator'
+                : null;
+    if (!mappedRole) return null;
 
     const match: AuthorizedOrganizer = {
       email,
@@ -567,6 +570,11 @@ export async function validateActiveSession(): Promise<OrganizerSession | null> 
     if (!raw) return null;
 
     const session: OrganizerSession = JSON.parse(raw);
+    // Fail closed if a Supabase-backed session is no longer verified server-side (e.g. revoked or signed out)
+    if (isSupabaseConfigured && (session.authProvider === 'supabase' || !session.token)) {
+      terminateSession('Server-verified session expired or revoked.');
+      return null;
+    }
     if (session.expiresAt && Date.now() > session.expiresAt) {
       terminateSession('Session expired.');
       return null;
@@ -589,7 +597,11 @@ export function getOrganizerSessionSync(): OrganizerSession | null {
   try {
     const raw = sessionStorage.getItem(SESSION_STORAGE_KEY);
     if (!raw) return null;
-    return JSON.parse(raw) as OrganizerSession;
+    const session = JSON.parse(raw) as OrganizerSession;
+    if (session.expiresAt && Date.now() > session.expiresAt) {
+      return null;
+    }
+    return session;
   } catch {
     return null;
   }
@@ -603,9 +615,26 @@ export function terminateSession(reason = 'Organizer logged out'): void {
       logAuditEvent('LOGOUT', `Session terminated: ${reason}`, 'SUCCESS', session.name, session.roleTitle);
     }
   } catch {}
-  sessionStorage.removeItem(SESSION_STORAGE_KEY);
+  try {
+    sessionStorage.removeItem(SESSION_STORAGE_KEY);
+    const ssKeys: string[] = [];
+    for (let i = 0; i < sessionStorage.length; i++) {
+      const k = sessionStorage.key(i);
+      if (k && (k.startsWith('synora_eval_draft_v1:') || k.startsWith('synora_tg_once:'))) {
+        ssKeys.push(k);
+      }
+    }
+    ssKeys.forEach((k) => sessionStorage.removeItem(k));
+  } catch {}
+  try {
+    localStorage.removeItem('synora_last_activity_at');
+    localStorage.removeItem('synora_attendance_teams_v5');
+    localStorage.removeItem('synora_tickets_cache');
+    localStorage.removeItem('synora_last_registered_team');
+    localStorage.removeItem('synora_score_lock_overrides_v1');
+  } catch {}
   if (isSupabaseConfigured && supabase) {
-    void supabase.auth.signOut().catch(() => {});
+    void supabase.auth.signOut({ scope: 'local' }).catch(() => {});
   }
 }
 

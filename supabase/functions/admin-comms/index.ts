@@ -427,11 +427,16 @@ Deno.serve(async (req: Request) => {
       return respond({ ok: false, message: 'Message payload is too large.' }, 413);
     }
     const rawBody = await req.text();
-    if (rawBody.length > MAX_BODY_BYTES) {
+    if (new TextEncoder().encode(rawBody).byteLength > MAX_BODY_BYTES) {
       return respond({ ok: false, message: 'Message payload is too large.' }, 413);
     }
 
-    const body = JSON.parse(rawBody || '{}') as Record<string, unknown>;
+    let body: Record<string, unknown>;
+    try {
+      body = JSON.parse(rawBody || '{}') as Record<string, unknown>;
+    } catch {
+      return respond({ ok: false, message: 'Invalid JSON request body.' }, 400);
+    }
     const action = String(body.action || '').trim().toLowerCase();
 
     const adminClient = createClient(supabaseUrl, adminKey, {
@@ -459,14 +464,17 @@ Deno.serve(async (req: Request) => {
       }
     }
 
-    const clientIp = (
-      req.headers.get('cf-connecting-ip') ||
-      req.headers.get('x-forwarded-for') ||
-      'unknown'
-    )
-      .split(',')[0]
-      .trim()
-      .slice(0, 64);
+    const clientIp = (() => {
+      const cf = (req.headers.get('cf-connecting-ip') || '').trim();
+      if (cf) return cf.slice(0, 64);
+      const xri = (req.headers.get('x-real-ip') || '').trim();
+      if (xri) return xri.slice(0, 64);
+      const xff = (req.headers.get('x-forwarded-for') || '')
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
+      return (xff.length > 0 ? xff[xff.length - 1] : 'unknown').slice(0, 64);
+    })();
 
     // ------------------------------------------------------------------------
     // ACTION 1: submit_ticket (Participant/Visitor -> Admin Inbox + Email)
@@ -711,8 +719,9 @@ Deno.serve(async (req: Request) => {
       });
 
       // Also drop a live in-app ping (delivered on next heartbeat if the user is online!)
+      let pingOk = false;
       try {
-        await adminClient.from('user_pings').insert({
+        const { error: pingErr } = await adminClient.from('user_pings').insert({
           target_email: String(ticket.reporter_email).toLowerCase(),
           target_audience: 'email',
           title: `Reply: ${ticket.ticket_code}`,
@@ -721,6 +730,7 @@ Deno.serve(async (req: Request) => {
           created_by: authUser.email,
           expires_at: new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString(),
         });
+        pingOk = !pingErr;
       } catch {}
 
       await sendTelegramAlert({
@@ -736,9 +746,10 @@ Deno.serve(async (req: Request) => {
         {
           ok: true,
           emailSent: emailRes.ok,
+          pingSent: pingOk,
           message: emailRes.ok
-            ? `Reply saved, emailed to ${ticket.reporter_email}, and pushed live on-site.`
-            : `Reply saved and pushed live on-site (email delivery failed via ${emailRes.provider}).`,
+            ? `Reply saved, emailed to ${ticket.reporter_email}${pingOk ? ', and pushed live on-site.' : '.'}`
+            : `Reply saved${pingOk ? ' and pushed live on-site' : ''} (email delivery failed via ${emailRes.provider}).`,
         },
         200
       );
@@ -759,9 +770,18 @@ Deno.serve(async (req: Request) => {
         : await checkLimit(adminClient, 'alert_ip', clientIp, 10, 600);
       if (!ipLim.ok) return respond({ ok: false, message: ipLim.message }, ipLim.status || 429);
 
-      // Gate admin-only state-change confirmations to verified staff
-      if (eventType === 'registration_closed' || eventType === 'registration_reopened') {
-        if (!authUser) return respond({ ok: false, message: 'Authentication required.' }, 401);
+      // Require authenticated Google session for ALL admin alert events (blocks anonymous spoofing & quota drain)
+      if (!authUser) {
+        return respond({ ok: false, message: 'Authentication required for event alerts.' }, 401);
+      }
+
+      const staffOnlyEvents = new Set([
+        'registration_closed',
+        'registration_reopened',
+        'attendance_marked',
+        'duplicate_scan',
+      ]);
+      if (staffOnlyEvents.has(eventType)) {
         const { data: accessRow } = await adminClient
           .from('organizer_access')
           .select('role')
@@ -774,8 +794,7 @@ Deno.serve(async (req: Request) => {
 
       const title = stripHeaderBreaks(String(body.title || eventType.replace(/_/g, ' '))).slice(0, 140);
       const summary = String(body.summary || '').trim().slice(0, 2000);
-      const replyToCandidate = authUser?.email || String(body.replyTo || '').trim().toLowerCase();
-      const replyTo = EMAIL_REGEX.test(replyToCandidate) ? replyToCandidate : undefined;
+      const replyTo = EMAIL_REGEX.test(authUser.email) ? authUser.email : undefined;
       const evtContact = authUser?.email
         ? await lookupLeaderContact(adminClient, null, authUser.email)
         : null;

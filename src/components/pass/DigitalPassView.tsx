@@ -23,7 +23,7 @@ import QRCode from 'qrcode';
 import QRCodeStyling from 'qr-code-styling';
 import { jsPDF } from 'jspdf';
 import confetti from 'canvas-confetti';
-import { SynoraApi, maskEmail, maskPhone, generateSelfContainedQrPayload, reconstructTicketFromQr, extractTeamIdFromQr } from '../../services/api';
+import { SynoraApi, maskEmail, maskPhone, generateSelfContainedQrPayload, extractTeamIdFromQr } from '../../services/api';
 import { TeamTicket } from '../../types';
 import { soundFX } from '../../utils/audio';
 import { emitLiveStage } from '../../utils/liveStage';
@@ -140,6 +140,8 @@ export const DigitalPassView: React.FC<DigitalPassViewProps> = ({
   }, [ticket, isFlipped]);
 
   useEffect(() => {
+    let cancelled = false;
+    setPassQrDataUrl('');
     if (ticket) {
       const payload = generateSelfContainedQrPayload(ticket);
 
@@ -187,13 +189,12 @@ export const DigitalPassView: React.FC<DigitalPassViewProps> = ({
 
       qrStyling.getRawData('png')
         .then((blob) => {
-          if (blob) {
-            const reader = new FileReader();
-            reader.onloadend = () => {
-              setPassQrDataUrl(reader.result as string);
-            };
-            reader.readAsDataURL(blob as Blob);
-          }
+          if (cancelled || !blob) return;
+          const reader = new FileReader();
+          reader.onloadend = () => {
+            if (!cancelled) setPassQrDataUrl(reader.result as string);
+          };
+          reader.readAsDataURL(blob as Blob);
         })
         .catch(() => {
           // Fallback to standard QR if styling canvas fails
@@ -202,9 +203,14 @@ export const DigitalPassView: React.FC<DigitalPassViewProps> = ({
             margin: 1,
             color: { dark: '#000000', light: '#ffffff' },
             errorCorrectionLevel: 'M'
-          }).then(setPassQrDataUrl).catch(console.error);
+          }).then((url) => {
+            if (!cancelled) setPassQrDataUrl(url);
+          }).catch(console.error);
         });
     }
+    return () => {
+      cancelled = true;
+    };
   }, [ticket]);
 
   const loadPass = async (searchId: string, searchEmail: string) => {
@@ -229,12 +235,9 @@ export const DigitalPassView: React.FC<DigitalPassViewProps> = ({
     setErrorMsg(null);
 
     try {
-      // 1. Try fast multi-tier lookup (cache -> QR payload -> Supabase multi-field w/ retry -> Apps Script)
+      // Authoritative server lookup (never reconstruct unverified forged QR JSON)
       const lookup = await SynoraApi.getTicketWithStatus(cleanId || cleanEmail, cleanEmail);
-      let data = lookup.ticket;
-      if (!data && rawId) {
-        data = reconstructTicketFromQr(rawId);
-      }
+      const data = lookup.ticket;
 
       if (data) {
         setTicket(data);
@@ -1003,12 +1006,17 @@ export const DigitalPassView: React.FC<DigitalPassViewProps> = ({
                             <strong className="text-emerald-200">Your team attendance is marked!</strong>
                             {ticket.checkinTime ? (
                               <span className="font-mono text-emerald-300/90 ml-1.5">
-                                ({new Date(ticket.checkinTime).toLocaleString([], {
-                                  day: '2-digit',
-                                  month: 'short',
-                                  hour: '2-digit',
-                                  minute: '2-digit',
-                                })})
+                                ({(() => {
+                                  const d = new Date(ticket.checkinTime);
+                                  return Number.isNaN(d.getTime())
+                                    ? ticket.checkinTime
+                                    : d.toLocaleString([], {
+                                        day: '2-digit',
+                                        month: 'short',
+                                        hour: '2-digit',
+                                        minute: '2-digit',
+                                      });
+                                })()})
                               </span>
                             ) : null}
                           </span>
@@ -1195,7 +1203,7 @@ export const DigitalPassView: React.FC<DigitalPassViewProps> = ({
                     className="px-4 py-2.5 min-h-[44px] rounded-xl font-bold text-xs bg-white/10 hover:bg-white/15 text-white border border-white/15 transition flex items-center justify-center gap-2 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                   >
                     <Download className="w-4 h-4 text-amber-400" />
-                    <span>Download A6 PDF Badge</span>
+                    <span>Download A4 PDF Pass</span>
                   </button>
 
                   <button

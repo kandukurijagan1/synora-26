@@ -107,11 +107,20 @@ function getAdminKey(): string {
   return Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') || '';
 }
 
-function sanitizeFileName(name: string): string {
-  return String(name || 'document.bin')
+function sanitizeFileName(name: string, mimeType = ''): string {
+  const extByMime: Record<string, string> = {
+    'image/png': '.png',
+    'image/jpeg': '.jpg',
+    'image/webp': '.webp',
+    'application/pdf': '.pdf',
+  };
+  const safe = String(name || 'document')
     .replace(/\.\./g, '')
-    .replace(/[^a-zA-Z0-9._-]/g, '_')
-    .slice(0, 72) || 'document.bin';
+    .replace(/[^a-zA-Z0-9._-]/g, '_');
+  const dotIdx = safe.lastIndexOf('.');
+  const base = (dotIdx > 0 ? safe.slice(0, dotIdx) : safe).slice(0, 60) || 'document';
+  const ext = extByMime[mimeType] || '.bin';
+  return `${base}${ext}`;
 }
 
 function matchesMagicBytes(bytes: Uint8Array, mimeType: string): boolean {
@@ -161,14 +170,17 @@ Deno.serve(async (req: Request) => {
       auth: { persistSession: false, autoRefreshToken: false },
     });
 
-    const clientIp = (
-      req.headers.get('cf-connecting-ip') ||
-      req.headers.get('x-forwarded-for') ||
-      'unknown'
-    )
-      .split(',')[0]
-      .trim()
-      .slice(0, 64);
+    const clientIp = (() => {
+      const cf = (req.headers.get('cf-connecting-ip') || '').trim();
+      if (cf) return cf.slice(0, 64);
+      const xri = (req.headers.get('x-real-ip') || '').trim();
+      if (xri) return xri.slice(0, 64);
+      const xff = (req.headers.get('x-forwarded-for') || '')
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
+      return (xff.length > 0 ? xff[xff.length - 1] : 'unknown').slice(0, 64);
+    })();
     const ipLimit = await checkPersistentRateLimit(adminClient, 'upload_ip', clientIp, RATE_MAX_PER_IP);
     if (!ipLimit.ok) {
       return respond({ ok: false, message: ipLimit.message }, ipLimit.status || 429);
@@ -180,16 +192,21 @@ Deno.serve(async (req: Request) => {
     }
 
     const rawBody = await req.text();
-    if (rawBody.length > MAX_REQUEST_BYTES) {
+    if (new TextEncoder().encode(rawBody).byteLength > MAX_REQUEST_BYTES) {
       return respond({ ok: false, message: 'Upload payload exceeds maximum allowed size.' }, 413);
     }
 
-    const body = JSON.parse(rawBody);
+    let body: Record<string, unknown>;
+    try {
+      body = JSON.parse(rawBody) as Record<string, unknown>;
+    } catch {
+      return respond({ ok: false, message: 'Invalid JSON upload payload.' }, 400);
+    }
     const teamId = String(body?.teamId || '').trim().toUpperCase();
     const teamPassword = String(body?.teamPassword || '').trim();
     const docType = String(body?.docType || '').trim().toLowerCase();
     const mimeType = String(body?.mimeType || '').trim().toLowerCase();
-    const fileName = sanitizeFileName(String(body?.fileName || 'doc'));
+    const fileName = sanitizeFileName(String(body?.fileName || 'doc'), mimeType);
     const rawB64 = String(body?.base64Data || '').includes(',')
       ? String(body.base64Data).split(',')[1]
       : String(body?.base64Data || '');
@@ -215,7 +232,12 @@ Deno.serve(async (req: Request) => {
       return respond({ ok: false, message: 'File exceeds 5 MB limit.' }, 413);
     }
 
-    const binaryStr = atob(cleanB64);
+    let binaryStr: string;
+    try {
+      binaryStr = atob(cleanB64);
+    } catch {
+      return respond({ ok: false, message: 'Malformed base64 file data.' }, 400);
+    }
     if (binaryStr.length <= 0 || binaryStr.length > MAX_BYTES) {
       return respond({ ok: false, message: 'File must be between 1 byte and 5 MB.' }, 400);
     }
@@ -244,7 +266,7 @@ Deno.serve(async (req: Request) => {
 
       const { data: teamRow, error: teamErr } = await adminClient
         .from('teams')
-        .select('team_id, leader_email, registration_edit_unlocked')
+        .select('team_id, leader_email, checked_in, registration_edit_unlocked')
         .eq('team_id', teamId)
         .maybeSingle();
 
@@ -254,12 +276,20 @@ Deno.serve(async (req: Request) => {
       if (String(teamRow.leader_email || '').trim().toLowerCase() !== userEmail) {
         return respond({ ok: false, message: 'Forbidden: only the registered Team Leader can upload proof.' }, 403);
       }
+      if (teamRow.checked_in === true) {
+        return respond({ ok: false, message: 'Edit-mode proof uploads are locked after check-in.' }, 409);
+      }
       if (teamRow.registration_edit_unlocked !== true) {
         return respond({ ok: false, message: 'Registration is locked. Ask Admin to unlock one-time edit mode first.' }, 403);
       }
 
       const folder = docType === 'addon_receipt' ? 'addons' : 'id-cards';
-      const path = `${folder}/${teamId}/${Date.now()}_${crypto.randomUUID().slice(0, 8)}_${fileName}`;
+      const prefix = `${folder}/${teamId}`;
+      const { data: existingFiles } = await adminClient.storage.from('receipts').list(prefix, { limit: 10 });
+      if (Array.isArray(existingFiles) && existingFiles.length >= 4) {
+        return respond({ ok: false, message: 'Upload limit reached for edit-mode proof. Contact Admin.' }, 429);
+      }
+      const path = `${prefix}/${Date.now()}_${crypto.randomUUID().slice(0, 8)}_${fileName}`;
       const { error: uploadErr } = await adminClient.storage.from('receipts').upload(path, bytes, {
         contentType: mimeType,
         upsert: false,
