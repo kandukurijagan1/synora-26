@@ -824,6 +824,18 @@ test('Migration 021, Edge Function, Team Portal, Certificate Hub, and Analytics 
   assert.match(teamSrc, /TeamFeedbackCard/);
   assert.match(teamSrc, /fetchMyFeedbackStatus/);
   assert.match(teamSrc, /4\. Feedback/);
+  assert.match(teamSrc, /loading=\{feedbackLoading\}/);
+
+  const cardSrc = readText('src/components/team/TeamFeedbackCard.tsx');
+  assert.match(cardSrc, /buildFormFromFeedback/);
+  assert.match(cardSrc, /useEffect\(\(\) => \{\s*if \(existingFeedback\)/s);
+
+  const platSrc = readText('src/services/platformService.ts');
+  assert.match(platSrc, /leaderboardCache = createTtlCache/);
+  assert.match(platSrc, /feedbackIdsCache = createTtlCache/);
+  assert.match(platSrc, /feedbackAnalyticsCache = createTtlCache/);
+  assert.match(platSrc, /feedbackIdsCache\.clear\(\)/);
+  assert.match(teamSrc, /fetchMyLeaderTeamFromSupabase\(\),\s*fetchMyFeedbackStatus\(\)/s);
 
   const hubSrc = readText('src/components/organizer/CertificateHub.tsx');
   assert.match(hubSrc, /fetchFeedbackSubmittedTeamIds/);

@@ -43,10 +43,10 @@ export const FeedbackAnalyticsPanel: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  const load = async () => {
+  const load = async (forceRefresh = false) => {
     setLoading(true);
     setError(null);
-    const res = await fetchFeedbackAnalytics();
+    const res = await fetchFeedbackAnalytics(forceRefresh);
     setLoading(false);
     if (!res.ok) {
       setError(res.message || 'Could not load feedback analytics.');
@@ -56,7 +56,7 @@ export const FeedbackAnalyticsPanel: React.FC = () => {
   };
 
   useEffect(() => {
-    void load();
+    void load(false);
   }, []);
 
   const exportCsv = () => {
@@ -169,7 +169,7 @@ export const FeedbackAnalyticsPanel: React.FC = () => {
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            onClick={() => void load()}
+            onClick={() => void load(true)}
             disabled={loading}
             className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold cursor-pointer"
           >

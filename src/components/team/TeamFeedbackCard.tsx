@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Star,
   Sparkles,
@@ -21,8 +21,30 @@ interface TeamFeedbackCardProps {
   teamName: string;
   checkedIn: boolean;
   required: boolean;
+  loading?: boolean;
   existingFeedback: TeamFeedbackRecord | null;
   onSubmitted: (feedback: TeamFeedbackRecord) => void;
+}
+
+function buildFormFromFeedback(fb: TeamFeedbackRecord | null): TeamFeedbackPayload {
+  return {
+    eventOverallRating: fb?.eventOverallRating || 0,
+    contentQualityRating: fb?.contentQualityRating || 0,
+    handsOnRating: fb?.handsOnRating || 0,
+    mentorshipRating: fb?.mentorshipRating || 0,
+    organizationRating: fb?.organizationRating || 0,
+    websiteOverallRating: fb?.websiteOverallRating || 0,
+    registrationEaseRating: fb?.registrationEaseRating || 0,
+    digitalPassRating: fb?.digitalPassRating || 0,
+    portalSpeedRating: fb?.portalSpeedRating || 0,
+    npsScore: fb?.npsScore ?? -1,
+    wouldRecommend: fb?.wouldRecommend ?? true,
+    favoritePart: fb?.favoritePart || '',
+    websiteIssues: fb?.websiteIssues || '',
+    eventSuggestions: fb?.eventSuggestions || '',
+    futureTopics: Array.isArray(fb?.futureTopics) ? fb!.futureTopics : [],
+    testimonialConsent: fb?.testimonialConsent ?? false,
+  };
 }
 
 const STAR_LABELS = ['', 'Poor', 'Fair', 'Good', 'Very Good', 'Excellent'];
@@ -81,6 +103,7 @@ export const TeamFeedbackCard: React.FC<TeamFeedbackCardProps> = ({
   teamName,
   checkedIn,
   required,
+  loading = false,
   existingFeedback,
   onSubmitted,
 }) => {
@@ -89,24 +112,18 @@ export const TeamFeedbackCard: React.FC<TeamFeedbackCardProps> = ({
   const [submitting, setSubmitting] = useState(false);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
 
-  const [form, setForm] = useState<TeamFeedbackPayload>({
-    eventOverallRating: existingFeedback?.eventOverallRating || 0,
-    contentQualityRating: existingFeedback?.contentQualityRating || 0,
-    handsOnRating: existingFeedback?.handsOnRating || 0,
-    mentorshipRating: existingFeedback?.mentorshipRating || 0,
-    organizationRating: existingFeedback?.organizationRating || 0,
-    websiteOverallRating: existingFeedback?.websiteOverallRating || 0,
-    registrationEaseRating: existingFeedback?.registrationEaseRating || 0,
-    digitalPassRating: existingFeedback?.digitalPassRating || 0,
-    portalSpeedRating: existingFeedback?.portalSpeedRating || 0,
-    npsScore: existingFeedback?.npsScore ?? -1,
-    wouldRecommend: existingFeedback?.wouldRecommend ?? true,
-    favoritePart: existingFeedback?.favoritePart || '',
-    websiteIssues: existingFeedback?.websiteIssues || '',
-    eventSuggestions: existingFeedback?.eventSuggestions || '',
-    futureTopics: existingFeedback?.futureTopics || [],
-    testimonialConsent: existingFeedback?.testimonialConsent ?? false,
-  });
+  const [form, setForm] = useState<TeamFeedbackPayload>(() => buildFormFromFeedback(existingFeedback));
+
+  // Sync submitted feedback & lock back into summary view when parent finishes async fetch
+  useEffect(() => {
+    if (existingFeedback) {
+      setForm(buildFormFromFeedback(existingFeedback));
+      setEditing(false);
+    } else {
+      setForm(buildFormFromFeedback(null));
+      setEditing(true);
+    }
+  }, [existingFeedback?.teamId, existingFeedback?.updatedAt, existingFeedback?.createdAt]);
 
   const step1Done =
     form.eventOverallRating > 0 &&
@@ -180,6 +197,18 @@ export const TeamFeedbackCard: React.FC<TeamFeedbackCardProps> = ({
     );
   }
 
+  if (loading && !existingFeedback) {
+    return (
+      <div
+        id="team-feedback-section"
+        className="bg-slate-900/75 border border-slate-800 rounded-2xl p-5 flex items-center gap-3 text-xs text-slate-300"
+      >
+        <Loader2 className="w-4 h-4 text-amber-300 animate-spin shrink-0" />
+        <span>Checking your team&apos;s feedback status...</span>
+      </div>
+    );
+  }
+
   if (existingFeedback && !editing) {
     return (
       <div
@@ -203,6 +232,8 @@ export const TeamFeedbackCard: React.FC<TeamFeedbackCardProps> = ({
           <button
             type="button"
             onClick={() => {
+              setForm(buildFormFromFeedback(existingFeedback));
+              setMsg(null);
               setStep(1);
               setEditing(true);
             }}
@@ -519,14 +550,29 @@ export const TeamFeedbackCard: React.FC<TeamFeedbackCardProps> = ({
           )}
 
           <div className="flex flex-col-reverse sm:flex-row sm:items-center justify-between gap-2.5 pt-2 border-t border-slate-800">
-            <button
-              type="button"
-              onClick={() => setStep(1)}
-              className="w-full sm:w-auto min-h-[44px] inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold cursor-pointer"
-            >
-              <ArrowLeft className="w-4 h-4" />
-              Back
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setStep(1)}
+                className="w-full sm:w-auto min-h-[44px] inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold cursor-pointer"
+              >
+                <ArrowLeft className="w-4 h-4" />
+                Back
+              </button>
+              {existingFeedback && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setForm(buildFormFromFeedback(existingFeedback));
+                    setMsg(null);
+                    setEditing(false);
+                  }}
+                  className="w-full sm:w-auto min-h-[44px] inline-flex items-center justify-center px-4 py-2 rounded-xl border border-slate-700 text-slate-300 hover:text-white text-xs font-semibold cursor-pointer"
+                >
+                  Cancel
+                </button>
+              )}
+            </div>
             <button
               type="submit"
               disabled={submitting || !step2Done}

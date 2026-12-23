@@ -195,6 +195,9 @@ const eventConfigCache = createTtlCache<EventConfig>(120_000);
 const problemStatementsCache = createTtlCache<ProblemStatementItem[]>(60_000);
 const psUsageCache = createTtlCache<Record<string, number>>(15_000);
 const rubricsCache = createTtlCache<JudgingRubricItem[]>(60_000);
+const leaderboardCache = createTtlCache<PublicLeaderboardEntry[]>(15_000);
+const feedbackIdsCache = createTtlCache<Set<string>>(20_000);
+const feedbackAnalyticsCache = createTtlCache<FeedbackAnalyticsSnapshot>(20_000);
 
 export function clearPlatformCaches(): void {
   eventConfigCache.clear();
@@ -651,22 +654,26 @@ export interface PublicLeaderboardEntry {
   avgScore: number;
 }
 
-export async function fetchPublicLeaderboard(): Promise<PublicLeaderboardEntry[]> {
+export async function fetchPublicLeaderboard(
+  forceRefresh = false
+): Promise<PublicLeaderboardEntry[]> {
   if (!isSupabaseConfigured || !supabase) return [];
-  try {
-    const { data, error } = await supabase.rpc('get_public_leaderboard');
-    if (error || !Array.isArray(data)) return [];
-    return data.map((row: any) => ({
-      teamId: String(row.teamId || ''),
-      teamName: String(row.teamName || ''),
-      college: String(row.college || ''),
-      problemStatement: String(row.problemStatement || ''),
-      judgeCount: Number(row.judgeCount || 0),
-      avgScore: Number(row.avgScore || 0),
-    }));
-  } catch {
-    return [];
-  }
+  return leaderboardCache.run(async () => {
+    try {
+      const { data, error } = await supabase!.rpc('get_public_leaderboard');
+      if (error || !Array.isArray(data)) return [];
+      return data.map((row: any) => ({
+        teamId: String(row.teamId || ''),
+        teamName: String(row.teamName || ''),
+        college: String(row.college || ''),
+        problemStatement: String(row.problemStatement || ''),
+        judgeCount: Number(row.judgeCount || 0),
+        avgScore: Number(row.avgScore || 0),
+      }));
+    } catch {
+      return [];
+    }
+  }, forceRefresh);
 }
 
 // ============================================================================
@@ -1730,6 +1737,8 @@ export async function submitTeamFeedback(
     if (!d.ok) {
       return { ok: false, message: String(d.message || 'Feedback validation failed.') };
     }
+    feedbackIdsCache.clear();
+    feedbackAnalyticsCache.clear();
     return {
       ok: true,
       alreadySubmitted: Boolean(d.alreadySubmitted),
@@ -1741,22 +1750,28 @@ export async function submitTeamFeedback(
   }
 }
 
-export async function fetchFeedbackSubmittedTeamIds(): Promise<Set<string>> {
+export async function fetchFeedbackSubmittedTeamIds(
+  forceRefresh = false
+): Promise<Set<string>> {
   if (!isSupabaseConfigured || !supabase) return new Set();
-  try {
-    const { data, error } = await supabase.rpc('get_feedback_submitted_team_ids');
-    if (error || !data || !(data as any).ok || !Array.isArray((data as any).teamIds)) {
+  return feedbackIdsCache.run(async () => {
+    try {
+      const { data, error } = await supabase!.rpc('get_feedback_submitted_team_ids');
+      if (error || !data || !(data as any).ok || !Array.isArray((data as any).teamIds)) {
+        return new Set();
+      }
+      return new Set(
+        ((data as any).teamIds as string[]).map((id) => String(id || '').trim().toUpperCase())
+      );
+    } catch {
       return new Set();
     }
-    return new Set(
-      ((data as any).teamIds as string[]).map((id) => String(id || '').trim().toUpperCase())
-    );
-  } catch {
-    return new Set();
-  }
+  }, forceRefresh);
 }
 
-export async function fetchFeedbackAnalytics(): Promise<FeedbackAnalyticsSnapshot> {
+export async function fetchFeedbackAnalytics(
+  forceRefresh = false
+): Promise<FeedbackAnalyticsSnapshot> {
   const emptySummary = {
     totalResponses: 0,
     checkedInTeams: 0,
@@ -1778,34 +1793,36 @@ export async function fetchFeedbackAnalytics(): Promise<FeedbackAnalyticsSnapsho
   if (!isSupabaseConfigured || !supabase) {
     return { ok: false, summary: emptySummary, topTopics: [], items: [], message: 'Supabase is not configured.' };
   }
-  try {
-    const { data, error } = await supabase.rpc('list_event_feedback_analytics');
-    if (error) {
-      return { ok: false, summary: emptySummary, topTopics: [], items: [], message: error.message };
-    }
-    const d = (data || {}) as Record<string, any>;
-    if (!d.ok) {
+  return feedbackAnalyticsCache.run(async () => {
+    try {
+      const { data, error } = await supabase!.rpc('list_event_feedback_analytics');
+      if (error) {
+        return { ok: false, summary: emptySummary, topTopics: [], items: [], message: error.message };
+      }
+      const d = (data || {}) as Record<string, any>;
+      if (!d.ok) {
+        return {
+          ok: false,
+          summary: emptySummary,
+          topTopics: [],
+          items: [],
+          message: String(d.message || 'Could not load feedback analytics.'),
+        };
+      }
+      return {
+        ok: true,
+        summary: { ...emptySummary, ...(d.summary || {}) },
+        topTopics: Array.isArray(d.topTopics) ? d.topTopics : [],
+        items: Array.isArray(d.items) ? d.items : [],
+      };
+    } catch (err: any) {
       return {
         ok: false,
         summary: emptySummary,
         topTopics: [],
         items: [],
-        message: String(d.message || 'Could not load feedback analytics.'),
+        message: err?.message || 'Could not load feedback analytics.',
       };
     }
-    return {
-      ok: true,
-      summary: { ...emptySummary, ...(d.summary || {}) },
-      topTopics: Array.isArray(d.topTopics) ? d.topTopics : [],
-      items: Array.isArray(d.items) ? d.items : [],
-    };
-  } catch (err: any) {
-    return {
-      ok: false,
-      summary: emptySummary,
-      topTopics: [],
-      items: [],
-      message: err?.message || 'Could not load feedback analytics.',
-    };
-  }
+  }, forceRefresh);
 }

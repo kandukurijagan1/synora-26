@@ -98,12 +98,17 @@ export const TeamPortalView: React.FC<TeamPortalViewProps> = ({ onBackHome }) =>
   const [feedbackRequired, setFeedbackRequired] = useState(false);
   const [feedbackSubmitted, setFeedbackSubmitted] = useState(false);
   const [feedbackRecord, setFeedbackRecord] = useState<TeamFeedbackRecord | null>(null);
+  const [feedbackLoading, setFeedbackLoading] = useState(false);
+
+  const feedbackHydratedForRef = useRef<string>('');
+  const restoreInFlightRef = useRef(false);
 
   useEffect(() => {
     // Auto-sign in ONLY when a verified Team Leader Google OAuth session is active.
     // Never keep a stale cached ticket when a teammate or different account signs in.
     const tryRestoreGoogleLeader = async () => {
-      if (!isSupabaseConfigured || !supabase) return;
+      if (!isSupabaseConfigured || !supabase || restoreInFlightRef.current) return;
+      restoreInFlightRef.current = true;
       try {
         const { data: sessData } = await supabase.auth.getSession();
         const email = sessData?.session?.user?.email?.trim().toLowerCase() || null;
@@ -111,31 +116,55 @@ export const TeamPortalView: React.FC<TeamPortalViewProps> = ({ onBackHome }) =>
         if (!email) {
           saveTeamSession(null);
           setTicket(null);
+          setFeedbackRecord(null);
+          setFeedbackSubmitted(false);
+          setFeedbackLoading(false);
+          feedbackHydratedForRef.current = '';
           return;
         }
         // Clean OAuth query/hash params from address bar once Supabase finishes restoring session
         if (window.location.search.includes('team=') || window.location.search.includes('code=') || window.location.hash.includes('access_token=')) {
           window.history.replaceState({}, '', `${window.location.pathname}#team`);
         }
-        const res = await fetchMyLeaderTeamFromSupabase();
+        // Fire team lookup + feedback status IN PARALLEL (eliminates mount waterfall!)
+        setFeedbackLoading(true);
+        const [res, fbStatus] = await Promise.all([
+          fetchMyLeaderTeamFromSupabase(),
+          fetchMyFeedbackStatus(),
+        ]);
+        setFeedbackLoading(false);
         if (res.ok && res.ticket) {
           setTicket(res.ticket);
           saveTeamSession(res.ticket);
           hydrateTeamFields(res.ticket);
           setError(null);
+          if (fbStatus.ok) {
+            setFeedbackRequired(fbStatus.required);
+            setFeedbackSubmitted(fbStatus.submitted);
+            setFeedbackRecord(fbStatus.feedback);
+            feedbackHydratedForRef.current = res.ticket.teamId;
+          }
         } else {
           // Strictly clear any previously cached leader session (blocks teammates / other accounts)
           saveTeamSession(null);
           setTicket(null);
+          setFeedbackRecord(null);
+          setFeedbackSubmitted(false);
+          feedbackHydratedForRef.current = '';
           setError(res.message);
         }
-      } catch {}
+      } catch {
+        setFeedbackLoading(false);
+      } finally {
+        restoreInFlightRef.current = false;
+      }
     };
     void tryRestoreGoogleLeader();
 
     let authSub: { unsubscribe: () => void } | undefined;
     if (isSupabaseConfigured && supabase) {
-      const { data } = supabase.auth.onAuthStateChange((_event, session) => {
+      const { data } = supabase.auth.onAuthStateChange((event, session) => {
+        if (event === 'INITIAL_SESSION') return; // Already handled by tryRestoreGoogleLeader()
         if (session?.user?.email) {
           setGoogleEmailSignedIn(session.user.email.trim().toLowerCase());
           void tryRestoreGoogleLeader();
@@ -144,10 +173,11 @@ export const TeamPortalView: React.FC<TeamPortalViewProps> = ({ onBackHome }) =>
       authSub = data?.subscription;
     }
 
+    // Use SWR cache on mount (instant on tab switch, still refreshes in background)
     void Promise.all([
-      fetchProblemStatements(),
-      fetchProblemStatementUsage(),
-      fetchEventConfig(true),
+      fetchProblemStatements(false),
+      fetchProblemStatementUsage(false),
+      fetchEventConfig(false),
     ]).then(([ps, use, cfg]) => {
       setPsOptions(ps.filter((p) => p.active));
       setPsUsage(use);
@@ -180,14 +210,22 @@ export const TeamPortalView: React.FC<TeamPortalViewProps> = ({ onBackHome }) =>
     if (!ticket) {
       setFeedbackSubmitted(false);
       setFeedbackRecord(null);
+      setFeedbackLoading(false);
+      feedbackHydratedForRef.current = '';
       return;
     }
+    // Skip duplicate fetch if already hydrated in parallel with initial leader lookup
+    if (feedbackHydratedForRef.current === ticket.teamId) return;
     let active = true;
+    setFeedbackLoading(true);
     void fetchMyFeedbackStatus().then((st) => {
-      if (!active || !st.ok) return;
+      if (!active) return;
+      setFeedbackLoading(false);
+      if (!st.ok) return;
       setFeedbackRequired(st.required);
       setFeedbackSubmitted(st.submitted);
       setFeedbackRecord(st.feedback);
+      feedbackHydratedForRef.current = ticket.teamId;
     });
     return () => {
       active = false;
@@ -236,7 +274,7 @@ export const TeamPortalView: React.FC<TeamPortalViewProps> = ({ onBackHome }) =>
           ? 'Problem statement locked! Project Submission Hub is now unlocked below.'
           : 'Problem statement locked!'
       );
-      void fetchProblemStatementUsage().then(setPsUsage);
+      void fetchProblemStatementUsage(true).then(setPsUsage);
     } else {
       setPsMessage(res.message);
     }
@@ -359,8 +397,8 @@ export const TeamPortalView: React.FC<TeamPortalViewProps> = ({ onBackHome }) =>
     const scheduleNext = () => {
       if (disposed) return;
       const isUrgent = waitingForReleaseRef.current;
-      const baseMs = isUrgent ? 15_000 : 30_000;
-      const jitterMs = Math.floor(Math.random() * (isUrgent ? 5_000 : 8_000));
+      const baseMs = isUrgent ? 35_000 : 60_000;
+      const jitterMs = Math.floor(Math.random() * (isUrgent ? 10_000 : 15_000));
       timerId = window.setTimeout(() => {
         if (disposed) return;
         if (!document.hidden) {
@@ -378,7 +416,7 @@ export const TeamPortalView: React.FC<TeamPortalViewProps> = ({ onBackHome }) =>
     document.addEventListener('visibilitychange', onVisibility);
     window.addEventListener('focus', onVisibility);
     window.addEventListener('storage', onStorage);
-    void syncTeamStatus(activeTeamId, false);
+    // Skip redundant immediate re-fetch right after mount (leader ticket was just fetched)
     scheduleNext();
 
     return () => {
@@ -851,6 +889,7 @@ export const TeamPortalView: React.FC<TeamPortalViewProps> = ({ onBackHome }) =>
               teamName={ticket.teamName}
               checkedIn={Boolean(ticket.checkedIn)}
               required={feedbackRequired}
+              loading={feedbackLoading}
               existingFeedback={feedbackRecord}
               onSubmitted={(fb) => {
                 setFeedbackRecord(fb);
