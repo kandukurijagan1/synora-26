@@ -85,10 +85,12 @@ export function downloadIcsWithReminders(teamId?: string): void {
   ].join('\r\n');
 
   const blob = new Blob([icsLines], { type: 'text/calendar;charset=utf-8' });
+  const blobUrl = window.URL.createObjectURL(blob);
   const link = document.createElement('a');
-  link.href = window.URL.createObjectURL(blob);
+  link.href = blobUrl;
   link.setAttribute('download', `CRISPR26_Reminder_${passLabel}.ics`);
   document.body.appendChild(link);
   link.click();
   document.body.removeChild(link);
+  window.URL.revokeObjectURL(blobUrl);
 }

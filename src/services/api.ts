@@ -902,6 +902,11 @@ export class SynoraApi {
    * Export Full Attendance Register to CSV for IET Certificate Issuance
    */
   public static exportAttendanceCsv(teams: TeamTicket[]): string {
+    const csvCell = (val: unknown): string => {
+      const raw = String(val ?? '');
+      const safe = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+      return `"${safe.replace(/"/g, '""')}"`;
+    };
     const rows: string[] = [
       'Pass ID,Team Name,Participant Name,Role,Email Address,Mobile Number,Designation / Year,College / Institution,Category,Attendance Status,Check-in Time,Verified By,Certificate Status'
     ];
@@ -911,25 +916,71 @@ export class SynoraApi {
       const checkinTimeStr = t.checkinTime || 'N/A';
       const verifierStr = t.verifiedBy || 'N/A';
       const certStr = t.checkedIn ? 'ELIGIBLE' : 'PENDING CHECK-IN';
-      const cleanTeam = `"${t.teamName.replace(/"/g, '""')}"`;
-      const cleanCollege = `"${t.college.replace(/"/g, '""')}"`;
 
       // 1. Team Leader Row
       rows.push(
-        `${t.teamId},${cleanTeam},"${t.leaderName.replace(/"/g, '""')}",Team Leader,${t.leaderEmail},${t.leaderPhone || ''},"${t.leaderDesignation || ''}",${cleanCollege},${t.participantCategory || 'student'},${statusStr},"${checkinTimeStr}","${verifierStr}",${certStr}`
+        [
+          t.teamId,
+          t.teamName,
+          t.leaderName,
+          'Team Leader',
+          t.leaderEmail,
+          t.leaderPhone || '',
+          t.leaderDesignation || '',
+          t.college,
+          t.participantCategory || 'student',
+          statusStr,
+          checkinTimeStr,
+          verifierStr,
+          certStr,
+        ]
+          .map(csvCell)
+          .join(',')
       );
 
       // 2. Co-Delegates Rows
       if (Array.isArray(t.memberDetails) && t.memberDetails.length > 0) {
         t.memberDetails.forEach((m, idx) => {
           rows.push(
-            `${t.teamId},${cleanTeam},"${m.name.replace(/"/g, '""')}",${m.role || `Member ${idx + 2}`},${m.email || ''},${m.phone || ''},"${m.designation || ''}",${cleanCollege},${t.participantCategory || 'student'},${statusStr},"${checkinTimeStr}","${verifierStr}",${certStr}`
+            [
+              t.teamId,
+              t.teamName,
+              m.name,
+              m.role || `Member ${idx + 2}`,
+              m.email || '',
+              m.phone || '',
+              m.designation || '',
+              t.college,
+              t.participantCategory || 'student',
+              statusStr,
+              checkinTimeStr,
+              verifierStr,
+              certStr,
+            ]
+              .map(csvCell)
+              .join(',')
           );
         });
       } else if (Array.isArray(t.members)) {
         t.members.forEach((mName, idx) => {
           rows.push(
-            `${t.teamId},${cleanTeam},"${mName.replace(/"/g, '""')}",Member ${idx + 2},,,,"${cleanCollege}",${t.participantCategory || 'student'},${statusStr},"${checkinTimeStr}","${verifierStr}",${certStr}`
+            [
+              t.teamId,
+              t.teamName,
+              mName,
+              `Member ${idx + 2}`,
+              '',
+              '',
+              '',
+              t.college,
+              t.participantCategory || 'student',
+              statusStr,
+              checkinTimeStr,
+              verifierStr,
+              certStr,
+            ]
+              .map(csvCell)
+              .join(',')
           );
         });
       }

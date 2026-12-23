@@ -172,7 +172,7 @@ export const MultiJudgePanelMatrix: React.FC<MultiJudgePanelMatrixProps> = ({
   );
 
   const nextShortlistSet = useMemo(
-    () => new Set((nextRoundShortlist || []).map((id) => id.toUpperCase())),
+    () => new Set((nextRoundShortlist || []).map((id) => String(id || '').toUpperCase()).filter(Boolean)),
     [nextRoundShortlist]
   );
 
@@ -751,13 +751,13 @@ export const MultiJudgePanelMatrix: React.FC<MultiJudgePanelMatrixProps> = ({
                           onClick={() => onToggleNextShortlist(r.team.teamId)}
                           title={`Toggle ${nextRoundLabel} shortlist`}
                           className={`inline-flex items-center gap-1 px-2 py-1.5 rounded-lg border text-[10px] font-bold cursor-pointer whitespace-nowrap ${
-                            nextShortlistSet.has(r.team.teamId.toUpperCase())
+                            nextShortlistSet.has(String(r.team?.teamId || '').toUpperCase())
                               ? 'bg-amber-500/25 text-amber-200 border-amber-400/50'
                               : 'bg-slate-950 text-slate-400 border-slate-700 hover:text-amber-200'
                           }`}
                         >
                           <Star className="w-3 h-3" />
-                          {nextShortlistSet.has(r.team.teamId.toUpperCase()) ? `In ${nextRoundLabel}` : `+ ${nextRoundLabel}`}
+                          {nextShortlistSet.has(String(r.team?.teamId || '').toUpperCase()) ? `In ${nextRoundLabel}` : `+ ${nextRoundLabel}`}
                         </button>
                       )}
                       <button

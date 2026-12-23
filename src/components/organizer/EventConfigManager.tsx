@@ -858,7 +858,7 @@ export const EventConfigManager: React.FC<EventConfigManagerProps> = ({
         <div className="divide-y divide-slate-800 bg-slate-950/50 rounded-xl border border-slate-800">
           {psList.map((ps) => {
             const label = `${ps.code}: ${ps.title}`;
-            const used = usage[ps.code.toUpperCase()] || usage[label] || 0;
+            const used = usage[String(ps?.code || '').toUpperCase()] || usage[label] || 0;
             const pct = Math.min(100, Math.round((used / Math.max(1, ps.maxTeams)) * 100));
             return (
               <div
@@ -1005,7 +1005,7 @@ export const EventConfigManager: React.FC<EventConfigManagerProps> = ({
             <a
               href={`${(import.meta.env.VITE_SUPABASE_URL || '').replace('https://', 'https://supabase.com/dashboard/project/').replace('.supabase.co', '/sql/new') || 'https://supabase.com/dashboard'}`}
               target="_blank"
-              rel="noreferrer"
+              rel="noopener noreferrer"
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-semibold"
             >
               <ExternalLink className="w-3.5 h-3.5" />

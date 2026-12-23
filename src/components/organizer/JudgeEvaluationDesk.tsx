@@ -18,6 +18,7 @@ import {
 import { EvaluationRoundId, JudgingRubricItem, TeamTicket } from '../../types';
 import { JudgeScoreEntry, upsertSingleJudgeScore } from '../../services/supabaseApi';
 import { DEFAULT_JUDGING_RUBRICS, fetchJudgingRubrics } from '../../services/platformService';
+import { getSignedStorageUrl } from '../../services/storageService';
 
 interface JudgeEvaluationDeskProps {
   teams: TeamTicket[];
@@ -47,6 +48,12 @@ function safeExternalUrl(url?: string): string | null {
   const s = String(url || '').trim();
   if (!/^https?:\/\//i.test(s)) return null;
   return s;
+}
+
+function isPrivateStoragePath(val?: string): boolean {
+  const s = String(val || '').trim();
+  if (!s || s.includes('..')) return false;
+  return !/^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(s);
 }
 
 function getGradeBadge(score: number, maxScore: number): { label: string; className: string } {
@@ -91,7 +98,19 @@ export const JudgeEvaluationDesk: React.FC<JudgeEvaluationDeskProps> = ({
   const [saving, setSaving] = useState(false);
   const [statusMsg, setStatusMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [confirmOutlier, setConfirmOutlier] = useState(false);
+  const [openingDeckId, setOpeningDeckId] = useState<string | null>(null);
   const [rubrics, setRubrics] = useState<JudgingRubricItem[]>(DEFAULT_JUDGING_RUBRICS);
+
+  const handleOpenPrivateDeck = async (teamId: string, deckPath: string) => {
+    setOpeningDeckId(teamId);
+    const res = await getSignedStorageUrl('submissions', deckPath.trim(), 300);
+    setOpeningDeckId(null);
+    if (res.ok && res.url && /^https?:\/\//i.test(res.url)) {
+      window.open(res.url, '_blank', 'noopener,noreferrer');
+    } else {
+      setStatusMsg({ ok: false, text: res.message || 'Could not open Pitch Deck.' });
+    }
+  };
 
   const getDraftStorageKey = (teamId: string) => `synora_eval_draft_v1:${cleanJudgeEmail}:${roundId}:${teamId}`;
 
@@ -511,13 +530,13 @@ export const JudgeEvaluationDesk: React.FC<JudgeEvaluationDeskProps> = ({
                   </td>
                   <td className="px-4 py-3 text-xs text-cyan-200 max-w-[280px] space-y-1">
                     <div>{team.problemStatement}</div>
-                    {(repoHref || demoHref || deckHref) && (
+                    {(repoHref || demoHref || deckHref || isPrivateStoragePath(team.submissionDeckUrl)) && (
                       <div className="flex flex-wrap gap-1.5 pt-0.5">
                         {repoHref && (
                           <a
                             href={repoHref}
                             target="_blank"
-                            rel="noreferrer"
+                            rel="noopener noreferrer"
                             className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 text-[10px]"
                           >
                             <GitBranch className="w-3 h-3" /> Repo
@@ -527,22 +546,31 @@ export const JudgeEvaluationDesk: React.FC<JudgeEvaluationDeskProps> = ({
                           <a
                             href={demoHref}
                             target="_blank"
-                            rel="noreferrer"
+                            rel="noopener noreferrer"
                             className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-indigo-500/20 hover:bg-indigo-500/30 text-indigo-300 text-[10px]"
                           >
                             <Globe className="w-3 h-3" /> Demo
                           </a>
                         )}
-                        {deckHref && (
+                        {deckHref ? (
                           <a
                             href={deckHref}
                             target="_blank"
-                            rel="noreferrer"
+                            rel="noopener noreferrer"
                             className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 text-[10px]"
                           >
                             <FileText className="w-3 h-3" /> Deck
                           </a>
-                        )}
+                        ) : isPrivateStoragePath(team.submissionDeckUrl) ? (
+                          <button
+                            type="button"
+                            disabled={openingDeckId === team.teamId}
+                            onClick={() => void handleOpenPrivateDeck(team.teamId, team.submissionDeckUrl!)}
+                            className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 text-[10px] cursor-pointer disabled:opacity-50"
+                          >
+                            <FileText className="w-3 h-3" /> {openingDeckId === team.teamId ? '...' : 'Deck'}
+                          </button>
+                        ) : null}
                       </div>
                     )}
                     {team.submissionTechStack && (
@@ -639,7 +667,7 @@ export const JudgeEvaluationDesk: React.FC<JudgeEvaluationDeskProps> = ({
                     <a
                       href={safeExternalUrl(editingTeam.submissionRepoUrl)!}
                       target="_blank"
-                      rel="noreferrer"
+                      rel="noopener noreferrer"
                       className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold"
                     >
                       <GitBranch className="w-3.5 h-3.5" /> Open Repo
@@ -649,22 +677,32 @@ export const JudgeEvaluationDesk: React.FC<JudgeEvaluationDeskProps> = ({
                     <a
                       href={safeExternalUrl(editingTeam.submissionDemoUrl)!}
                       target="_blank"
-                      rel="noreferrer"
+                      rel="noopener noreferrer"
                       className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-500/20 hover:bg-indigo-500/30 text-indigo-200 font-semibold"
                     >
                       <Globe className="w-3.5 h-3.5" /> Open Demo
                     </a>
                   )}
-                  {safeExternalUrl(editingTeam.submissionDeckUrl) && (
+                  {safeExternalUrl(editingTeam.submissionDeckUrl) ? (
                     <a
                       href={safeExternalUrl(editingTeam.submissionDeckUrl)!}
                       target="_blank"
-                      rel="noreferrer"
+                      rel="noopener noreferrer"
                       className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 font-semibold"
                     >
                       <FileText className="w-3.5 h-3.5" /> Pitch Deck
                     </a>
-                  )}
+                  ) : isPrivateStoragePath(editingTeam.submissionDeckUrl) ? (
+                    <button
+                      type="button"
+                      disabled={openingDeckId === editingTeam.teamId}
+                      onClick={() => void handleOpenPrivateDeck(editingTeam.teamId, editingTeam.submissionDeckUrl!)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 font-semibold cursor-pointer disabled:opacity-50"
+                    >
+                      <FileText className="w-3.5 h-3.5" />
+                      {openingDeckId === editingTeam.teamId ? 'Opening...' : 'Pitch Deck'}
+                    </button>
+                  ) : null}
                 </div>
                 {editingTeam.submissionSummary && (
                   <p className="text-slate-300 leading-relaxed whitespace-pre-wrap break-words">

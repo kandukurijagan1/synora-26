@@ -575,7 +575,16 @@ export async function fetchProblemStatements(
     }
     try {
       const raw = localStorage.getItem(LOCAL_PS_KEY);
-      if (raw) return JSON.parse(raw) as ProblemStatementItem[];
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          const valid = parsed.filter(
+            (p): p is ProblemStatementItem =>
+              Boolean(p && typeof p.code === 'string' && p.code.trim())
+          );
+          if (valid.length > 0) return valid;
+        }
+      }
     } catch {}
     return DEFAULT_PROBLEM_STATEMENTS;
   }, forceRefresh);
@@ -1879,6 +1888,70 @@ export async function fetchFeedbackAnalytics(
         items: [],
         message: err?.message || 'Could not load feedback analytics.',
       };
+    }
+  }, forceRefresh);
+}
+
+export interface SystemUsageStats {
+  ok: boolean;
+  dbBytes: number;
+  dbLimitBytes: number;
+  storageBytes: number;
+  storageLimitBytes: number;
+  storageFiles: number;
+  receiptsBytes: number;
+  submissionsBytes: number;
+  emailLogsTotal: number;
+  emailLogsToday: number;
+  checkedAt?: string;
+  message?: string;
+}
+
+const systemUsageCache = createTtlCache<SystemUsageStats>(30_000);
+
+export async function fetchSystemUsageStats(
+  forceRefresh = false
+): Promise<SystemUsageStats> {
+  const empty: SystemUsageStats = {
+    ok: false,
+    dbBytes: 0,
+    dbLimitBytes: 524_288_000,
+    storageBytes: 0,
+    storageLimitBytes: 1_073_741_824,
+    storageFiles: 0,
+    receiptsBytes: 0,
+    submissionsBytes: 0,
+    emailLogsTotal: 0,
+    emailLogsToday: 0,
+  };
+  if (!isSupabaseConfigured || !supabase) {
+    return { ...empty, message: 'Supabase is not configured.' };
+  }
+  return systemUsageCache.run(async () => {
+    try {
+      const { data, error } = await supabase!.rpc('get_system_usage_stats');
+      if (error || !data || typeof data !== 'object') {
+        return { ...empty, message: error?.message || 'Could not read usage stats.' };
+      }
+      const d = data as Record<string, any>;
+      if (!d.ok) {
+        return { ...empty, message: String(d.message || 'Staff access required.') };
+      }
+      return {
+        ok: true,
+        dbBytes: Number(d.dbBytes || 0),
+        dbLimitBytes: Number(d.dbLimitBytes || 524_288_000),
+        storageBytes: Number(d.storageBytes || 0),
+        storageLimitBytes: Number(d.storageLimitBytes || 1_073_741_824),
+        storageFiles: Number(d.storageFiles || 0),
+        receiptsBytes: Number(d.receiptsBytes || 0),
+        submissionsBytes: Number(d.submissionsBytes || 0),
+        emailLogsTotal: Number(d.emailLogsTotal || 0),
+        emailLogsToday: Number(d.emailLogsToday || 0),
+        checkedAt: d.checkedAt ? String(d.checkedAt) : undefined,
+      };
+    } catch (err: any) {
+      return { ...empty, message: err?.message || 'Usage stats unavailable.' };
     }
   }, forceRefresh);
 }

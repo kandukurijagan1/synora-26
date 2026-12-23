@@ -1332,7 +1332,7 @@ test('FeedbackAnalyticsPanel and SubmissionsHub expose Submitted vs Pending visi
   assert.match(fbSrc, /All Checked-In \(/);
   assert.match(fbSrc, /Copy Pending Emails/);
   assert.match(fbSrc, /Copy Reminder Msg/);
-  assert.match(fbSrc, /tel:\$\{t\.leaderPhone\}/);
+  assert.match(fbSrc, /tel:\$\{t\.leaderPhone\.replace\(\/\[\^\\?\+\\d\]\/g|tel:\$\{t\.leaderPhone\.replace/);
   assert.match(fbSrc, /Export Pending CSV/);
   assert.match(fbSrc, /function csvSafeCell/);
 
@@ -1358,11 +1358,133 @@ test('Dedicated ProblemStatementTrackerPanel tracks locked vs pending teams, PS 
   assert.match(psSrc, /Copy Reminder Msg/);
   assert.match(psSrc, /Teams per Problem Statement/);
   assert.match(psSrc, /unlockProblemStatement/);
-  assert.match(psSrc, /tel:\$\{t\.leaderPhone\}/);
+  assert.match(psSrc, /tel:\$\{t\.leaderPhone\.replace\(\/\[\^\\?\+\\d\]\/g|tel:\$\{t\.leaderPhone\.replace/);
   assert.match(psSrc, /function csvSafeCell/);
 
   const orgSrc = readText('src/components/organizer/OrganizerPortal.tsx');
   assert.match(orgSrc, /activeTab === 'ps_tracker'/);
   assert.match(orgSrc, /ProblemStatements|Problem Statement Lock Tracker/);
   assert.match(orgSrc, /Event & Website Feedback Tracker/);
+});
+
+test('Audit hardening: safeExternalUrl, CSV formula neutralization, tel sanitization, stale-closure refs, and Migration 026 FK index', () => {
+  const subSrc = readText('src/components/organizer/SubmissionsHub.tsx');
+  assert.match(subSrc, /function safeExternalUrl/);
+  assert.match(subSrc, /const repoHref = safeExternalUrl\(team\.submissionRepoUrl\)/);
+  assert.match(subSrc, /const demoHref = safeExternalUrl\(team\.submissionDemoUrl\)/);
+  assert.match(subSrc, /const deckHref = safeExternalUrl\(team\.submissionDeckUrl\)/);
+  assert.match(subSrc, /\.replace\(\/\[\^\\?\+\\d\]\/g|replace\(\/\[\^\\+\\d\]\/g/);
+
+  const orgSrc = readText('src/components/organizer/OrganizerPortal.tsx');
+  assert.match(orgSrc, /selectedTeam\.submissionRepoUrl && \/\^https\?:\\\/\\\/\/i\.test/);
+  assert.match(orgSrc, /URL\.revokeObjectURL\(url\)/);
+
+  const apiSrc = readText('src/services/api.ts');
+  assert.match(apiSrc, /const csvCell = \(val: unknown\): string =>/);
+  assert.match(apiSrc, /\^\[=\+\\-@\\t\\r\]/);
+
+  const analyticsSrc = readText('src/components/organizer/OrganizerAnalyticsHub.tsx');
+  assert.match(analyticsSrc, /\^\[=\+\\-@\\t\\r\]/);
+
+  const judgeWrap = readText('src/components/organizer/JudgingLeaderboard.tsx');
+  assert.match(judgeWrap, /showRoundSettingsRef/);
+  assert.match(judgeWrap, /initializedRoundRef/);
+
+  const psSrc = readText('src/components/organizer/ProblemStatementTrackerPanel.tsx');
+  assert.match(psSrc, /didAutoSwitchRef/);
+
+  const m26 = readText('supabase/migrations/026_event_feedback_fk_index.sql');
+  assert.match(m26, /idx_event_feedback_submitted_by_user_id/);
+
+  // Pass-2 audit: private storage pitch decks open via signed URL + calendar revokeObjectURL + noopener
+  assert.match(subSrc, /isPrivateStoragePath/);
+  assert.match(subSrc, /getSignedStorageUrl\('submissions'/);
+  const deskSrc = readText('src/components/organizer/JudgeEvaluationDesk.tsx');
+  assert.match(deskSrc, /isPrivateStoragePath/);
+  assert.match(deskSrc, /getSignedStorageUrl\('submissions'/);
+  assert.match(readText('src/utils/calendarHelper.ts'), /revokeObjectURL\(blobUrl\)/);
+  assert.match(readText('src/components/organizer/LeaderboardDashboard.tsx'), /'noopener,noreferrer'/);
+  assert.match(readText('src/components/organizer/EventConfigManager.tsx'), /rel="noopener noreferrer"/);
+  assert.match(readText('src/components/pass/DigitalPassView.tsx'), /rel="noopener noreferrer"/);
+
+  // Pass-3 audit: CertificateHub memo deps stay fresh when feedbackIds resolves + TeamPortal download guard
+  const certSrc = readText('src/components/organizer/CertificateHub.tsx');
+  assert.match(certSrc, /\[teams, scoresMap, topRankMap, feedbackIds, feedbackRequired\]/);
+  assert.match(certSrc, /\[teams, releasedAllFlag, scoresMap, topRankMap, feedbackIds, feedbackRequired\]/);
+  assert.match(certSrc, /\[teams, scoresMap, topRankMap, emailedMap, feedbackIds, feedbackRequired\]/);
+  assert.match(readText('src/components/team/TeamPortalView.tsx'), /if \(!ticket \|\| !isTeamQualified\) return;/);
+
+  // Pass-4 audit: CSP allows Supabase private PDF iframe previews + blocks object plugins + SW never caches sw.js
+  for (const cfgFile of ['index.html', 'netlify.toml', 'public/_headers']) {
+    const content = readText(cfgFile);
+    assert.match(content, /frame-src 'self' https:\/\/\*\.supabase\.co blob:/);
+    assert.match(content, /object-src 'none'/);
+  }
+  const swSrc = readText('public/sw.js');
+  assert.match(swSrc, /url\.pathname\.endsWith\('\/sw\.js'\)/);
+  assert.match(swSrc, /crispr26-pwa-v4/);
+  assert.match(readText('public/_headers'), /\/sw\.js[\s\S]{0,60}no-store/);
+  assert.match(readText('netlify.toml'), /for = "\/sw\.js"[\s\S]{0,80}no-store/);
+});
+
+test('Migration 027 fixes Admin Proxy INSERT RLS, atomic multi-judge sync trigger, casing normalization, and criterion bounds', () => {
+  const m27 = readText('supabase/migrations/027_fix_judge_scoring_rls_and_sync.sql');
+  assert.match(m27, /public\.auth_has_role\(array\['admin'::text\]\)/);
+  assert.match(m27, /trg_normalize_multi_judge_score/);
+  assert.match(m27, /trg_sync_judge_scores_from_multi/);
+  assert.match(m27, /chk_multi_judge_criteria_bounds/);
+  assert.match(m27, /set search_path = pg_catalog, public, pg_temp/i);
+  assert.doesNotMatch(
+    m27,
+    /pg_catalog\.(coalesce|nullif|greatest|least|cast|extract|substring|position|trim|overlay)\s*\(/i
+  );
+
+  const sbApi = readText('src/services/supabaseApi.ts');
+  assert.doesNotMatch(sbApi, /await syncAggregatedScoreToLegacy\(entry\.teamId\)/);
+  assert.match(sbApi, /error\.code === '42501'/);
+  assert.match(sbApi, /\.eq\('round', round\)/);
+  assert.match(sbApi, /const clamp25 =/);
+
+  const orgSrc = readText('src/components/organizer/OrganizerPortal.tsx');
+  assert.doesNotMatch(orgSrc, /session\?\.email \|\| organizerName \|\| PRIMARY_ADMIN_EMAIL/);
+});
+
+test('Organizer panels guard all toUpperCase lookups against undefined IDs/codes and ErrorBoundary reports component frame', () => {
+  const files = [
+    'src/components/organizer/CertificateHub.tsx',
+    'src/components/organizer/FeedbackAnalyticsPanel.tsx',
+    'src/components/organizer/ProblemStatementTrackerPanel.tsx',
+    'src/components/organizer/SubmissionsHub.tsx',
+    'src/components/organizer/LeaderboardDashboard.tsx',
+    'src/components/organizer/MultiJudgePanelMatrix.tsx',
+    'src/utils/evaluationRounds.ts',
+  ];
+  for (const f of files) {
+    const src = readText(f);
+    assert.doesNotMatch(src, /team\.teamId\.toUpperCase\(\)|t\.teamId\.toUpperCase\(\)|p\.code\.toUpperCase\(\)|s\.teamId\.toUpperCase\(\)|item\.teamId\.toUpperCase\(\)/);
+  }
+  const eb = readText('src/components/common/ErrorBoundary.tsx');
+  assert.match(eb, /componentStack/);
+  assert.match(eb, /this\.state\.where/);
+});
+
+test('Migration 028 & CertificateHub display live daily mail quota left, DB storage, file storage, and dispatch logs', () => {
+  const m28 = readText('supabase/migrations/028_system_usage_stats_rpc.sql');
+  assert.match(m28, /get_system_usage_stats/);
+  assert.match(m28, /pg_database_size\(current_database\(\)\)/);
+  assert.match(m28, /storage\.objects/);
+  assert.match(m28, /email_dispatch_log/);
+  assert.match(m28, /revoke execute on function public\.get_system_usage_stats\(\) from public, anon/i);
+  assert.match(m28, /set search_path = pg_catalog, public, pg_temp/i);
+
+  const platSrc = readText('src/services/platformService.ts');
+  assert.match(platSrc, /fetchSystemUsageStats/);
+  assert.match(platSrc, /get_system_usage_stats/);
+
+  const certSrc = readText('src/components/organizer/CertificateHub.tsx');
+  assert.match(certSrc, /Emails Left Today/);
+  assert.match(certSrc, /Database Storage/);
+  assert.match(certSrc, /File Storage/);
+  assert.match(certSrc, /synora_daily_mail_quota_v1/);
+  assert.match(certSrc, /COLLEGE_DAILY_MAIL_LIMIT = 1500/);
 });

@@ -84,7 +84,8 @@ export const FeedbackAnalyticsPanel: React.FC<FeedbackAnalyticsPanelProps> = ({
   const submittedMap = useMemo(() => {
     const map = new Map<string, TeamFeedbackRecord>();
     (data?.items || []).forEach((item) => {
-      map.set(item.teamId.toUpperCase(), item);
+      const id = String(item?.teamId || (item as any)?.team_id || '').toUpperCase();
+      if (id) map.set(id, item);
     });
     return map;
   }, [data]);
@@ -98,7 +99,7 @@ export const FeedbackAnalyticsPanel: React.FC<FeedbackAnalyticsPanelProps> = ({
   );
 
   const pendingTeams = useMemo(
-    () => checkedInTeams.filter((t) => !submittedMap.has(t.teamId.toUpperCase())),
+    () => checkedInTeams.filter((t) => !submittedMap.has(String(t?.teamId || '').toUpperCase())),
     [checkedInTeams, submittedMap]
   );
 
@@ -229,7 +230,7 @@ export const FeedbackAnalyticsPanel: React.FC<FeedbackAnalyticsPanelProps> = ({
       'Submitted At',
     ];
     const rows = list.map((t) => {
-      const fb = submittedMap.get(t.teamId.toUpperCase());
+      const fb = submittedMap.get(String(t?.teamId || '').toUpperCase());
       return [
         t.teamId,
         t.teamName,
@@ -457,7 +458,7 @@ export const FeedbackAnalyticsPanel: React.FC<FeedbackAnalyticsPanelProps> = ({
                   </tr>
                 ) : (
                   filteredStatusTeams.map((t) => {
-                    const fb = submittedMap.get(t.teamId.toUpperCase());
+                    const fb = submittedMap.get(String(t?.teamId || '').toUpperCase());
                     return (
                       <tr
                         key={t.teamId}
@@ -479,7 +480,7 @@ export const FeedbackAnalyticsPanel: React.FC<FeedbackAnalyticsPanelProps> = ({
                             </a>
                             {t.leaderPhone && (
                               <a
-                                href={`tel:${t.leaderPhone}`}
+                                href={`tel:${t.leaderPhone.replace(/[^+\d]/g, '')}`}
                                 className="inline-flex items-center gap-1 text-emerald-300 hover:underline font-mono"
                               >
                                 <Phone className="w-3 h-3 shrink-0" />

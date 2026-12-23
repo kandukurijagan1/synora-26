@@ -1170,7 +1170,7 @@ export const DigitalPassView: React.FC<DigitalPassViewProps> = ({
                   <a
                     href={getPassGoogleCalendarUrl()}
                     target="_blank"
-                    rel="noreferrer"
+                    rel="noopener noreferrer"
                     className="px-4 py-2.5 min-h-[44px] rounded-xl font-bold text-xs bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-400 text-black shadow-[0_0_20px_rgba(245,158,11,0.3)] transition flex items-center justify-center gap-2 cursor-pointer"
                   >
                     <Calendar className="w-4 h-4" />

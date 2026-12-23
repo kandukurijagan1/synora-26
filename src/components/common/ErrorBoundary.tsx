@@ -6,33 +6,42 @@ import { notifyAdminEventOnce } from '../../services/platformService';
 interface ErrorBoundaryState {
   hasError: boolean;
   message: string;
+  where: string;
 }
 
 export class ErrorBoundary extends React.Component<
   { children: React.ReactNode; fallbackTitle?: string },
   ErrorBoundaryState
 > {
-  public state: ErrorBoundaryState = { hasError: false, message: '' };
+  public state: ErrorBoundaryState = { hasError: false, message: '', where: '' };
 
   public static getDerivedStateFromError(error: Error): ErrorBoundaryState {
     return {
       hasError: true,
       message: error?.message || 'An unexpected rendering error occurred.',
+      where: '',
     };
   }
 
-  public componentDidCatch(error: Error): void {
-    console.error('UI ErrorBoundary caught error:', error);
+  public componentDidCatch(error: Error, info?: React.ErrorInfo): void {
+    console.error('UI ErrorBoundary caught error:', error, info?.componentStack);
+    const firstFrame = String(info?.componentStack || '')
+      .split('\n')
+      .map((l) => l.trim())
+      .find((l) => l.startsWith('at ')) || '';
+    if (firstFrame) {
+      this.setState({ where: firstFrame.slice(0, 90) });
+    }
     const msg = String(error?.message || 'Unexpected rendering error').slice(0, 500);
     notifyAdminEventOnce(`err:${msg.slice(0, 60)}`, {
       eventType: 'critical_error',
       title: `UI Crash: ${this.props.fallbackTitle || 'Portal Module'}`,
-      summary: `Error: ${msg}\nURL: ${typeof window !== 'undefined' ? window.location.href : 'N/A'}`,
+      summary: `Error: ${msg}\n${firstFrame}\nURL: ${typeof window !== 'undefined' ? window.location.href : 'N/A'}`,
     });
   }
 
   private handleReload = (): void => {
-    this.setState({ hasError: false, message: '' });
+    this.setState({ hasError: false, message: '', where: '' });
     window.location.reload();
   };
 
@@ -48,9 +57,14 @@ export class ErrorBoundary extends React.Component<
           <h2 className="text-lg font-bold text-white mb-2">
             {this.props.fallbackTitle || 'Something went wrong'}
           </h2>
-          <p className="text-sm text-slate-300 mb-5 break-words">
+          <p className="text-sm text-slate-300 mb-2 break-words">
             {this.state.message}
           </p>
+          {this.state.where && (
+            <p className="text-[11px] font-mono text-slate-500 mb-4 break-words">
+              {this.state.where}
+            </p>
+          )}
           <div className="flex flex-wrap items-center justify-center gap-2.5">
             <button
               type="button"

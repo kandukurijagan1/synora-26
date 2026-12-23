@@ -1,4 +1,4 @@
-const CACHE_NAME = 'crispr26-pwa-v3';
+const CACHE_NAME = 'crispr26-pwa-v4';
 const STATIC_ASSETS = [
   './',
   './index.html',
@@ -38,13 +38,25 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
+  // Never cache-first the service worker, HTML shells, or manifest (prevents stale deploys)
+  if (
+    url.pathname.endsWith('/sw.js') ||
+    url.pathname.endsWith('/index.html') ||
+    url.pathname.endsWith('/pass.html') ||
+    url.pathname.endsWith('/manifest.webmanifest')
+  ) {
+    return;
+  }
+
   // Network-first for HTML navigation, cache-first for static assets
   if (req.mode === 'navigate') {
     event.respondWith(
       fetch(req)
         .then((res) => {
-          const clone = res.clone();
-          caches.open(CACHE_NAME).then((c) => c.put(req, clone)).catch(() => {});
+          if (res.ok && res.type === 'basic') {
+            const clone = res.clone();
+            caches.open(CACHE_NAME).then((c) => c.put(req, clone)).catch(() => {});
+          }
           return res;
         })
         .catch(() => caches.match('./index.html'))
@@ -58,7 +70,7 @@ self.addEventListener('fetch', (event) => {
         (cached) =>
           cached ||
           fetch(req).then((res) => {
-            if (res.ok) {
+            if (res.ok && res.type === 'basic') {
               const clone = res.clone();
               caches.open(CACHE_NAME).then((c) => c.put(req, clone)).catch(() => {});
             }

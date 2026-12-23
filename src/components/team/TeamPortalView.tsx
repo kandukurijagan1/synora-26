@@ -455,7 +455,7 @@ export const TeamPortalView: React.FC<TeamPortalViewProps> = ({ onBackHome }) =>
   }, [ticket]);
 
   const handleDownloadCertificate = async () => {
-    if (!ticket) return;
+    if (!ticket || !isTeamQualified) return;
     setDownloadingZip(true);
     try {
       const zipBlob = await buildTeamCertificatesZip(ticket, undefined, templateUrl);

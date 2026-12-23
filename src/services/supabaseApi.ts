@@ -2280,31 +2280,6 @@ export async function fetchAllMultiJudgeScores(): Promise<JudgeScoreEntry[]> {
   return [...multiRows, ...missingLegacy];
 }
 
-async function syncAggregatedScoreToLegacy(teamId: string): Promise<void> {
-  if (!isSupabaseConfigured || !supabase) return;
-  const { data, error } = await supabase
-    .from('multi_judge_scores')
-    .select('*')
-    .eq('team_id', teamId);
-
-  if (error || !data || data.length === 0) return;
-
-  const n = data.length;
-  const avg = (field: string) =>
-    Math.round((data.reduce((sum, r: any) => sum + Number(r[field] ?? 0), 0) / n) * 10) / 10;
-
-  await supabase.from('judge_scores').upsert({
-    team_id: teamId,
-    innovation: avg('innovation'),
-    execution: avg('execution'),
-    presentation: avg('presentation'),
-    impact: avg('impact'),
-    judge_email: `${n} Judge(s)`,
-    remarks: `Aggregated from ${n} evaluation(s) across rounds`,
-    updated_at: new Date().toISOString(),
-  });
-}
-
 export async function upsertSingleJudgeScore(
   entry: Omit<JudgeScoreEntry, 'totalScore' | 'updatedAt' | 'locked' | 'round'> & {
     round?: JudgeRoundId;
@@ -2314,23 +2289,30 @@ export async function upsertSingleJudgeScore(
     return { ok: false, message: 'Supabase is not configured.' };
   }
 
+  const cleanTeamId = entry.teamId.trim().toUpperCase();
   const cleanEmail = entry.judgeEmail.trim().toLowerCase();
   const round = normalizeJudgeRound(entry.round);
-  const lockKey = `${entry.teamId.toUpperCase()}::${cleanEmail}::${round}`;
+  if (!cleanTeamId || !cleanEmail || !cleanEmail.includes('@')) {
+    return {
+      ok: false,
+      message: 'Please sign in with a valid authorized judge Google account before saving marks.',
+    };
+  }
+  const lockKey = `${cleanTeamId}::${cleanEmail}::${round}`;
 
   // Check if this judge already submitted & locked marks for this team in this round
   const existingRes = await supabase
     .from('multi_judge_scores')
     .select('*')
-    .eq('team_id', entry.teamId)
+    .eq('team_id', cleanTeamId)
     .eq('judge_email', cleanEmail)
-    .in('round', round === 'round1' ? ['round1', 'finals'] : [round])
+    .eq('round', round)
     .maybeSingle();
 
   if (existingRes.error && existingRes.error.message.toLowerCase().includes('multi_judge_scores')) {
     // Table not created yet — fall back to legacy single-judge table
     const legacyRes = await upsertJudgeScore({
-      teamId: entry.teamId,
+      teamId: cleanTeamId,
       innovation: entry.innovation,
       execution: entry.execution,
       presentation: entry.presentation,
@@ -2356,21 +2338,22 @@ export async function upsertSingleJudgeScore(
     if (mapped.locked) {
       return {
         ok: false,
-        message: `Your ${round.toUpperCase()} evaluation for ${entry.teamId} is already locked. Only ${PRIMARY_ADMIN_EMAIL} can grant edit permission.`,
+        message: `Your ${round.toUpperCase()} evaluation for ${cleanTeamId} is already locked. Only ${PRIMARY_ADMIN_EMAIL} can grant edit permission.`,
       };
     }
   }
 
+  const clamp25 = (n: number) => Math.min(25, Math.max(0, Math.round((Number(n) || 0) * 100) / 100));
   const now = new Date().toISOString();
   const payload = {
-    team_id: entry.teamId,
+    team_id: cleanTeamId,
     judge_email: cleanEmail,
     judge_name: entry.judgeName ?? cleanEmail.split('@')[0],
     round,
-    innovation: entry.innovation,
-    execution: entry.execution,
-    presentation: entry.presentation,
-    impact: entry.impact,
+    innovation: clamp25(entry.innovation),
+    execution: clamp25(entry.execution),
+    presentation: clamp25(entry.presentation),
+    impact: clamp25(entry.impact),
     remarks: entry.remarks ?? null,
     locked: true,
     updated_at: now,
@@ -2403,18 +2386,33 @@ export async function upsertSingleJudgeScore(
     error = retry.error;
   }
 
-  if (error) return { ok: false, message: error.message };
+  if (error) {
+    const isRlsDenied =
+      error.code === '42501' || /row-level security/i.test(error.message || '');
+    return {
+      ok: false,
+      message: isRlsDenied
+        ? `Could not save ${round.toUpperCase()} marks for ${cleanTeamId}: either this evaluation is already locked or your account lacks judge/admin permission.`
+        : error.message,
+    };
+  }
 
   setScoreLockOverride(lockKey, true);
-  await syncAggregatedScoreToLegacy(entry.teamId);
+  // Note: Migration 027 Postgres AFTER trigger automatically syncs the true
+  // cross-judge aggregate to public.judge_scores atomically (zero client 403s).
 
   const saved: JudgeScoreEntry = data
     ? mapMultiJudgeRow(data)
     : {
         ...entry,
+        teamId: cleanTeamId,
         judgeEmail: cleanEmail,
         round,
-        totalScore: entry.innovation + entry.execution + entry.presentation + entry.impact,
+        innovation: payload.innovation,
+        execution: payload.execution,
+        presentation: payload.presentation,
+        impact: payload.impact,
+        totalScore: payload.innovation + payload.execution + payload.presentation + payload.impact,
         locked: true,
         updatedAt: now,
       };

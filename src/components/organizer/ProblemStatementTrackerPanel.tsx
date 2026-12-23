@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   FileText,
   CheckCircle2,
@@ -76,12 +76,18 @@ export const ProblemStatementTrackerPanel: React.FC<ProblemStatementTrackerPanel
     };
   }, [teams]);
 
-  // If every checked-in team already locked a PS, default cleanly to showing locked list once
+  const didAutoSwitchRef = useRef(false);
+
+  // If every checked-in team already locked a PS on initial load, default once to locked list
   useEffect(() => {
+    if (didAutoSwitchRef.current) return;
     if (stats.checkedInCount > 0 && stats.pendingLockCount === 0 && filterMode === 'pending_lock') {
+      didAutoSwitchRef.current = true;
       setFilterMode('locked');
+    } else if (stats.pendingLockCount > 0) {
+      didAutoSwitchRef.current = true;
     }
-  }, [stats.checkedInCount, stats.pendingLockCount]);
+  }, [stats.checkedInCount, stats.pendingLockCount, filterMode]);
 
   // Count how many teams selected each Problem Statement
   const psDistribution = useMemo(() => {
@@ -99,7 +105,7 @@ export const ProblemStatementTrackerPanel: React.FC<ProblemStatementTrackerPanel
         .toUpperCase();
       if (!code) return;
       countsByCode.set(code, (countsByCode.get(code) || 0) + 1);
-      if (!psItems.some((p) => p.code.toUpperCase() === code)) {
+      if (!psItems.some((p) => String(p?.code || '').toUpperCase() === code)) {
         const cur = extras.get(code);
         extras.set(code, {
           code,
@@ -109,13 +115,18 @@ export const ProblemStatementTrackerPanel: React.FC<ProblemStatementTrackerPanel
       }
     });
 
-    const configured = psItems.map((p) => ({
-      code: p.code.toUpperCase(),
-      title: p.title,
-      track: p.track,
-      maxTeams: p.maxTeams || 25,
-      count: countsByCode.get(p.code.toUpperCase()) || 0,
-    }));
+    const configured = psItems
+      .filter((p) => p && String(p.code || '').trim())
+      .map((p) => {
+        const normCode = String(p.code || '').trim().toUpperCase();
+        return {
+          code: normCode,
+          title: p.title || normCode,
+          track: p.track || 'General',
+          maxTeams: p.maxTeams || 25,
+          count: countsByCode.get(normCode) || 0,
+        };
+      });
 
     const extraRows = Array.from(extras.values()).map((e) => ({
       code: e.code,
@@ -555,7 +566,7 @@ export const ProblemStatementTrackerPanel: React.FC<ProblemStatementTrackerPanel
                         </a>
                         {t.leaderPhone && (
                           <a
-                            href={`tel:${t.leaderPhone}`}
+                            href={`tel:${t.leaderPhone.replace(/[^+\d]/g, '')}`}
                             className="inline-flex items-center gap-1 text-emerald-300 hover:underline font-mono"
                           >
                             <Phone className="w-3 h-3 shrink-0" />

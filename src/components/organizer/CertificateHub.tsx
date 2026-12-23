@@ -10,6 +10,9 @@ import {
   Lock,
   MailCheck,
   Trophy,
+  Database,
+  HardDrive,
+  RefreshCw,
 } from 'lucide-react';
 import { TeamTicket } from '../../types';
 import {
@@ -22,9 +25,11 @@ import {
   subscribeToScoresRealtime,
 } from '../../services/supabaseApi';
 import {
+  SystemUsageStats,
   dispatchCertificateEmailViaEdge,
   fetchEventConfig,
   fetchFeedbackSubmittedTeamIds,
+  fetchSystemUsageStats,
   getLocalEmailedMap,
 } from '../../services/platformService';
 import {
@@ -40,6 +45,48 @@ interface CertificateHubProps {
   adminKey: string;
   canBulkMail?: boolean;
   onUpdateTeamCertificateStatus?: (teamId: string, issued: boolean) => void;
+}
+
+const DAILY_MAIL_QUOTA_KEY = 'synora_daily_mail_quota_v1';
+const COLLEGE_DAILY_MAIL_LIMIT = 1500;
+
+function formatBytes(bytes: number): string {
+  const b = Math.max(0, Number(bytes) || 0);
+  if (b < 1024) return `${b} B`;
+  if (b < 1024 * 1024) return `${(b / 1024).toFixed(1)} KB`;
+  if (b < 1024 * 1024 * 1024) return `${(b / (1024 * 1024)).toFixed(1)} MB`;
+  return `${(b / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
+
+function getTodayStamp(): string {
+  return new Date().toISOString().slice(0, 10);
+}
+
+function readStoredMailQuota(): number | null {
+  try {
+    const raw = localStorage.getItem(DAILY_MAIL_QUOTA_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (parsed && parsed.date === getTodayStamp() && typeof parsed.remaining === 'number') {
+      return parsed.remaining;
+    }
+  } catch {}
+  return null;
+}
+
+function saveStoredMailQuota(remaining: number): void {
+  try {
+    localStorage.setItem(
+      DAILY_MAIL_QUOTA_KEY,
+      JSON.stringify({ date: getTodayStamp(), remaining: Math.max(0, Math.round(remaining)) })
+    );
+  } catch {}
+}
+
+function meterBarClass(pct: number): string {
+  if (pct >= 85) return 'bg-rose-400';
+  if (pct >= 60) return 'bg-amber-400';
+  return 'bg-emerald-400';
 }
 
 export const CertificateHub: React.FC<CertificateHubProps> = ({
@@ -89,6 +136,16 @@ export const CertificateHub: React.FC<CertificateHubProps> = ({
   const [releasedAllFlag, setReleasedAllFlag] = useState(
     localStorage.getItem('synora_certificates_released_all') === 'true'
   );
+  const [usageStats, setUsageStats] = useState<SystemUsageStats | null>(null);
+  const [usageLoading, setUsageLoading] = useState(false);
+  const [exactEmailsLeft, setExactEmailsLeft] = useState<number | null>(() => readStoredMailQuota());
+
+  const loadUsageStats = async (forceRefresh = false) => {
+    setUsageLoading(true);
+    const res = await fetchSystemUsageStats(forceRefresh);
+    setUsageLoading(false);
+    if (res.ok) setUsageStats(res);
+  };
 
   useEffect(() => {
     preloadCertificateTemplate('./certificate-template.png');
@@ -101,6 +158,7 @@ export const CertificateHub: React.FC<CertificateHubProps> = ({
       setFeedbackRequired(Boolean(cfg.feedbackRequiredForCertificates));
     });
     void fetchFeedbackSubmittedTeamIds().then(setFeedbackIds);
+    void loadUsageStats(false);
   }, []);
 
   useEffect(() => {
@@ -167,10 +225,10 @@ export const CertificateHub: React.FC<CertificateHubProps> = ({
     autoStampWinners ? topRankMap[teamId]?.label : undefined;
 
   const getMailSentAt = (t: TeamTicket): string | undefined =>
-    t.certificateEmailedAt || emailedMap[t.teamId.toUpperCase()];
+    t.certificateEmailedAt || emailedMap[String(t?.teamId || '').toUpperCase()];
 
-  const hasSubmittedFeedback = (teamId: string): boolean =>
-    feedbackIds.has(teamId.toUpperCase());
+  const hasSubmittedFeedback = (teamId?: string): boolean =>
+    feedbackIds.has(String(teamId || '').toUpperCase());
 
   const isTeamQualified = (t: TeamTicket) =>
     Boolean(
@@ -188,7 +246,7 @@ export const CertificateHub: React.FC<CertificateHubProps> = ({
       const isIssued =
         qualified &&
         (t.certificateStatus === 'issued' ||
-          Boolean(localReleased[t.teamId.toUpperCase()]) ||
+          Boolean(localReleased[String(t?.teamId || '').toUpperCase()]) ||
           releasedAllFlag);
       const sentAt = getMailSentAt(t);
       if (filterMode === 'qualified' && !qualified) return false;
@@ -214,7 +272,7 @@ export const CertificateHub: React.FC<CertificateHubProps> = ({
 
   const qualifiedCount = useMemo(
     () => teams.filter((t) => isTeamQualified(t)).length,
-    [teams, scoresMap]
+    [teams, scoresMap, topRankMap, feedbackIds, feedbackRequired]
   );
 
   const releasedCount = useMemo(() => {
@@ -223,16 +281,18 @@ export const CertificateHub: React.FC<CertificateHubProps> = ({
       (t) =>
         isTeamQualified(t) &&
         (t.certificateStatus === 'issued' ||
-          Boolean(localReleased[t.teamId.toUpperCase()]) ||
+          Boolean(localReleased[String(t?.teamId || '').toUpperCase()]) ||
           releasedAllFlag)
     ).length;
-  }, [teams, releasedAllFlag, scoresMap]);
+  }, [teams, releasedAllFlag, scoresMap, topRankMap, feedbackIds, feedbackRequired]);
 
   const handleReleaseQualified = async () => {
     const targets = teams.filter((t) => isTeamQualified(t));
     if (targets.length === 0) {
       setStatusMsg(
-        'No teams qualify yet. A team must complete Attendance Check-In + Problem Statement Lock + Judge Evaluation first.'
+        feedbackRequired
+          ? 'No teams qualify yet. A team must complete Attendance Check-In + Problem Statement Lock + Judge Evaluation + Event Feedback first.'
+          : 'No teams qualify yet. A team must complete Attendance Check-In + Problem Statement Lock + Judge Evaluation first.'
       );
       return;
     }
@@ -257,7 +317,7 @@ export const CertificateHub: React.FC<CertificateHubProps> = ({
     }
     const localReleased = getLocalReleasedMap();
     const currentlyIssued =
-      team.certificateStatus === 'issued' || Boolean(localReleased[team.teamId.toUpperCase()]);
+      team.certificateStatus === 'issued' || Boolean(localReleased[String(team?.teamId || '').toUpperCase()]);
     const nextState = !currentlyIssued;
     setBusyId(team.teamId);
     const res = await issueCertificateInSupabase(team, nextState);
@@ -327,7 +387,7 @@ export const CertificateHub: React.FC<CertificateHubProps> = ({
           t.leaderEmail &&
           !getMailSentAt(t)
       ).length,
-    [teams, scoresMap, topRankMap, emailedMap]
+    [teams, scoresMap, topRankMap, emailedMap, feedbackIds, feedbackRequired]
   );
 
   const pendingAllWithEmailCount = useMemo(
@@ -371,23 +431,29 @@ export const CertificateHub: React.FC<CertificateHubProps> = ({
     });
     if (edgeRes.ok) {
       setEmailedMap(getLocalEmailedMap());
+      const key = String(team?.teamId || '').toUpperCase();
       setFailedMsgMap((prev) => {
-        if (!prev[team.teamId.toUpperCase()]) return prev;
+        if (!prev[key]) return prev;
         const next = { ...prev };
-        delete next[team.teamId.toUpperCase()];
+        delete next[key];
         return next;
       });
       const qMatch = edgeRes.message.match(/\((\d+)\s+emails?\s+left/i);
+      const parsedQuota = qMatch ? Number(qMatch[1]) : undefined;
+      if (typeof parsedQuota === 'number' && Number.isFinite(parsedQuota)) {
+        setExactEmailsLeft(parsedQuota);
+        saveStoredMailQuota(parsedQuota);
+      }
       return {
         ok: true,
         msg: edgeRes.message,
-        remainingQuota: qMatch ? Number(qMatch[1]) : undefined,
+        remainingQuota: parsedQuota,
       };
     }
     const failMsg =
       edgeRes.message ||
       'Could not dispatch certificate ZIP. Check College Mailer secrets in Supabase Edge Functions.';
-    setFailedMsgMap((prev) => ({ ...prev, [team.teamId.toUpperCase()]: failMsg }));
+    setFailedMsgMap((prev) => ({ ...prev, [String(team?.teamId || '').toUpperCase()]: failMsg }));
     return {
       ok: false,
       msg: failMsg,
@@ -414,6 +480,7 @@ export const CertificateHub: React.FC<CertificateHubProps> = ({
       });
       const secs = ((performance.now() - t0) / 1000).toFixed(1);
       setStatusMsg(`${outcome.msg} (${secs}s)`);
+      if (outcome.ok) void loadUsageStats(true);
     } catch (err: any) {
       setStatusMsg(err?.message || `Failed to generate/send certificates for ${team.teamName}.`);
     } finally {
@@ -490,6 +557,7 @@ export const CertificateHub: React.FC<CertificateHubProps> = ({
     const elapsedSec = ((Date.now() - startedAt) / 1000).toFixed(1);
     setFailedQueue(failedTeams);
     setMailingAll(false);
+    void loadUsageStats(true);
     setStatusMsg(
       `1-Click dispatch finished in ${elapsedSec}s: ${sent}/${targets.length} sent` +
         `${failed > 0 ? `, ${failed} failed` : ''}` +
@@ -667,6 +735,148 @@ export const CertificateHub: React.FC<CertificateHubProps> = ({
         </div>
       </div>
 
+      {/* Live Email Quota, Database Storage & File Storage Meter Bar */}
+      {(() => {
+        const dbUsed = usageStats?.dbBytes ?? 0;
+        const dbLimit = usageStats?.dbLimitBytes ?? 524_288_000;
+        const dbPct = usageStats ? Math.min(100, Math.round((dbUsed / Math.max(1, dbLimit)) * 100)) : 0;
+
+        const stUsed = usageStats?.storageBytes ?? 0;
+        const stLimit = usageStats?.storageLimitBytes ?? 1_073_741_824;
+        const stPct = usageStats ? Math.min(100, Math.round((stUsed / Math.max(1, stLimit)) * 100)) : 0;
+
+        const sentToday = usageStats?.emailLogsToday ?? 0;
+        const emailsLeft =
+          exactEmailsLeft !== null
+            ? exactEmailsLeft
+            : Math.max(0, COLLEGE_DAILY_MAIL_LIMIT - sentToday);
+        const mailUsedPct = Math.min(
+          100,
+          Math.round(((COLLEGE_DAILY_MAIL_LIMIT - emailsLeft) / COLLEGE_DAILY_MAIL_LIMIT) * 100)
+        );
+        const mailBarCls =
+          emailsLeft <= 100 ? 'bg-rose-400' : emailsLeft <= 350 ? 'bg-amber-400' : 'bg-cyan-400';
+
+        return (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+            {/* 1. Daily Email Quota Left */}
+            <div className="rounded-xl bg-slate-900/80 border border-cyan-500/30 p-3 space-y-1.5">
+              <div className="flex items-center justify-between gap-2 text-[11px]">
+                <span className="inline-flex items-center gap-1.5 font-semibold text-cyan-200">
+                  <MailCheck className="w-3.5 h-3.5" />
+                  Emails Left Today
+                </span>
+                <span className="font-mono text-[10px] text-slate-400">
+                  {exactEmailsLeft !== null ? 'live quota' : 'estimated'}
+                </span>
+              </div>
+              <div className="flex items-baseline justify-between gap-2">
+                <span className="text-lg font-extrabold text-white font-mono">
+                  {emailsLeft.toLocaleString()}
+                </span>
+                <span className="text-[11px] text-slate-400 font-mono">
+                  / {COLLEGE_DAILY_MAIL_LIMIT.toLocaleString()}
+                </span>
+              </div>
+              <div className="h-1.5 rounded-full bg-slate-950 overflow-hidden">
+                <div className={`h-full rounded-full transition-all ${mailBarCls}`} style={{ width: `${Math.max(2, 100 - mailUsedPct)}%` }} />
+              </div>
+              <div className="text-[10px] text-slate-400">
+                College Gmail daily quota · resets every 24h
+              </div>
+            </div>
+
+            {/* 2. Database Storage Used */}
+            <div className="rounded-xl bg-slate-900/80 border border-emerald-500/30 p-3 space-y-1.5">
+              <div className="flex items-center justify-between gap-2 text-[11px]">
+                <span className="inline-flex items-center gap-1.5 font-semibold text-emerald-200">
+                  <Database className="w-3.5 h-3.5" />
+                  Database Storage
+                </span>
+                <span className="font-mono text-[10px] text-slate-400">
+                  {usageStats ? `${dbPct}% used` : usageLoading ? '...' : '—'}
+                </span>
+              </div>
+              <div className="flex items-baseline justify-between gap-2">
+                <span className="text-lg font-extrabold text-white font-mono">
+                  {usageStats ? formatBytes(dbUsed) : '—'}
+                </span>
+                <span className="text-[11px] text-slate-400 font-mono">
+                  / {formatBytes(dbLimit)}
+                </span>
+              </div>
+              <div className="h-1.5 rounded-full bg-slate-950 overflow-hidden">
+                <div className={`h-full rounded-full transition-all ${meterBarClass(dbPct)}`} style={{ width: `${usageStats ? Math.max(2, dbPct) : 0}%` }} />
+              </div>
+              <div className="text-[10px] text-slate-400">
+                {usageStats ? `${formatBytes(Math.max(0, dbLimit - dbUsed))} free on Supabase` : 'Loading live DB size...'}
+              </div>
+            </div>
+
+            {/* 3. File Storage Used */}
+            <div className="rounded-xl bg-slate-900/80 border border-purple-500/30 p-3 space-y-1.5">
+              <div className="flex items-center justify-between gap-2 text-[11px]">
+                <span className="inline-flex items-center gap-1.5 font-semibold text-purple-200">
+                  <HardDrive className="w-3.5 h-3.5" />
+                  File Storage
+                </span>
+                <span className="font-mono text-[10px] text-slate-400">
+                  {usageStats ? `${usageStats.storageFiles} files` : usageLoading ? '...' : '—'}
+                </span>
+              </div>
+              <div className="flex items-baseline justify-between gap-2">
+                <span className="text-lg font-extrabold text-white font-mono">
+                  {usageStats ? formatBytes(stUsed) : '—'}
+                </span>
+                <span className="text-[11px] text-slate-400 font-mono">
+                  / {formatBytes(stLimit)}
+                </span>
+              </div>
+              <div className="h-1.5 rounded-full bg-slate-950 overflow-hidden">
+                <div className={`h-full rounded-full transition-all ${meterBarClass(stPct)}`} style={{ width: `${usageStats ? Math.max(1, stPct) : 0}%` }} />
+              </div>
+              <div className="text-[10px] text-slate-400">
+                Certs add <strong className="text-emerald-300">0 B</strong> (browser-generated)
+              </div>
+            </div>
+
+            {/* 4. Mail Logs & Refresh */}
+            <div className="rounded-xl bg-slate-900/80 border border-amber-500/30 p-3 space-y-1.5 flex flex-col justify-between">
+              <div className="flex items-center justify-between gap-2 text-[11px]">
+                <span className="inline-flex items-center gap-1.5 font-semibold text-amber-200">
+                  <Send className="w-3.5 h-3.5" />
+                  Dispatched Logs
+                </span>
+                <button
+                  type="button"
+                  disabled={usageLoading}
+                  onClick={() => void loadUsageStats(true)}
+                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-950 hover:bg-slate-800 text-slate-300 border border-slate-700 text-[10px] cursor-pointer disabled:opacity-50"
+                  title="Refresh live DB & storage usage"
+                >
+                  <RefreshCw className={`w-2.5 h-2.5 ${usageLoading ? 'animate-spin' : ''}`} />
+                  Refresh
+                </button>
+              </div>
+              <div className="flex items-baseline justify-between gap-2">
+                <span className="text-lg font-extrabold text-white font-mono">
+                  {usageStats ? usageStats.emailLogsToday : '—'}
+                  <span className="text-xs font-normal text-slate-400 ml-1">today</span>
+                </span>
+                <span className="text-[11px] text-slate-400 font-mono">
+                  {usageStats ? `${usageStats.emailLogsTotal} total` : ''}
+                </span>
+              </div>
+              <div className="text-[10px] text-slate-400">
+                {usageStats
+                  ? `Receipts ${formatBytes(usageStats.receiptsBytes)} · Decks ${formatBytes(usageStats.submissionsBytes)}`
+                  : 'Checking storage buckets...'}
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div className="flex flex-wrap gap-1.5">
           {(
@@ -823,10 +1033,10 @@ export const CertificateHub: React.FC<CertificateHubProps> = ({
               const isIssued =
                 qualified &&
                 (team.certificateStatus === 'issued' ||
-                  Boolean(localReleased[team.teamId.toUpperCase()]) ||
+                  Boolean(localReleased[String(team?.teamId || '').toUpperCase()]) ||
                   releasedAllFlag);
               const sentAt = getMailSentAt(team);
-              const failReason = failedMsgMap[team.teamId.toUpperCase()];
+              const failReason = failedMsgMap[String(team?.teamId || '').toUpperCase()];
 
               return (
                 <tr key={team.teamId} className="hover:bg-slate-800/40">

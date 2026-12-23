@@ -101,7 +101,7 @@ export const LeaderboardDashboard: React.FC<LeaderboardDashboardProps> = ({
   const activeRounds = roundsConfig.length > 0 ? roundsConfig : DEFAULT_EVALUATION_ROUNDS;
   const lastRound = activeRounds[activeRounds.length - 1];
   const lastRoundSet = useMemo(
-    () => new Set((lastRound?.shortlistedTeamIds || []).map((id) => id.toUpperCase())),
+    () => new Set((lastRound?.shortlistedTeamIds || []).map((id) => String(id || '').toUpperCase()).filter(Boolean)),
     [lastRound]
   );
   const weightSummary = activeRounds.map((r) => `${r.weight}%`).join(' / ');
@@ -331,7 +331,7 @@ export const LeaderboardDashboard: React.FC<LeaderboardDashboardProps> = ({
             `[${normalizeEvaluationRound(e.round).toUpperCase()}] ${e.judgeEmail}: ${e.totalScore}/100${e.remarks ? ` (${e.remarks})` : ''}`
         )
         .join(' | ');
-      const upperTid = r.team.teamId.toUpperCase();
+      const upperTid = String(r.team?.teamId || '').toUpperCase();
       let shortlistTag = activeRounds[0]?.label || 'Round 1';
       for (let i = activeRounds.length - 1; i >= 1; i--) {
         if (activeRounds[i].shortlistedTeamIds.includes(upperTid)) {
@@ -460,7 +460,11 @@ export const LeaderboardDashboard: React.FC<LeaderboardDashboardProps> = ({
             <button
               type="button"
               onClick={() =>
-                window.open(`${window.location.origin}${window.location.pathname}#stage`, '_blank')
+                window.open(
+                  `${window.location.origin}${window.location.pathname}#stage`,
+                  '_blank',
+                  'noopener,noreferrer'
+                )
               }
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-500/20 hover:bg-indigo-500/30 text-indigo-300 border border-indigo-500/40 text-xs font-semibold cursor-pointer"
             >
@@ -708,13 +712,13 @@ export const LeaderboardDashboard: React.FC<LeaderboardDashboardProps> = ({
                     <td className="px-4 py-3">
                       <div className="font-medium text-white flex flex-wrap items-center gap-1.5">
                         <span>{row.team.teamName}</span>
-                        {activeRounds.length > 1 && lastRoundSet.has(row.team.teamId.toUpperCase()) ? (
+                        {activeRounds.length > 1 && lastRoundSet.has(String(row.team?.teamId || '').toUpperCase()) ? (
                           <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-amber-500/20 text-amber-200 border border-amber-400/40">
                             FINALIST
                           </span>
                         ) : (
                           (() => {
-                            const upperTid = row.team.teamId.toUpperCase();
+                            const upperTid = String(row.team?.teamId || '').toUpperCase();
                             const hit = [...activeRounds]
                               .slice(1, -1)
                               .reverse()

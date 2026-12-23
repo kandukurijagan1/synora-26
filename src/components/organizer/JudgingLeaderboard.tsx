@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ClipboardCheck,
   Layers,
@@ -81,7 +81,12 @@ export const JudgingLeaderboard: React.FC<JudgingLeaderboardProps> = ({
   const [promoteCount, setPromoteCount] = useState<number>(10);
   const [savingRounds, setSavingRounds] = useState(false);
   const [roundToast, setRoundToast] = useState<{ ok: boolean; text: string } | null>(null);
-  const [initializedRound, setInitializedRound] = useState(false);
+  const initializedRoundRef = useRef(false);
+  const showRoundSettingsRef = useRef(false);
+
+  useEffect(() => {
+    showRoundSettingsRef.current = showRoundSettings;
+  }, [showRoundSettings]);
 
   useEffect(() => {
     if (focusTeamId && canEditScores && !showLeaderboardOnly) {
@@ -105,11 +110,11 @@ export const JudgingLeaderboard: React.FC<JudgingLeaderboardProps> = ({
       setAllEntries(list);
       setEventConfig(cfg);
       setRounds(normRounds);
-      if (!initializedRound) {
+      if (!initializedRoundRef.current) {
         setSelectedRound(
           ensureValidRoundSelection(normRounds, normalizeEvaluationRound(cfg.activeRound))
         );
-        setInitializedRound(true);
+        initializedRoundRef.current = true;
       } else {
         setSelectedRound((cur) => ensureValidRoundSelection(normRounds, cur));
       }
@@ -125,12 +130,14 @@ export const JudgingLeaderboard: React.FC<JudgingLeaderboardProps> = ({
     setAccessEntries(access);
     setEventConfig(cfg);
     setRounds(normRounds);
-    setDraftRounds((prev) => (showRoundSettings ? prev : normRounds));
-    if (!initializedRound) {
+    if (!showRoundSettingsRef.current) {
+      setDraftRounds(normRounds);
+    }
+    if (!initializedRoundRef.current) {
       setSelectedRound(
         ensureValidRoundSelection(normRounds, normalizeEvaluationRound(cfg.activeRound))
       );
-      setInitializedRound(true);
+      initializedRoundRef.current = true;
     } else {
       setSelectedRound((cur) => ensureValidRoundSelection(normRounds, cur));
       setLeaderboardRoundView((cur) =>

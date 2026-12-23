@@ -33,6 +33,7 @@ import {
   saveEventConfig,
   setTeamSubmissionEditAccess,
 } from '../../services/platformService';
+import { getSignedStorageUrl } from '../../services/storageService';
 import { normalizeEvaluationRound, normalizeEvaluationRounds } from '../../utils/evaluationRounds';
 
 interface SubmissionsHubProps {
@@ -59,6 +60,18 @@ export const hasProjectSubmission = (t: TeamTicket): boolean =>
       t.submissionDeckUrl ||
       t.submissionSummary
   );
+
+function safeExternalUrl(url?: string): string | null {
+  const s = String(url || '').trim();
+  if (!/^https?:\/\//i.test(s)) return null;
+  return s;
+}
+
+function isPrivateStoragePath(val?: string): boolean {
+  const s = String(val || '').trim();
+  if (!s || s.includes('..')) return false;
+  return !/^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(s);
+}
 
 type TrackerFilter =
   | 'all'
@@ -89,6 +102,19 @@ export const SubmissionsHub: React.FC<SubmissionsHubProps> = ({
   const [togglingForm, setTogglingForm] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [openingDeckId, setOpeningDeckId] = useState<string | null>(null);
+
+  const handleOpenPrivateDeck = async (teamId: string, deckPath: string) => {
+    setOpeningDeckId(teamId);
+    setStatusMsg(null);
+    const res = await getSignedStorageUrl('submissions', deckPath.trim(), 300);
+    setOpeningDeckId(null);
+    if (res.ok && res.url && /^https?:\/\//i.test(res.url)) {
+      window.open(res.url, '_blank', 'noopener,noreferrer');
+    } else {
+      setStatusMsg(res.message || 'Could not generate temporary link for Pitch Deck.');
+    }
+  };
 
   // Loaded lazily only when organizer opens All-Stages Tracker
   const [feedbackIds, setFeedbackIds] = useState<Set<string>>(new Set());
@@ -155,7 +181,8 @@ export const SubmissionsHub: React.FC<SubmissionsHubProps> = ({
   const evalRoundsByTeam = useMemo(() => {
     const map: Record<string, Set<string>> = {};
     allScores.forEach((s) => {
-      const tid = s.teamId.toUpperCase();
+      const tid = String(s?.teamId || '').toUpperCase();
+      if (!tid) return;
       if (!map[tid]) map[tid] = new Set();
       map[tid].add(normalizeEvaluationRound(s.round));
     });
@@ -169,7 +196,7 @@ export const SubmissionsHub: React.FC<SubmissionsHubProps> = ({
 
   const trackerRows = useMemo(() => {
     return teams.map((team) => {
-      const tid = team.teamId.toUpperCase();
+      const tid = String(team?.teamId || '').toUpperCase();
       const att = Boolean(team.checkedIn);
       const ps = Boolean(team.problemStatementLocked);
       const sub = hasProjectSubmission(team);
@@ -683,7 +710,7 @@ export const SubmissionsHub: React.FC<SubmissionsHubProps> = ({
                           <span>{r.team.leaderName}</span>
                           {r.team.leaderPhone && (
                             <a
-                              href={`tel:${r.team.leaderPhone}`}
+                              href={`tel:${r.team.leaderPhone.replace(/[^+\d]/g, '')}`}
                               className="inline-flex items-center gap-0.5 text-emerald-300 hover:underline font-mono"
                             >
                               <Phone className="w-2.5 h-2.5" />
@@ -854,7 +881,7 @@ export const SubmissionsHub: React.FC<SubmissionsHubProps> = ({
                         </div>
                         {team.leaderPhone && (
                           <a
-                            href={`tel:${team.leaderPhone}`}
+                            href={`tel:${team.leaderPhone.replace(/[^+\d]/g, '')}`}
                             className="inline-flex items-center gap-1 text-[10px] text-emerald-300 hover:underline font-mono mt-0.5"
                           >
                             <Phone className="w-2.5 h-2.5" />
@@ -916,46 +943,62 @@ export const SubmissionsHub: React.FC<SubmissionsHubProps> = ({
                       </td>
 
                       <td className="px-4 py-3 align-top">
-                        {submitted ? (
-                          <div className="flex flex-wrap gap-1.5">
-                            {team.submissionRepoUrl && (
-                              <a
-                                href={team.submissionRepoUrl}
-                                target="_blank"
-                                rel="noreferrer"
-                                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-slate-700 font-semibold"
-                              >
-                                <GitBranch className="w-3 h-3" /> Repo
-                              </a>
-                            )}
-                            {team.submissionDemoUrl && (
-                              <a
-                                href={team.submissionDemoUrl}
-                                target="_blank"
-                                rel="noreferrer"
-                                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/30 font-semibold"
-                              >
-                                <Globe className="w-3 h-3" /> Demo
-                              </a>
-                            )}
-                            {team.submissionDeckUrl && (
-                              <a
-                                href={team.submissionDeckUrl}
-                                target="_blank"
-                                rel="noreferrer"
-                                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/30 font-semibold"
-                              >
-                                <FileText className="w-3 h-3" /> Pitch Deck
-                                <ExternalLink className="w-2.5 h-2.5" />
-                              </a>
-                            )}
-                            {!team.submissionRepoUrl &&
-                              !team.submissionDemoUrl &&
-                              !team.submissionDeckUrl && (
-                                <span className="text-slate-500 italic">No URLs attached</span>
+                        {submitted ? (() => {
+                          const repoHref = safeExternalUrl(team.submissionRepoUrl);
+                          const demoHref = safeExternalUrl(team.submissionDemoUrl);
+                          const deckHref = safeExternalUrl(team.submissionDeckUrl);
+                          const deckPrivate = !deckHref && isPrivateStoragePath(team.submissionDeckUrl);
+                          return (
+                            <div className="flex flex-wrap gap-1.5">
+                              {repoHref && (
+                                <a
+                                  href={repoHref}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-slate-700 font-semibold"
+                                >
+                                  <GitBranch className="w-3 h-3" /> Repo
+                                </a>
                               )}
-                          </div>
-                        ) : (
+                              {demoHref && (
+                                <a
+                                  href={demoHref}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/30 font-semibold"
+                                >
+                                  <Globe className="w-3 h-3" /> Demo
+                                </a>
+                              )}
+                              {deckHref && (
+                                <a
+                                  href={deckHref}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/30 font-semibold"
+                                >
+                                  <FileText className="w-3 h-3" /> Pitch Deck
+                                  <ExternalLink className="w-2.5 h-2.5" />
+                                </a>
+                              )}
+                              {deckPrivate && (
+                                <button
+                                  type="button"
+                                  disabled={openingDeckId === team.teamId}
+                                  onClick={() => void handleOpenPrivateDeck(team.teamId, team.submissionDeckUrl!)}
+                                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/30 font-semibold cursor-pointer disabled:opacity-50"
+                                >
+                                  <FileText className="w-3 h-3" />
+                                  {openingDeckId === team.teamId ? 'Opening...' : 'Pitch Deck'}
+                                  <ExternalLink className="w-2.5 h-2.5" />
+                                </button>
+                              )}
+                              {!repoHref && !demoHref && !deckHref && !deckPrivate && (
+                                <span className="text-slate-500 italic">No valid URLs attached</span>
+                              )}
+                            </div>
+                          );
+                        })() : (
                           <span className="text-slate-600">—</span>
                         )}
                       </td>

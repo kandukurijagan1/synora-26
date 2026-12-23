@@ -684,6 +684,7 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
+    URL.revokeObjectURL(url);
   };
 
   // Toggle Single Row Selection
@@ -926,7 +927,7 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
   const handleUnlockSelectedTeamPS = async (teamId: string) => {
     setBusyDetailAction(true);
     setDetailFeedback(null);
-    const res = await unlockProblemStatement(session?.email || organizerName, teamId);
+    const res = await unlockProblemStatement(session?.email || '', teamId);
     setBusyDetailAction(false);
     setDetailFeedback(res.message);
     if (res.ok) {
@@ -1053,9 +1054,9 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
       sheetNote = ' (Removed from Supabase & portal; remove the row in Google Sheets manually if still listed.)';
     }
 
-    setTeams((prev) => prev.filter((item) => item.teamId.toUpperCase() !== target.teamId.toUpperCase()));
-    setSelectedTeamIds((prev) => prev.filter((id) => id.toUpperCase() !== target.teamId.toUpperCase()));
-    if (selectedTeam && selectedTeam.teamId.toUpperCase() === target.teamId.toUpperCase()) {
+    setTeams((prev) => prev.filter((item) => String(item?.teamId || '').toUpperCase() !== String(target?.teamId || '').toUpperCase()));
+    setSelectedTeamIds((prev) => prev.filter((id) => String(id || '').toUpperCase() !== String(target?.teamId || '').toUpperCase()));
+    if (selectedTeam && String(selectedTeam?.teamId || '').toUpperCase() === String(target?.teamId || '').toUpperCase()) {
       setIsDetailModalOpen(false);
       setSelectedTeam(null);
     }
@@ -1243,7 +1244,7 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
       const all = SynoraApi.getAllTeams();
       let hit: TeamTicket | null | undefined = all.find(
         (t) =>
-          t.teamId.toUpperCase() === extractedId.toUpperCase() ||
+          String(t?.teamId || '').toUpperCase() === String(extractedId || '').toUpperCase() ||
           t.leaderEmail.toLowerCase() === extractedId.toLowerCase() ||
           t.teamName.toLowerCase() === extractedId.toLowerCase() ||
           (t.leaderPhone && t.leaderPhone.replace(/\D/g, '') === extractedId.replace(/\D/g, ''))
@@ -1287,7 +1288,7 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
         }
 
         const priorTeamScans = sessionScanHistory.filter(
-          (s) => s.teamId.toUpperCase() === initialTicket.teamId.toUpperCase()
+          (s) => String(s?.teamId || '').toUpperCase() === String(initialTicket?.teamId || '').toUpperCase()
         ).length;
         const scanNumber = wasAlreadyCheckedIn ? Math.max(2, priorTeamScans + 1) : 1;
 
@@ -1560,9 +1561,10 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
       if (found.length > 0) {
         setTeams((prev) => {
           const map = new Map<string, TeamTicket>();
-          prev.forEach((t) => map.set(t.teamId.toUpperCase(), t));
+          prev.forEach((t) => { const k = String(t?.teamId || '').toUpperCase(); if (k) map.set(k, t); });
           found.forEach((t) => {
-            const key = t.teamId.toUpperCase();
+            const key = String(t?.teamId || '').toUpperCase();
+            if (!key) return;
             const existing = map.get(key);
             map.set(key, existing ? { ...existing, ...t, checkedIn: Boolean(t.checkedIn || existing.checkedIn) } : t);
           });
@@ -1619,8 +1621,8 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
         } else if (liveMatches.length > 1) {
           setTeams((prev) => {
             const map = new Map<string, TeamTicket>();
-            prev.forEach((t) => map.set(t.teamId.toUpperCase(), t));
-            liveMatches.forEach((t) => map.set(t.teamId.toUpperCase(), t));
+            prev.forEach((t) => { const k = String(t?.teamId || '').toUpperCase(); if (k) map.set(k, t); });
+            liveMatches.forEach((t) => { const k = String(t?.teamId || '').toUpperCase(); if (k) map.set(k, t); });
             return Array.from(map.values());
           });
           setActiveTab('all');
@@ -1684,6 +1686,7 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
+    URL.revokeObjectURL(url);
   };
 
   // Copy Email List of Present Delegates
@@ -2875,7 +2878,7 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
                   <ProblemStatementTrackerPanel
                     teams={teams}
                     isMainAdmin={isChiefAdmin}
-                    actorEmail={session?.email || organizerName || PRIMARY_ADMIN_EMAIL}
+                    actorEmail={session?.email || ''}
                     onRefreshTeams={(fresh) => {
                       setTeams((prev) => {
                         const map = new Map<string, TeamTicket>();
@@ -2902,7 +2905,7 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
                     teams={teams}
                     canEvaluate={canEditJudging}
                     isMainAdmin={isChiefAdmin}
-                    actorEmail={session?.email || organizerName || PRIMARY_ADMIN_EMAIL}
+                    actorEmail={session?.email || ''}
                     onEvaluateTeam={(team) => {
                       setFocusEvalTeamId(team.teamId);
                       setActiveTab('judging');
@@ -2935,7 +2938,7 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
                     judgeEmail={
                       isChiefAdmin
                         ? PRIMARY_ADMIN_EMAIL
-                        : session?.email || organizerName || PRIMARY_ADMIN_EMAIL
+                        : session?.email || ''
                     }
                     judgeName={session?.name || organizerName}
                     canEditScores={canEditJudging}
@@ -2971,7 +2974,7 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
                 <div className="mb-6">
                   <OrganizerAnalyticsHub
                     teams={teams}
-                    organizerEmail={session?.email || organizerName || PRIMARY_ADMIN_EMAIL}
+                    organizerEmail={session?.email || ''}
                   />
                 </div>
               )}
@@ -3018,7 +3021,7 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
                       isPrimaryAdmin(organizerName) ||
                       organizerName.toLowerCase().includes('kandukuri jagan')
                         ? PRIMARY_ADMIN_EMAIL
-                        : session?.email || organizerName
+                        : session?.email || ''
                     }
                   />
                 </div>
@@ -3032,7 +3035,7 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
                       isPrimaryAdmin(organizerName) ||
                       organizerName.toLowerCase().includes('kandukuri jagan')
                         ? PRIMARY_ADMIN_EMAIL
-                        : session?.email || organizerName
+                        : session?.email || ''
                     }
                     teams={teams}
                     onTeamProblemStatementUnlocked={(teamId) => {
@@ -4191,21 +4194,21 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
                   selectedTeam.submissionSummary) && (
                   <div className="pt-2 border-t border-indigo-500/20 space-y-1.5">
                     <div className="flex flex-wrap gap-2">
-                      {selectedTeam.submissionRepoUrl && (
+                      {selectedTeam.submissionRepoUrl && /^https?:\/\//i.test(selectedTeam.submissionRepoUrl.trim()) && (
                         <a
-                          href={selectedTeam.submissionRepoUrl}
+                          href={selectedTeam.submissionRepoUrl.trim()}
                           target="_blank"
-                          rel="noreferrer"
+                          rel="noopener noreferrer"
                           className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-stone-900 border border-stone-700 text-cyan-300 hover:border-cyan-500/50"
                         >
                           <GitBranch className="w-3 h-3" /> GitHub Repo
                         </a>
                       )}
-                      {selectedTeam.submissionDemoUrl && (
+                      {selectedTeam.submissionDemoUrl && /^https?:\/\//i.test(selectedTeam.submissionDemoUrl.trim()) && (
                         <a
-                          href={selectedTeam.submissionDemoUrl}
+                          href={selectedTeam.submissionDemoUrl.trim()}
                           target="_blank"
-                          rel="noreferrer"
+                          rel="noopener noreferrer"
                           className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-stone-900 border border-stone-700 text-emerald-300 hover:border-emerald-500/50"
                         >
                           <Globe className="w-3 h-3" /> Live Demo

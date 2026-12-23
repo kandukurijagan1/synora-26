@@ -163,8 +163,8 @@ export function getRoundEligibleTeams(
   if (!meta || !meta.shortlistedTeamIds || meta.shortlistedTeamIds.length === 0) {
     return base;
   }
-  const set = new Set(meta.shortlistedTeamIds.map((id) => id.toUpperCase()));
-  return base.filter((t) => set.has(t.teamId.toUpperCase()));
+  const set = new Set(meta.shortlistedTeamIds.map((id) => String(id || '').toUpperCase()).filter(Boolean));
+  return base.filter((t) => set.has(String(t?.teamId || '').toUpperCase()));
 }
 
 export function round1Dec(val: number): number {

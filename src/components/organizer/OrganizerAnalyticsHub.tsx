@@ -215,10 +215,17 @@ export const OrganizerAnalyticsHub: React.FC<OrganizerAnalyticsHubProps> = ({
         s ? s.totalScore : '',
         t.certificateStatus || 'pending',
       ]
-        .map((v) => `"${String(v).replace(/"/g, '""')}"`)
+        .map((v) => {
+          const raw = String(v ?? '');
+          const safe = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+          return `"${safe.replace(/"/g, '""')}"`;
+        })
         .join(',');
     });
-    const csv = [headers.join(','), ...rows].join('\n');
+    const csv = [
+      headers.map((h) => `"${String(h).replace(/"/g, '""')}"`).join(','),
+      ...rows,
+    ].join('\r\n');
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
