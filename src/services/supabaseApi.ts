@@ -206,8 +206,11 @@ export async function registerTeamInSupabase(
     total_fee: form.totalFee,
     txn_id: form.txnId ?? null,
     internal_reg_no: form.internalRegNo ?? null,
-    payment_screenshot_base64: receiptUrl ? null : form.paymentScreenshotBase64 ?? null,
-    college_id_card_base64: idCardUrl ? null : form.collegeIdCardBase64 ?? null,
+    // Keep public.teams ultra-slim: never write inline Base64 on initial INSERT.
+    // Docs upload directly to private Storage (or Edge Function) right after commit;
+    // Base64 is only persisted as a last-resort fallback if Storage upload fails.
+    payment_screenshot_base64: null,
+    college_id_card_base64: null,
     college_id_card_name: form.collegeIdCardName ?? null,
   };
 
@@ -271,12 +274,14 @@ export async function registerTeamInSupabase(
     return { success: false, message: rawMsg };
   }
 
-  // If direct private-bucket upload was blocked by strict RLS, finish securely via Edge Function
+  // If direct private-bucket upload was blocked by strict RLS, finish securely via Edge Function.
+  // Only store Base64 inline on `teams` as a rare last-resort fallback when Storage fails.
   for (const pending of pendingUploads) {
+    let uploadedOk = false;
     try {
       const mimeMatch = pending.dataUrl.match(/^data:(.*?);/);
       const mimeType = mimeMatch?.[1] || 'image/jpeg';
-      await supabase.functions.invoke('upload-registration-doc', {
+      const upRes = await supabase.functions.invoke('upload-registration-doc', {
         body: {
           teamId,
           teamPassword: generatedPwd,
@@ -286,8 +291,20 @@ export async function registerTeamInSupabase(
           base64Data: pending.dataUrl,
         },
       });
+      uploadedOk = !upRes.error && Boolean((upRes.data as { ok?: boolean } | null)?.ok);
     } catch {
-      // Base64 fallback already stored on the inserted row
+      uploadedOk = false;
+    }
+    if (!uploadedOk) {
+      try {
+        const fallbackPayload =
+          pending.docType === 'receipt'
+            ? { payment_screenshot_base64: pending.dataUrl }
+            : { college_id_card_base64: pending.dataUrl };
+        await supabase.from('teams').update(fallbackPayload).eq('team_id', teamId);
+      } catch {
+        // Apps Script Drive backup still holds the uploaded document
+      }
     }
   }
 
@@ -706,19 +723,19 @@ const TEAM_LIST_COLUMNS_WITH_ADDON = [
   'addon_fee_amount',
   'addon_txn_id',
   'addon_payment_screenshot_url',
-  'payment_history',
 ].join(',');
 
 const TEAM_DETAIL_COLUMNS_NO_BLOBS = [
   TEAM_LIST_COLUMNS_WITH_ADDON,
+  'payment_history',
   'member_details',
 ].join(',');
 
-// High-speed 12s SWR micro-cache + in-flight request deduplication for roster reads
+// High-speed 30s SWR micro-cache + in-flight request deduplication for ultra-low teams egress
 let teamsCacheData: TeamTicket[] | null = null;
 let teamsCacheTs = 0;
 let teamsInFlight: Promise<TeamTicket[]> | null = null;
-const TEAMS_CACHE_TTL_MS = 12_000;
+const TEAMS_CACHE_TTL_MS = 30_000;
 
 export function invalidateTeamsCache(): void {
   teamsCacheData = null;

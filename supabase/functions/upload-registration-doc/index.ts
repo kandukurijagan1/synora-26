@@ -46,7 +46,9 @@ function buildCorsHeaders(req: Request): Record<string, string> {
 }
 
 const RATE_WINDOW_SECONDS = 60;
-const RATE_MAX_PER_IP = 10;
+// Campus Wi-Fi friendly IP ceiling (many legitimate students share 1 NAT IP)
+// while keeping strict per-team limit (10/min) and bcrypt/JWT ownership checks.
+const RATE_MAX_PER_IP = 120;
 const RATE_MAX_PER_TEAM = 10;
 
 async function sha256Hex(value: string): Promise<string> {

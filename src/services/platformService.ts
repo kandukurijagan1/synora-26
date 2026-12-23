@@ -191,7 +191,7 @@ function createTtlCache<T>(ttlMs: number) {
   };
 }
 
-const eventConfigCache = createTtlCache<EventConfig>(60_000);
+const eventConfigCache = createTtlCache<EventConfig>(120_000);
 const problemStatementsCache = createTtlCache<ProblemStatementItem[]>(60_000);
 const psUsageCache = createTtlCache<Record<string, number>>(15_000);
 const rubricsCache = createTtlCache<JudgingRubricItem[]>(60_000);

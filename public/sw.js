@@ -1,4 +1,4 @@
-const CACHE_NAME = 'crispr26-pwa-v2';
+const CACHE_NAME = 'crispr26-pwa-v3';
 const STATIC_ASSETS = [
   './',
   './index.html',

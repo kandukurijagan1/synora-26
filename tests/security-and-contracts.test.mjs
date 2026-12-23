@@ -1079,3 +1079,41 @@ test('Code.gs handleRegistration VM tests: blocks direct POSTs when closed, forc
   assert.match(openRes.body.teamId, /^SYN26-[23456789ABCDEFGHJKLMNPQRSTUVWXYZ]{4}-[23456789ABCDEFGHJKLMNPQRSTUVWXYZ]{4}$/);
   assert.equal(openRes.appendedRows.length, 1);
 });
+
+test('Migration 023, compact public assets, zero-blob teams insert, and campus-Wi-Fi rate limits minimize data usage', () => {
+  const m23 = readText('supabase/migrations/023_ultra_low_data_and_campus_wifi.sql');
+  assert.match(m23, /set payment_screenshot_base64 = null/i);
+  assert.match(m23, /set college_id_card_base64 = null/i);
+  assert.match(m23, /'pass_global:all',\s*3000,\s*60/);
+  assert.match(m23, /'pass_ip:' \|\| v_ip,\s*600,\s*60/);
+  assert.match(m23, /'pass_q:' \|\| v_upper,\s*15,\s*60/);
+  assert.match(m23, /get_teams_compact_summary/);
+  assert.match(m23, /set search_path = pg_catalog, public, pg_temp/i);
+  assert.doesNotMatch(
+    m23,
+    /pg_catalog\.(coalesce|nullif|greatest|least|cast|extract|substring|position|trim|overlay)\s*\(/i
+  );
+
+  const edge = readText('supabase/functions/upload-registration-doc/index.ts');
+  assert.match(edge, /const RATE_MAX_PER_IP = 120;/);
+  assert.match(edge, /const RATE_MAX_PER_TEAM = 10;/);
+
+  const sbApi = readText('src/services/supabaseApi.ts');
+  assert.match(sbApi, /payment_screenshot_base64:\s*null/);
+  assert.match(sbApi, /college_id_card_base64:\s*null/);
+  assert.match(sbApi, /const TEAMS_CACHE_TTL_MS = 30_000;/);
+  const listWithAddonBlock = sbApi.slice(
+    sbApi.indexOf('const TEAM_LIST_COLUMNS_WITH_ADDON ='),
+    sbApi.indexOf('const TEAM_DETAIL_COLUMNS_NO_BLOBS =')
+  );
+  assert.doesNotMatch(listWithAddonBlock, /payment_history/);
+
+  const regSrc = readText('src/components/home/RegistrationSection.tsx');
+  assert.match(regSrc, /const pollDelay = 60000 \+/);
+
+  // Optimized static assets stay ultra-compact while keeping crisp dimensions
+  assert.ok(fs.statSync(path.join(ROOT, 'public/certificate-template.png')).size < 800 * 1024);
+  assert.ok(fs.statSync(path.join(ROOT, 'public/logo.jpg')).size < 60 * 1024);
+  assert.ok(fs.statSync(path.join(ROOT, 'public/favicon.ico')).size < 25 * 1024);
+  assert.ok(fs.statSync(path.join(ROOT, 'public/indusind_qr.png')).size < 20 * 1024);
+});

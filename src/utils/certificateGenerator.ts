@@ -36,7 +36,7 @@ export const CERTIFICATE_LAYOUT = {
 
 const SERIF_FONT = 'Georgia, "Times New Roman", Times, serif';
 const DEFAULT_TEMPLATE_PATH = './certificate-template.png';
-const DEFAULT_TEMPLATE_CACHE_BUST = './certificate-template.png?v=300dpi';
+const DEFAULT_TEMPLATE_CACHE_BUST = './certificate-template.png?v=300dpi-opt1';
 
 // In-memory cache so the 2.8 MB 300 DPI template is decoded ONCE per session instead of once per attendee
 const templateImageCache = new Map<string, Promise<HTMLImageElement>>();

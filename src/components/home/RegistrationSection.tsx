@@ -361,9 +361,10 @@ export const RegistrationSection: React.FC<RegistrationSectionProps> = ({
 
     window.addEventListener('synora-event-config-updated', onConfigUpdated);
     document.addEventListener('visibilitychange', onVis);
+    const pollDelay = 60000 + Math.floor(Math.random() * 15000);
     const poll = setInterval(() => {
       if (!document.hidden) runSync(true);
-    }, 30000);
+    }, pollDelay);
 
     return () => {
       active = false;
@@ -564,7 +565,7 @@ export const RegistrationSection: React.FC<RegistrationSectionProps> = ({
       const img = new Image();
       img.onload = () => {
         const canvas = document.createElement('canvas');
-        const maxDim = 1000;
+        const maxDim = 720;
         let w = img.width;
         let h = img.height;
         if (w > maxDim || h > maxDim) {
@@ -581,7 +582,7 @@ export const RegistrationSection: React.FC<RegistrationSectionProps> = ({
         const ctx = canvas.getContext('2d');
         if (ctx) {
           ctx.drawImage(img, 0, 0, w, h);
-          const compressed = canvas.toDataURL('image/jpeg', 0.72);
+          const compressed = canvas.toDataURL('image/jpeg', 0.56);
           const safeName = file.name.replace(/\.[^.]+$/, '') + '.jpg';
           onDone(safeName, compressed, 'image/jpeg');
         } else {
@@ -824,7 +825,7 @@ export const RegistrationSection: React.FC<RegistrationSectionProps> = ({
       const img = new Image();
       img.onload = () => {
         const canvas = document.createElement('canvas');
-        const maxDim = 800;
+        const maxDim = 720;
         let w = img.width;
         let h = img.height;
 
@@ -843,7 +844,7 @@ export const RegistrationSection: React.FC<RegistrationSectionProps> = ({
         const ctx = canvas.getContext('2d');
         if (ctx) {
           ctx.drawImage(img, 0, 0, w, h);
-          const compressedDataUrl = canvas.toDataURL('image/jpeg', 0.55);
+          const compressedDataUrl = canvas.toDataURL('image/jpeg', 0.5);
           setPaymentScreenshotBase64(compressedDataUrl);
         } else {
           setPaymentScreenshotBase64(event.target?.result as string);
@@ -879,7 +880,7 @@ export const RegistrationSection: React.FC<RegistrationSectionProps> = ({
       const img = new Image();
       img.onload = () => {
         const canvas = document.createElement('canvas');
-        const maxDim = 800;
+        const maxDim = 720;
         let w = img.width;
         let h = img.height;
 
@@ -898,7 +899,7 @@ export const RegistrationSection: React.FC<RegistrationSectionProps> = ({
         const ctx = canvas.getContext('2d');
         if (ctx) {
           ctx.drawImage(img, 0, 0, w, h);
-          const compressedDataUrl = canvas.toDataURL('image/jpeg', 0.55);
+          const compressedDataUrl = canvas.toDataURL('image/jpeg', 0.5);
           setCollegeIdCardBase64(compressedDataUrl);
         } else {
           setCollegeIdCardBase64(event.target?.result as string);

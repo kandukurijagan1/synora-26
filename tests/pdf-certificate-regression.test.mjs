@@ -129,7 +129,7 @@ test('certificateGenerator.ts preserves native 300 DPI template quality and alig
   assert.match(src, /CERTIFICATE_EMAIL_JPEG_QUALITY = 0\.85/);
   assert.match(src, /compression:\s*'STORE'/);
   assert.match(src, /templateImageCache/);
-  // Service worker must NOT serve stale v1 cached certificate
+  // Service worker must NOT serve stale v1/v2 cached assets
   const sw = fs.readFileSync('public/sw.js', 'utf8');
-  assert.match(sw, /crispr26-pwa-v2/);
+  assert.match(sw, /crispr26-pwa-v([3-9]|\d{2,})/);
 });
