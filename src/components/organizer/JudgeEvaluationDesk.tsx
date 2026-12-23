@@ -15,7 +15,7 @@ import {
   Plus,
   Sparkles,
 } from 'lucide-react';
-import { JudgingRubricItem, TeamTicket } from '../../types';
+import { EvaluationRoundId, JudgingRubricItem, TeamTicket } from '../../types';
 import { JudgeScoreEntry, upsertSingleJudgeScore } from '../../services/supabaseApi';
 import { DEFAULT_JUDGING_RUBRICS, fetchJudgingRubrics } from '../../services/platformService';
 
@@ -24,6 +24,9 @@ interface JudgeEvaluationDeskProps {
   allEntries: JudgeScoreEntry[];
   judgeEmail: string;
   judgeName?: string;
+  roundId?: EvaluationRoundId;
+  roundLabel?: string;
+  roundSubtitle?: string;
   focusTeamId?: string | null;
   onClearFocusTeam?: () => void;
   onScoreSaved: (entry: JudgeScoreEntry) => void;
@@ -65,6 +68,9 @@ export const JudgeEvaluationDesk: React.FC<JudgeEvaluationDeskProps> = ({
   allEntries,
   judgeEmail,
   judgeName,
+  roundId = 'round1',
+  roundLabel = 'Round 1',
+  roundSubtitle = 'Ideation & Screening',
   focusTeamId,
   onClearFocusTeam,
   onScoreSaved,
@@ -87,7 +93,7 @@ export const JudgeEvaluationDesk: React.FC<JudgeEvaluationDeskProps> = ({
   const [confirmOutlier, setConfirmOutlier] = useState(false);
   const [rubrics, setRubrics] = useState<JudgingRubricItem[]>(DEFAULT_JUDGING_RUBRICS);
 
-  const getDraftStorageKey = (teamId: string) => `synora_eval_draft_v1:${cleanJudgeEmail}:${teamId}`;
+  const getDraftStorageKey = (teamId: string) => `synora_eval_draft_v1:${cleanJudgeEmail}:${roundId}:${teamId}`;
 
   const saveDraftLocal = (teamId: string, next: DraftState) => {
     try {
@@ -150,15 +156,16 @@ export const JudgeEvaluationDesk: React.FC<JudgeEvaluationDeskProps> = ({
   const myScoresMap = useMemo(() => {
     const map: Record<string, JudgeScoreEntry> = {};
     allEntries.forEach((e) => {
-      if (e.judgeEmail.toLowerCase() === cleanJudgeEmail) {
+      if (e.judgeEmail.toLowerCase() === cleanJudgeEmail && (e.round || 'round1') === roundId) {
         map[e.teamId] = e;
       }
     });
     return map;
-  }, [allEntries, cleanJudgeEmail]);
+  }, [allEntries, cleanJudgeEmail, roundId]);
 
   const eligibleTeams = useMemo(
-    () => teams.filter((t) => Boolean(t.checkedIn && t.problemStatementLocked)),
+    () =>
+      teams.filter((t) => Boolean(t.checkedIn && t.problemStatementLocked)),
     [teams]
   );
 
@@ -286,6 +293,7 @@ export const JudgeEvaluationDesk: React.FC<JudgeEvaluationDeskProps> = ({
       teamId: currentId,
       judgeEmail: cleanJudgeEmail,
       judgeName: judgeName || cleanJudgeEmail.split('@')[0],
+      round: roundId,
       innovation: clampField('innovation', draft.innovation),
       execution: clampField('execution', draft.execution),
       presentation: clampField('presentation', draft.presentation),
@@ -351,6 +359,9 @@ export const JudgeEvaluationDesk: React.FC<JudgeEvaluationDeskProps> = ({
             <div>
               <h3 className="text-white font-semibold flex flex-wrap items-center gap-2">
                 <span>Personal Judge Evaluation Sheet</span>
+                <span className="text-[11px] px-2 py-0.5 rounded-full bg-purple-500/20 text-purple-200 border border-purple-400/40 font-semibold">
+                  {roundLabel} · {roundSubtitle}
+                </span>
                 <span className="text-[11px] px-2 py-0.5 rounded-full bg-cyan-500/15 text-cyan-300 border border-cyan-500/30 font-mono">
                   {progressPct}% Done
                 </span>
@@ -592,6 +603,9 @@ export const JudgeEvaluationDesk: React.FC<JudgeEvaluationDeskProps> = ({
               <div className="min-w-0">
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="font-mono text-xs text-cyan-300">{editingTeam.teamId}</span>
+                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-purple-500/20 text-purple-200 border border-purple-400/40">
+                    {roundLabel}
+                  </span>
                   <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${grade.className}`}>
                     {grade.label}
                   </span>

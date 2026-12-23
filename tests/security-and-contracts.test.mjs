@@ -1196,3 +1196,132 @@ test('Dynamic Multi-Judge Panel Matrix auto-generates N judge sections, columns,
   assert.match(wrapSrc, /fetchAccessList/);
   assert.match(wrapSrc, /Panel Matrix/);
 });
+
+test('Customizable N-round evaluation system supports 1-10 dynamic rounds (2/3/4+), weights, shortlists, and zero-downtime fallbacks', async () => {
+  const m25 = readText('supabase/migrations/025_three_round_evaluation.sql');
+  assert.match(m25, /multi_judge_scores_team_judge_round_key/);
+  assert.match(m25, /unique \(team_id, judge_email, round\)/i);
+  assert.match(m25, /chk_multi_judge_round/);
+  assert.match(m25, /\^round\[1-9\]\[0-9\]\*\$/);
+  assert.match(m25, /evaluation_rounds_json/);
+  assert.match(m25, /idx_multi_judge_round_team_email/);
+  assert.match(m25, /roundAverages/);
+  assert.match(m25, /set search_path = pg_catalog, public, pg_temp/i);
+  assert.doesNotMatch(
+    m25,
+    /pg_catalog\.(coalesce|nullif|greatest|least|cast|extract|substring|position|trim|overlay)\s*\(/i
+  );
+
+  const helperSrc = readText('src/utils/evaluationRounds.ts');
+  assert.match(helperSrc, /MAX_EVALUATION_ROUNDS = 10/);
+  assert.match(helperSrc, /createNextRound/);
+  assert.match(helperSrc, /rebalanceRoundWeights/);
+  assert.match(helperSrc, /computeMultiRoundCumulative/);
+  assert.match(helperSrc, /getRoundEligibleTeams/);
+  assert.match(helperSrc, /normalizeEvaluationRound/);
+
+  // Verify dynamic math invariants using real TypeScript transpilation (2-round & 4-round)
+  const tsMod = await import('typescript');
+  const transpiled = tsMod.default.transpileModule(
+    helperSrc.replace(/^import[\s\S]*?;\s*/gm, '').replace(/\bexport\s+/g, ''),
+    { compilerOptions: { module: tsMod.default.ModuleKind.None, target: tsMod.default.ScriptTarget.ES2020 } }
+  ).outputText;
+  const ctx = {};
+  vm.createContext(ctx);
+  vm.runInContext(
+    `${transpiled}\nthis.__out = { createNextRound, rebalanceRoundWeights, normalizeEvaluationRounds, computeMultiRoundCumulative, getRoundEligibleTeams };`,
+    ctx
+  );
+  const {
+    createNextRound,
+    rebalanceRoundWeights,
+    normalizeEvaluationRounds,
+    computeMultiRoundCumulative,
+    getRoundEligibleTeams,
+  } = ctx.__out;
+
+  // 2-round custom event -> auto-balance 50 / 50
+  const twoRounds = rebalanceRoundWeights(normalizeEvaluationRounds([
+    { id: 'round1', label: 'Screening', subtitle: 'Ideas', weight: 10 },
+    { id: 'round2', label: 'Finale', subtitle: 'Pitch', weight: 90 },
+  ]));
+  assert.equal(twoRounds.length, 2);
+  assert.equal(JSON.stringify(twoRounds.map((r) => r.weight)), JSON.stringify([50, 50]));
+  const twoCum = computeMultiRoundCumulative(
+    [
+      { round: 'round1', totalScore: 80 },
+      { round: 'round2', totalScore: 100 },
+    ],
+    twoRounds
+  );
+  assert.equal(twoCum.weightedNormalized, 90);
+  assert.equal(twoCum.weightedStrict, 90);
+
+  // 4-round custom event -> add round4 -> auto-balance 25/25/25/25
+  const three = normalizeEvaluationRounds([]);
+  assert.equal(three.length, 3);
+  const four = rebalanceRoundWeights([...three, createNextRound(three)]);
+  assert.equal(four.length, 4);
+  assert.equal(four[3].id, 'round4');
+  assert.equal(JSON.stringify(four.map((r) => r.weight)), JSON.stringify([25, 25, 25, 25]));
+  const fourCum = computeMultiRoundCumulative(
+    [
+      { round: 'round1', totalScore: 60 },
+      { round: 'round2', totalScore: 80 },
+      { round: 'round3', totalScore: 90 },
+      { round: 'round4', totalScore: 90 },
+    ],
+    four
+  );
+  assert.equal(fourCum.weightedNormalized, 80);
+  assert.equal(fourCum.scoredRoundCount, 4);
+
+  // Shortlist filtering works on dynamic Round 4
+  const fourWithShortlist = four.map((r) =>
+    r.id === 'round4' ? { ...r, shortlistedTeamIds: ['SYN26-AAA1-BBB2'] } : r
+  );
+  const sampleTeams = [
+    { teamId: 'SYN26-AAA1-BBB2', checkedIn: true, problemStatementLocked: true },
+    { teamId: 'SYN26-CCC3-DDD4', checkedIn: true, problemStatementLocked: true },
+  ];
+  assert.equal(getRoundEligibleTeams(sampleTeams, 'round1', fourWithShortlist).length, 2);
+  assert.equal(
+    JSON.stringify(getRoundEligibleTeams(sampleTeams, 'round4', fourWithShortlist).map((t) => t.teamId)),
+    JSON.stringify(['SYN26-AAA1-BBB2'])
+  );
+
+  const sbApi = readText('src/services/supabaseApi.ts');
+  assert.match(sbApi, /onConflict: 'team_id,judge_email,round'/);
+  assert.match(sbApi, /Migration 025/);
+
+  const platSrc = readText('src/services/platformService.ts');
+  assert.match(platSrc, /evaluation_rounds_json/);
+  assert.match(platSrc, /roundAverages/);
+
+  const deskSrc = readText('src/components/organizer/JudgeEvaluationDesk.tsx');
+  assert.match(deskSrc, /synora_eval_draft_v1:\$\{cleanJudgeEmail\}:\$\{roundId\}:\$\{teamId\}/);
+  assert.match(deskSrc, /round: roundId/);
+
+  const matrixSrc = readText('src/components/organizer/MultiJudgePanelMatrix.tsx');
+  assert.match(matrixSrc, /onToggleNextShortlist/);
+  assert.match(matrixSrc, /\{roundLabel\} · Judge \{slot\.index\} Section/);
+
+  const wrapSrc = readText('src/components/organizer/JudgingLeaderboard.tsx');
+  assert.match(wrapSrc, /Customize Rounds/);
+  assert.match(wrapSrc, /Add Round/);
+  assert.match(wrapSrc, /Auto-Balance 100%/);
+  assert.match(wrapSrc, /Final \{rounds\.length\}-Round Total/);
+  assert.match(wrapSrc, /handlePromoteTopN/);
+
+  const boardSrc = readText('src/components/organizer/LeaderboardDashboard.tsx');
+  assert.match(boardSrc, /Final \$\{activeRounds\.length\}-Round Weighted Leaderboard/);
+  assert.match(boardSrc, /Weighted Strict \(All \$\{activeRounds\.length\} Rounds\)/);
+  assert.match(boardSrc, /FINALIST/);
+
+  const stageSrc = readText('src/components/stage/StageLeaderboardView.tsx');
+  assert.match(stageSrc, /getRoundShortLabel/);
+  assert.match(stageSrc, /getRoundDisplayName/);
+
+  const cfgSrc = readText('src/components/organizer/EventConfigManager.tsx');
+  assert.match(cfgSrc, /normalizeEvaluationRounds\(config\.evaluationRounds\)/);
+});

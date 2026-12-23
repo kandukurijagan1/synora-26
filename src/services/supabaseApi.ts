@@ -2187,12 +2187,21 @@ export async function unlockProblemStatement(
 
 
 // ============================================================================
-// MULTI-JUDGE EVALUATIONS & AGGREGATED LEADERBOARD
+// MULTI-JUDGE EVALUATIONS & AGGREGATED LEADERBOARD (DYNAMIC N-ROUND SUPPORT)
 // ============================================================================
+export type JudgeRoundId = `round${number}`;
+
+function normalizeJudgeRound(raw?: string | null): JudgeRoundId {
+  const clean = String(raw || '').trim().toLowerCase();
+  const match = clean.match(/^(?:round|r)[-_]?([1-9]\d*)$/);
+  return `round${match ? Number(match[1]) : 1}` as JudgeRoundId;
+}
+
 export interface JudgeScoreEntry {
   teamId: string;
   judgeEmail: string;
   judgeName?: string;
+  round: JudgeRoundId;
   innovation: number;
   execution: number;
   presentation: number;
@@ -2208,8 +2217,11 @@ function mapMultiJudgeRow(row: any): JudgeScoreEntry {
   const execution = Number(row.execution ?? 0);
   const presentation = Number(row.presentation ?? 0);
   const impact = Number(row.impact ?? 0);
-  const key = `${String(row.team_id || '').toUpperCase()}::${String(row.judge_email || '').toLowerCase()}`;
-  const override = getScoreLockOverrides()[key];
+  const round = normalizeJudgeRound(row.round);
+  const key = `${String(row.team_id || '').toUpperCase()}::${String(row.judge_email || '').toLowerCase()}::${round}`;
+  const legacyKey = `${String(row.team_id || '').toUpperCase()}::${String(row.judge_email || '').toLowerCase()}`;
+  const overrides = getScoreLockOverrides();
+  const override = overrides[key] ?? (round === 'round1' ? overrides[legacyKey] : undefined);
   const locked =
     typeof row.locked === 'boolean'
       ? row.locked
@@ -2221,6 +2233,7 @@ function mapMultiJudgeRow(row: any): JudgeScoreEntry {
     teamId: row.team_id,
     judgeEmail: (row.judge_email || '').toLowerCase(),
     judgeName: row.judge_name ?? undefined,
+    round,
     innovation,
     execution,
     presentation,
@@ -2253,6 +2266,7 @@ export async function fetchAllMultiJudgeScores(): Promise<JudgeScoreEntry[]> {
     .map((s) => ({
       teamId: s.teamId,
       judgeEmail: (s.judgeEmail || 'judge@synora.org').toLowerCase(),
+      round: 'round1' as JudgeRoundId,
       innovation: s.innovation,
       execution: s.execution,
       presentation: s.presentation,
@@ -2286,27 +2300,31 @@ async function syncAggregatedScoreToLegacy(teamId: string): Promise<void> {
     presentation: avg('presentation'),
     impact: avg('impact'),
     judge_email: `${n} Judge(s)`,
-    remarks: `Aggregated from ${n} judge evaluation(s)`,
+    remarks: `Aggregated from ${n} evaluation(s) across rounds`,
     updated_at: new Date().toISOString(),
   });
 }
 
 export async function upsertSingleJudgeScore(
-  entry: Omit<JudgeScoreEntry, 'totalScore' | 'updatedAt' | 'locked'>
+  entry: Omit<JudgeScoreEntry, 'totalScore' | 'updatedAt' | 'locked' | 'round'> & {
+    round?: JudgeRoundId;
+  }
 ): Promise<{ ok: boolean; entry?: JudgeScoreEntry; message?: string }> {
   if (!isSupabaseConfigured || !supabase) {
     return { ok: false, message: 'Supabase is not configured.' };
   }
 
   const cleanEmail = entry.judgeEmail.trim().toLowerCase();
-  const lockKey = `${entry.teamId.toUpperCase()}::${cleanEmail}`;
+  const round = normalizeJudgeRound(entry.round);
+  const lockKey = `${entry.teamId.toUpperCase()}::${cleanEmail}::${round}`;
 
-  // Check if this judge already submitted & locked marks for this team
+  // Check if this judge already submitted & locked marks for this team in this round
   const existingRes = await supabase
     .from('multi_judge_scores')
     .select('*')
     .eq('team_id', entry.teamId)
     .eq('judge_email', cleanEmail)
+    .in('round', round === 'round1' ? ['round1', 'finals'] : [round])
     .maybeSingle();
 
   if (existingRes.error && existingRes.error.message.toLowerCase().includes('multi_judge_scores')) {
@@ -2328,6 +2346,7 @@ export async function upsertSingleJudgeScore(
       entry: {
         ...legacyRes.score,
         judgeName: entry.judgeName,
+        round,
       },
     };
   }
@@ -2337,31 +2356,52 @@ export async function upsertSingleJudgeScore(
     if (mapped.locked) {
       return {
         ok: false,
-        message: `Your evaluation for ${entry.teamId} is already locked. Only ${PRIMARY_ADMIN_EMAIL} can grant edit permission.`,
+        message: `Your ${round.toUpperCase()} evaluation for ${entry.teamId} is already locked. Only ${PRIMARY_ADMIN_EMAIL} can grant edit permission.`,
       };
     }
   }
 
   const now = new Date().toISOString();
-  const { data, error } = await supabase
+  const payload = {
+    team_id: entry.teamId,
+    judge_email: cleanEmail,
+    judge_name: entry.judgeName ?? cleanEmail.split('@')[0],
+    round,
+    innovation: entry.innovation,
+    execution: entry.execution,
+    presentation: entry.presentation,
+    impact: entry.impact,
+    remarks: entry.remarks ?? null,
+    locked: true,
+    updated_at: now,
+  };
+
+  let { data, error } = await supabase
     .from('multi_judge_scores')
-    .upsert(
-      {
-        team_id: entry.teamId,
-        judge_email: cleanEmail,
-        judge_name: entry.judgeName ?? cleanEmail.split('@')[0],
-        innovation: entry.innovation,
-        execution: entry.execution,
-        presentation: entry.presentation,
-        impact: entry.impact,
-        remarks: entry.remarks ?? null,
-        locked: true,
-        updated_at: now,
-      },
-      { onConflict: 'team_id,judge_email' }
-    )
+    .upsert(payload, { onConflict: 'team_id,judge_email,round' })
     .select('*')
     .maybeSingle();
+
+  // Safe fallback before Migration 025 replaces unique(team_id,judge_email)
+  if (
+    error &&
+    /no unique or exclusion constraint|42p10|on conflict/i.test(error.message)
+  ) {
+    if (round !== 'round1') {
+      return {
+        ok: false,
+        message:
+          'Multi-round database upgrade (Migration 025) must be applied before saving Round 2 or Round 3 scores separately.',
+      };
+    }
+    const retry = await supabase
+      .from('multi_judge_scores')
+      .upsert(payload, { onConflict: 'team_id,judge_email' })
+      .select('*')
+      .maybeSingle();
+    data = retry.data;
+    error = retry.error;
+  }
 
   if (error) return { ok: false, message: error.message };
 
@@ -2373,6 +2413,7 @@ export async function upsertSingleJudgeScore(
     : {
         ...entry,
         judgeEmail: cleanEmail,
+        round,
         totalScore: entry.innovation + entry.execution + entry.presentation + entry.impact,
         locked: true,
         updatedAt: now,
@@ -2384,7 +2425,8 @@ export async function upsertSingleJudgeScore(
 export async function unlockSingleJudgeScore(
   actorEmail: string,
   teamId: string,
-  targetJudgeEmail: string
+  targetJudgeEmail: string,
+  round: JudgeRoundId = 'round1'
 ): Promise<{ ok: boolean; message: string }> {
   if (!isPrimaryAdmin(actorEmail)) {
     return {
@@ -2397,14 +2439,16 @@ export async function unlockSingleJudgeScore(
   }
 
   const cleanJudge = targetJudgeEmail.trim().toLowerCase();
-  const lockKey = `${teamId.toUpperCase()}::${cleanJudge}`;
+  const cleanRound = normalizeJudgeRound(round);
+  const lockKey = `${teamId.toUpperCase()}::${cleanJudge}::${cleanRound}`;
   setScoreLockOverride(lockKey, false);
 
   const { error } = await supabase
     .from('multi_judge_scores')
     .update({ locked: false })
     .eq('team_id', teamId)
-    .eq('judge_email', cleanJudge);
+    .eq('judge_email', cleanJudge)
+    .in('round', cleanRound === 'round1' ? ['round1', 'finals'] : [cleanRound]);
 
   if (error && error.message.toLowerCase().includes('multi_judge_scores')) {
     return await unlockJudgeScore(actorEmail, teamId);
@@ -2413,7 +2457,7 @@ export async function unlockSingleJudgeScore(
 
   return {
     ok: true,
-    message: `Unlocked marks for ${cleanJudge} on team ${teamId}.`,
+    message: `Unlocked ${cleanRound.toUpperCase()} marks for ${cleanJudge} on team ${teamId}.`,
   };
 }
 
@@ -2459,6 +2503,7 @@ export async function fetchMyJudgeScores(judgeEmail: string): Promise<JudgeScore
     .map((s) => ({
       teamId: s.teamId,
       judgeEmail: cleanEmail,
+      round: 'round1' as JudgeRoundId,
       innovation: s.innovation,
       execution: s.execution,
       presentation: s.presentation,

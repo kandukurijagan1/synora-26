@@ -18,6 +18,11 @@ import {
   FeedbackAnalyticsSnapshot,
   UserPing,
 } from '../types';
+import {
+  DEFAULT_EVALUATION_ROUNDS,
+  normalizeEvaluationRound,
+  normalizeEvaluationRounds,
+} from '../utils/evaluationRounds';
 import { isPrimaryAdmin, PRIMARY_ADMIN_EMAIL } from './supabaseApi';
 
 // ============================================================================
@@ -46,7 +51,8 @@ export const DEFAULT_EVENT_CONFIG: EventConfig = {
   leaderboardFrozen: false,
   certificateTemplateUrl: './certificate-template.png',
   whatsappGroupUrl: EVENT_DETAILS.whatsappGroupUrl,
-  activeRound: 'finals',
+  activeRound: 'round1',
+  evaluationRounds: DEFAULT_EVALUATION_ROUNDS,
   projectSubmissionEnabled: false,
   teamPortalEnabled: false,
   feedbackRequiredForCertificates: true,
@@ -239,7 +245,8 @@ function mapConfigRow(row: any): EventConfig {
         ? './certificate-template.png'
         : row.certificate_template_url,
     whatsappGroupUrl: row.whatsapp_group_url || DEFAULT_EVENT_CONFIG.whatsappGroupUrl,
-    activeRound: row.active_round || 'finals',
+    activeRound: normalizeEvaluationRound(row.active_round),
+    evaluationRounds: normalizeEvaluationRounds(row.evaluation_rounds_json),
     submissionDeadline: row.submission_deadline || '',
     projectSubmissionEnabled: Boolean(row.project_submission_enabled),
     teamPortalEnabled: Boolean(row.team_portal_enabled),
@@ -341,12 +348,21 @@ export async function fetchEventConfig(forceRefresh = false): Promise<EventConfi
     if (isSupabaseConfigured && supabase) {
       try {
         const fullCols =
-          'id, event_name, event_title, event_subtitle, institution, department, sponsor_full, venue, event_date, date_formatted, student_fee, faculty_fee, registration_open, registration_opens_at, registration_closes_at, max_teams, max_delegates, registration_lock_mode, registration_closed_message, leaderboard_frozen, certificate_template_url, whatsapp_group_url, active_round, submission_deadline, project_submission_enabled, team_portal_enabled, feedback_required_for_certificates, updated_at';
+          'id, event_name, event_title, event_subtitle, institution, department, sponsor_full, venue, event_date, date_formatted, student_fee, faculty_fee, registration_open, registration_opens_at, registration_closes_at, max_teams, max_delegates, registration_lock_mode, registration_closed_message, leaderboard_frozen, certificate_template_url, whatsapp_group_url, active_round, evaluation_rounds_json, submission_deadline, project_submission_enabled, team_portal_enabled, feedback_required_for_certificates, updated_at';
         let res = await supabase
           .from('event_config')
           .select(fullCols)
           .eq('id', 'default')
           .maybeSingle();
+        if (res.error && res.error.message.toLowerCase().includes('evaluation_rounds_json')) {
+          res = await supabase
+            .from('event_config')
+            .select(
+              'id, event_name, event_title, event_subtitle, institution, department, sponsor_full, venue, event_date, date_formatted, student_fee, faculty_fee, registration_open, registration_opens_at, registration_closes_at, max_teams, max_delegates, registration_lock_mode, registration_closed_message, leaderboard_frozen, certificate_template_url, whatsapp_group_url, active_round, submission_deadline, project_submission_enabled, team_portal_enabled, feedback_required_for_certificates, updated_at'
+            )
+            .eq('id', 'default')
+            .maybeSingle();
+        }
         if (res.error && res.error.message.toLowerCase().includes('registration_lock_mode')) {
           res = await supabase
             .from('event_config')
@@ -422,7 +438,8 @@ export async function saveEventConfig(
     leaderboard_frozen: config.leaderboardFrozen,
     certificate_template_url: config.certificateTemplateUrl,
     whatsapp_group_url: config.whatsappGroupUrl,
-    active_round: config.activeRound,
+    active_round: normalizeEvaluationRound(config.activeRound),
+    evaluation_rounds_json: normalizeEvaluationRounds(config.evaluationRounds),
     submission_deadline: config.submissionDeadline || '',
     project_submission_enabled: Boolean(config.projectSubmissionEnabled),
     team_portal_enabled: Boolean(config.teamPortalEnabled),
@@ -433,6 +450,13 @@ export async function saveEventConfig(
   let { error } = await supabase.from('event_config').upsert(basePayload);
   let missingPortalColumn = false;
   let missingToggleColumn = false;
+
+  if (error && error.message.toLowerCase().includes('evaluation_rounds_json')) {
+    const withoutRounds = { ...basePayload };
+    delete withoutRounds.evaluation_rounds_json;
+    const retryRounds = await supabase.from('event_config').upsert(withoutRounds);
+    error = retryRounds.error;
+  }
 
   if (
     error &&
@@ -652,6 +676,12 @@ export interface PublicLeaderboardEntry {
   problemStatement: string;
   judgeCount: number;
   avgScore: number;
+  overallScore?: number;
+  roundAverages?: Record<string, number | null>;
+  round1Avg?: number | null;
+  round2Avg?: number | null;
+  round3Avg?: number | null;
+  activeRound?: string;
 }
 
 export async function fetchPublicLeaderboard(
@@ -662,14 +692,40 @@ export async function fetchPublicLeaderboard(
     try {
       const { data, error } = await supabase!.rpc('get_public_leaderboard');
       if (error || !Array.isArray(data)) return [];
-      return data.map((row: any) => ({
-        teamId: String(row.teamId || ''),
-        teamName: String(row.teamName || ''),
-        college: String(row.college || ''),
-        problemStatement: String(row.problemStatement || ''),
-        judgeCount: Number(row.judgeCount || 0),
-        avgScore: Number(row.avgScore || 0),
-      }));
+      return data.map((row: any) => {
+        const roundAverages: Record<string, number | null> =
+          row.roundAverages && typeof row.roundAverages === 'object'
+            ? Object.fromEntries(
+                Object.entries(row.roundAverages).map(([k, v]) => [
+                  String(k),
+                  v != null ? Number(v) : null,
+                ])
+              )
+            : {};
+        if (roundAverages.round1 === undefined && row.round1Avg != null) {
+          roundAverages.round1 = Number(row.round1Avg);
+        }
+        if (roundAverages.round2 === undefined && row.round2Avg != null) {
+          roundAverages.round2 = Number(row.round2Avg);
+        }
+        if (roundAverages.round3 === undefined && row.round3Avg != null) {
+          roundAverages.round3 = Number(row.round3Avg);
+        }
+        return {
+          teamId: String(row.teamId || ''),
+          teamName: String(row.teamName || ''),
+          college: String(row.college || ''),
+          problemStatement: String(row.problemStatement || ''),
+          judgeCount: Number(row.judgeCount || 0),
+          avgScore: Number(row.avgScore ?? row.overallScore ?? 0),
+          overallScore: row.overallScore != null ? Number(row.overallScore) : Number(row.avgScore || 0),
+          roundAverages,
+          round1Avg: row.round1Avg != null ? Number(row.round1Avg) : null,
+          round2Avg: row.round2Avg != null ? Number(row.round2Avg) : null,
+          round3Avg: row.round3Avg != null ? Number(row.round3Avg) : null,
+          activeRound: row.activeRound ? String(row.activeRound) : undefined,
+        };
+      });
     } catch {
       return [];
     }

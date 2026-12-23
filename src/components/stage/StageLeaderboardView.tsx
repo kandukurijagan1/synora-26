@@ -7,6 +7,7 @@ import {
   fetchEventConfig,
   fetchPublicLeaderboard,
 } from '../../services/platformService';
+import { getRoundDisplayName, getRoundShortLabel, normalizeEvaluationRounds } from '../../utils/evaluationRounds';
 
 interface StageLeaderboardViewProps {
   onBackHome: () => void;
@@ -56,6 +57,11 @@ export const StageLeaderboardView: React.FC<StageLeaderboardViewProps> = ({ onBa
     };
   }, []);
 
+  const roundsConfig = useMemo(
+    () => normalizeEvaluationRounds(config.evaluationRounds),
+    [config.evaluationRounds]
+  );
+
   const ranked = useMemo(() => {
     return entries.map((e) => ({
       team: {
@@ -65,7 +71,12 @@ export const StageLeaderboardView: React.FC<StageLeaderboardViewProps> = ({ onBa
         problemStatement: e.problemStatement,
       },
       judgeCount: e.judgeCount,
-      avg: e.avgScore,
+      avg: e.overallScore ?? e.avgScore,
+      roundAverages: e.roundAverages || {
+        round1: e.round1Avg ?? null,
+        round2: e.round2Avg ?? null,
+        round3: e.round3Avg ?? null,
+      },
     }));
   }, [entries]);
 
@@ -91,7 +102,11 @@ export const StageLeaderboardView: React.FC<StageLeaderboardViewProps> = ({ onBa
                 {config.eventName} <span className="text-cyan-400">Live Leaderboard</span>
               </h1>
               <p className="text-xs sm:text-sm text-slate-400 mt-1">
-                {config.venue} · Active Round: <span className="uppercase text-amber-300">{config.activeRound}</span> · Updated {lastUpdated}
+                {config.venue} · Live Round:{' '}
+                <span className="uppercase text-amber-300 font-semibold">
+                  {getRoundDisplayName(roundsConfig, config.activeRound)}
+                </span>{' '}
+                · Updated {lastUpdated}
               </p>
             </div>
           </div>
@@ -180,7 +195,10 @@ export const StageLeaderboardView: React.FC<StageLeaderboardViewProps> = ({ onBa
                     <th className="px-3 sm:px-6 py-3 sm:py-4">Team</th>
                     <th className="px-3 sm:px-6 py-3 sm:py-4">Problem Statement</th>
                     <th className="px-3 sm:px-6 py-3 sm:py-4 text-center">Judges</th>
-                    <th className="px-3 sm:px-6 py-3 sm:py-4 text-right">Panel Score</th>
+                    <th className="px-3 sm:px-6 py-3 sm:py-4 text-center whitespace-nowrap">
+                      {roundsConfig.map((rd) => getRoundShortLabel(rd)).join(' / ')}
+                    </th>
+                    <th className="px-3 sm:px-6 py-3 sm:py-4 text-right">Overall Score</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-800/80 text-sm sm:text-base">
@@ -197,6 +215,11 @@ export const StageLeaderboardView: React.FC<StageLeaderboardViewProps> = ({ onBa
                       <td className="px-3 sm:px-6 py-3 sm:py-4 text-center text-xs sm:text-sm text-slate-300">
                         {r.judgeCount}
                       </td>
+                      <td className="px-3 sm:px-6 py-3 sm:py-4 text-center text-xs font-mono text-slate-300 whitespace-nowrap">
+                        {roundsConfig
+                          .map((rd) => r.roundAverages[rd.id] ?? '—')
+                          .join(' / ')}
+                      </td>
                       <td className="px-3 sm:px-6 py-3 sm:py-4 text-right font-black text-cyan-300 text-lg sm:text-xl">
                         {r.avg}
                       </td>
@@ -204,7 +227,7 @@ export const StageLeaderboardView: React.FC<StageLeaderboardViewProps> = ({ onBa
                   ))}
                   {ranked.length === 0 && (
                     <tr>
-                      <td colSpan={5} className="px-6 py-16 text-center text-slate-500">
+                      <td colSpan={6} className="px-6 py-16 text-center text-slate-500">
                         Waiting for judge evaluations to appear live...
                       </td>
                     </tr>

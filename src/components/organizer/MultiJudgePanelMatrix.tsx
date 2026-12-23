@@ -16,8 +16,9 @@ import {
   Layers,
   Minus,
   Plus,
+  Star,
 } from 'lucide-react';
-import { JudgingRubricItem, TeamTicket } from '../../types';
+import { EvaluationRoundId, JudgingRubricItem, TeamTicket } from '../../types';
 import {
   AccessEntry,
   JudgeScoreEntry,
@@ -32,8 +33,14 @@ interface MultiJudgePanelMatrixProps {
   accessEntries: AccessEntry[];
   actorEmail: string;
   isMainAdmin: boolean;
+  roundId?: EvaluationRoundId;
+  roundLabel?: string;
+  roundSubtitle?: string;
+  nextRoundLabel?: string;
+  nextRoundShortlist?: string[];
+  onToggleNextShortlist?: (teamId: string) => void;
   onScoreSaved: (entry: JudgeScoreEntry) => void;
-  onUnlocked: (teamId: string, judgeEmail: string) => void;
+  onUnlocked: (teamId: string, judgeEmail: string, round: EvaluationRoundId) => void;
 }
 
 interface JudgeSlot {
@@ -101,6 +108,12 @@ export const MultiJudgePanelMatrix: React.FC<MultiJudgePanelMatrixProps> = ({
   accessEntries,
   actorEmail,
   isMainAdmin,
+  roundId = 'round1',
+  roundLabel = 'Round 1',
+  roundSubtitle = 'Ideation & Screening',
+  nextRoundLabel,
+  nextRoundShortlist,
+  onToggleNextShortlist,
   onScoreSaved,
   onUnlocked,
 }) => {
@@ -152,9 +165,20 @@ export const MultiJudgePanelMatrix: React.FC<MultiJudgePanelMatrixProps> = ({
     rubInfo.presentation.maxScore +
     rubInfo.impact.maxScore;
 
+  // Scope scores strictly to the selected round
+  const roundEntries = useMemo(
+    () => allEntries.filter((e) => (e.round || 'round1') === roundId),
+    [allEntries, roundId]
+  );
+
+  const nextShortlistSet = useMemo(
+    () => new Set((nextRoundShortlist || []).map((id) => id.toUpperCase())),
+    [nextRoundShortlist]
+  );
+
   // Build global stats + dynamic Judge Slots (1 slot per authorized judge + any historical scorer)
   const { judgeSlots, globalMean, globalStd, slotMap } = useMemo(() => {
-    const allTotals = allEntries.map((e) => e.totalScore);
+    const allTotals = roundEntries.map((e) => e.totalScore);
     const gMean =
       allTotals.length > 0 ? allTotals.reduce((s, x) => s + x, 0) / allTotals.length : 0;
     const gVar =
@@ -165,7 +189,7 @@ export const MultiJudgePanelMatrix: React.FC<MultiJudgePanelMatrixProps> = ({
 
     const byJudge: Record<string, number[]> = {};
     const nameHint: Record<string, string> = {};
-    allEntries.forEach((e) => {
+    roundEntries.forEach((e) => {
       const em = e.judgeEmail.trim().toLowerCase();
       if (!byJudge[em]) byJudge[em] = [];
       byJudge[em].push(e.totalScore);
@@ -233,18 +257,18 @@ export const MultiJudgePanelMatrix: React.FC<MultiJudgePanelMatrixProps> = ({
       map[s.email] = s;
     });
     return { judgeSlots: slots, globalMean: gMean, globalStd: gStd, slotMap: map };
-  }, [accessEntries, allEntries]);
+  }, [accessEntries, roundEntries]);
 
   const entryMatrix = useMemo(() => {
     const map: Record<string, Record<string, JudgeScoreEntry>> = {};
-    allEntries.forEach((e) => {
+    roundEntries.forEach((e) => {
       const tid = e.teamId;
       const em = e.judgeEmail.trim().toLowerCase();
       if (!map[tid]) map[tid] = {};
       map[tid][em] = e;
     });
     return map;
-  }, [allEntries]);
+  }, [roundEntries]);
 
   const activeJudgeCount = judgeSlots.filter((s) => s.isActiveJudge).length;
   const labelForSlot = (slot: JudgeSlot) =>
@@ -382,6 +406,7 @@ export const MultiJudgePanelMatrix: React.FC<MultiJudgePanelMatrixProps> = ({
       teamId,
       judgeEmail: slot.email,
       judgeName: slot.displayName,
+      round: roundId,
       innovation: clamp('innovation', draft.innovation),
       execution: clamp('execution', draft.execution),
       presentation: clamp('presentation', draft.presentation),
@@ -394,7 +419,7 @@ export const MultiJudgePanelMatrix: React.FC<MultiJudgePanelMatrixProps> = ({
       setEditingSlotEmail(null);
       setStatusMsg({
         ok: true,
-        text: `Saved & locked ${labelForSlot(slot)} (${res.entry.totalScore}/${totalMax}) for ${teamId}.`,
+        text: `Saved & locked ${roundLabel} · ${labelForSlot(slot)} (${res.entry.totalScore}/${totalMax}) for ${teamId}.`,
       });
     } else {
       setStatusMsg({ ok: false, text: res.message || 'Could not save marks for this judge slot.' });
@@ -402,10 +427,10 @@ export const MultiJudgePanelMatrix: React.FC<MultiJudgePanelMatrixProps> = ({
   };
 
   const handleUnlockSlot = async (teamId: string, slot: JudgeSlot) => {
-    const res = await unlockSingleJudgeScore(actorEmail, teamId, slot.email);
+    const res = await unlockSingleJudgeScore(actorEmail, teamId, slot.email, roundId);
     setStatusMsg({ ok: res.ok, text: res.message });
     if (res.ok) {
-      onUnlocked(teamId, slot.email);
+      onUnlocked(teamId, slot.email, roundId);
     }
   };
 
@@ -456,7 +481,7 @@ export const MultiJudgePanelMatrix: React.FC<MultiJudgePanelMatrixProps> = ({
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `synora26-judge-panel-matrix-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.download = `synora26-${roundId}-judge-panel-matrix-${new Date().toISOString().slice(0, 10)}.csv`;
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -473,6 +498,9 @@ export const MultiJudgePanelMatrix: React.FC<MultiJudgePanelMatrixProps> = ({
             <div>
               <h3 className="text-white font-semibold flex flex-wrap items-center gap-2">
                 <span>Dynamic Multi-Judge Panel Matrix</span>
+                <span className="text-[11px] px-2 py-0.5 rounded-full bg-cyan-500/20 text-cyan-200 border border-cyan-400/40 font-semibold">
+                  {roundLabel} · {roundSubtitle}
+                </span>
                 <span className="text-[11px] px-2 py-0.5 rounded-full bg-purple-500/20 text-purple-200 border border-purple-400/40 font-mono">
                   {judgeSlots.length} Judge Section{judgeSlots.length === 1 ? '' : 's'}
                 </span>
@@ -716,13 +744,30 @@ export const MultiJudgePanelMatrix: React.FC<MultiJudgePanelMatrixProps> = ({
                     {r.judgeCount > 0 ? displayScore : <span className="text-slate-500 font-normal">—</span>}
                   </td>
                   <td className="px-3 py-2.5 text-right">
-                    <button
-                      type="button"
-                      onClick={() => openPanelForTeam(r.team.teamId)}
-                      className="px-2.5 py-1.5 rounded-lg bg-purple-500/15 hover:bg-purple-500/25 text-purple-200 border border-purple-400/30 font-semibold cursor-pointer whitespace-nowrap"
-                    >
-                      Open ({judgeSlots.length})
-                    </button>
+                    <div className="inline-flex items-center gap-1.5">
+                      {isMainAdmin && nextRoundLabel && onToggleNextShortlist && (
+                        <button
+                          type="button"
+                          onClick={() => onToggleNextShortlist(r.team.teamId)}
+                          title={`Toggle ${nextRoundLabel} shortlist`}
+                          className={`inline-flex items-center gap-1 px-2 py-1.5 rounded-lg border text-[10px] font-bold cursor-pointer whitespace-nowrap ${
+                            nextShortlistSet.has(r.team.teamId.toUpperCase())
+                              ? 'bg-amber-500/25 text-amber-200 border-amber-400/50'
+                              : 'bg-slate-950 text-slate-400 border-slate-700 hover:text-amber-200'
+                          }`}
+                        >
+                          <Star className="w-3 h-3" />
+                          {nextShortlistSet.has(r.team.teamId.toUpperCase()) ? `In ${nextRoundLabel}` : `+ ${nextRoundLabel}`}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => openPanelForTeam(r.team.teamId)}
+                        className="px-2.5 py-1.5 rounded-lg bg-purple-500/15 hover:bg-purple-500/25 text-purple-200 border border-purple-400/30 font-semibold cursor-pointer whitespace-nowrap"
+                      >
+                        Open ({judgeSlots.length})
+                      </button>
+                    </div>
                   </td>
                 </tr>
               );
@@ -767,6 +812,9 @@ export const MultiJudgePanelMatrix: React.FC<MultiJudgePanelMatrixProps> = ({
                 <div className="min-w-0">
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="font-mono text-xs text-cyan-300">{selectedTeam.teamId}</span>
+                    <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-purple-500/20 text-purple-200 border border-purple-400/40">
+                      {roundLabel}
+                    </span>
                     <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${consensus.cls}`}>
                       {consensus.label}
                     </span>
@@ -839,7 +887,7 @@ export const MultiJudgePanelMatrix: React.FC<MultiJudgePanelMatrixProps> = ({
                         <div className="flex items-start justify-between gap-2 border-b border-white/10 pb-2">
                           <div className="min-w-0">
                             <div className="text-[10px] font-extrabold uppercase tracking-wider opacity-90">
-                              Judge {slot.index} Section {!slot.isActiveJudge ? '· Former' : ''}
+                              {roundLabel} · Judge {slot.index} Section {!slot.isActiveJudge ? '· Former' : ''}
                             </div>
                             <div className="text-sm font-bold text-white truncate">
                               {blindMode ? `Evaluator #${slot.index}` : slot.displayName}

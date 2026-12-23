@@ -137,6 +137,17 @@ export interface RegistrationGateStatus {
   serverTime?: string;
 }
 
+export type EvaluationRoundId = `round${number}`;
+
+export interface EvaluationRoundConfig {
+  id: EvaluationRoundId;
+  label: string;
+  subtitle: string;
+  weight: number;
+  active: boolean;
+  shortlistedTeamIds: string[];
+}
+
 export interface EventConfig {
   id: string;
   eventName: string;
@@ -161,6 +172,7 @@ export interface EventConfig {
   certificateTemplateUrl: string;
   whatsappGroupUrl: string;
   activeRound: string;
+  evaluationRounds?: EvaluationRoundConfig[];
   submissionDeadline?: string;
   projectSubmissionEnabled?: boolean;
   teamPortalEnabled?: boolean;

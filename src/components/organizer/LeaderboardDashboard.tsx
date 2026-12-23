@@ -14,15 +14,24 @@ import {
   Users,
   Award,
 } from 'lucide-react';
-import { TeamTicket } from '../../types';
+import { EvaluationRoundConfig, EvaluationRoundId, TeamTicket } from '../../types';
 import { JudgeScoreEntry, unlockSingleJudgeScore } from '../../services/supabaseApi';
+import {
+  DEFAULT_EVALUATION_ROUNDS,
+  computeMultiRoundCumulative,
+  getRoundMeta,
+  getRoundShortLabel,
+  normalizeEvaluationRound,
+} from '../../utils/evaluationRounds';
 
 interface LeaderboardDashboardProps {
   teams: TeamTicket[];
   allEntries: JudgeScoreEntry[];
   actorEmail: string;
   isMainAdmin: boolean;
-  onUnlocked: (teamId: string, judgeEmail: string) => void;
+  roundView?: EvaluationRoundId | 'overall';
+  roundsConfig?: EvaluationRoundConfig[];
+  onUnlocked: (teamId: string, judgeEmail: string, round?: EvaluationRoundId) => void;
 }
 
 interface JudgeCalibration {
@@ -47,6 +56,8 @@ interface AggregatedTeamRow {
   normalizedTotal: number;
   spread: number;
   highSpread: boolean;
+  roundAverages: Record<string, number | null>;
+  weightedStrict: number;
 }
 
 const HIGH_SPREAD_THRESHOLD = 20;
@@ -66,8 +77,11 @@ export const LeaderboardDashboard: React.FC<LeaderboardDashboardProps> = ({
   allEntries,
   actorEmail,
   isMainAdmin,
+  roundView = 'overall',
+  roundsConfig = DEFAULT_EVALUATION_ROUNDS,
   onUnlocked,
 }) => {
+  const isOverall = roundView === 'overall';
   const [search, setSearch] = useState('');
   const [psFilter, setPsFilter] = useState('all');
   const [coverageFilter, setCoverageFilter] = useState<'all' | 'zero' | 'single' | 'multi' | 'flagged'>('all');
@@ -76,18 +90,35 @@ export const LeaderboardDashboard: React.FC<LeaderboardDashboardProps> = ({
   const [expandedTeamId, setExpandedTeamId] = useState<string | null>(null);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
 
+  const scopedEntries = useMemo(
+    () =>
+      isOverall
+        ? allEntries
+        : allEntries.filter((e) => normalizeEvaluationRound(e.round) === roundView),
+    [allEntries, isOverall, roundView]
+  );
+
+  const activeRounds = roundsConfig.length > 0 ? roundsConfig : DEFAULT_EVALUATION_ROUNDS;
+  const lastRound = activeRounds[activeRounds.length - 1];
+  const lastRoundSet = useMemo(
+    () => new Set((lastRound?.shortlistedTeamIds || []).map((id) => id.toUpperCase())),
+    [lastRound]
+  );
+  const weightSummary = activeRounds.map((r) => `${r.weight}%`).join(' / ');
+  const totalCols = isOverall ? activeRounds.length + 7 : 10;
+
   const entriesByTeam = useMemo(() => {
     const map: Record<string, JudgeScoreEntry[]> = {};
-    allEntries.forEach((e) => {
+    scopedEntries.forEach((e) => {
       if (!map[e.teamId]) map[e.teamId] = [];
       map[e.teamId].push(e);
     });
     return map;
-  }, [allEntries]);
+  }, [scopedEntries]);
 
   // Compute global panel stats & per-judge Z-score calibration to eliminate strict/generous judge bias
   const { globalMean, globalStd, judgeCalibrations, judgeStatsMap } = useMemo(() => {
-    const allTotals = allEntries.map((e) => e.totalScore);
+    const allTotals = scopedEntries.map((e) => e.totalScore);
     const gMean =
       allTotals.length > 0 ? allTotals.reduce((s, x) => s + x, 0) / allTotals.length : 0;
     const gVar =
@@ -97,7 +128,7 @@ export const LeaderboardDashboard: React.FC<LeaderboardDashboardProps> = ({
     const gStd = Math.sqrt(gVar);
 
     const byJudge: Record<string, number[]> = {};
-    allEntries.forEach((e) => {
+    scopedEntries.forEach((e) => {
       const k = e.judgeEmail.trim().toLowerCase();
       if (!byJudge[k]) byJudge[k] = [];
       byJudge[k].push(e.totalScore);
@@ -139,7 +170,7 @@ export const LeaderboardDashboard: React.FC<LeaderboardDashboardProps> = ({
       judgeCalibrations: list,
       judgeStatsMap: statsMap,
     };
-  }, [allEntries]);
+  }, [scopedEntries]);
 
   const computeNormalizedScore = (entry: JudgeScoreEntry): number => {
     const cal = judgeStatsMap[entry.judgeEmail.trim().toLowerCase()];
@@ -166,6 +197,7 @@ export const LeaderboardDashboard: React.FC<LeaderboardDashboardProps> = ({
         n > 0 ? round1(entries.reduce((s, e) => s + fn(e), 0) / n) : 0;
       const totals = entries.map((e) => e.totalScore);
       const spread = n >= 2 ? round1(Math.max(...totals) - Math.min(...totals)) : 0;
+      const cum = computeMultiRoundCumulative(entries, activeRounds);
 
       return {
         team,
@@ -175,13 +207,15 @@ export const LeaderboardDashboard: React.FC<LeaderboardDashboardProps> = ({
         avgExec: avg((e) => e.execution),
         avgPitch: avg((e) => e.presentation),
         avgImpact: avg((e) => e.impact),
-        avgTotal: avg((e) => e.totalScore),
-        normalizedTotal: avg(computeNormalizedScore),
+        avgTotal: isOverall ? cum.weightedNormalized : avg((e) => e.totalScore),
+        normalizedTotal: isOverall ? cum.weightedNormalized : avg(computeNormalizedScore),
         spread,
         highSpread: n >= 2 && spread >= HIGH_SPREAD_THRESHOLD,
+        roundAverages: cum.roundAverages,
+        weightedStrict: cum.weightedStrict,
       };
     });
-  }, [teams, entriesByTeam, judgeStatsMap, globalMean, globalStd]);
+  }, [teams, entriesByTeam, judgeStatsMap, globalMean, globalStd, isOverall, activeRounds]);
 
   const coverageStats = useMemo(() => {
     let zero = 0;
@@ -248,39 +282,84 @@ export const LeaderboardDashboard: React.FC<LeaderboardDashboardProps> = ({
     ];
   }, [allAggregatedRows]);
 
-  const handleUnlock = async (teamId: string, judgeEmail: string) => {
-    const res = await unlockSingleJudgeScore(actorEmail, teamId, judgeEmail);
+  const handleUnlock = async (teamId: string, judgeEmail: string, round: EvaluationRoundId) => {
+    const res = await unlockSingleJudgeScore(actorEmail, teamId, judgeEmail, round);
     setStatusMsg(res.message);
     if (res.ok) {
-      onUnlocked(teamId, judgeEmail);
+      onUnlocked(teamId, judgeEmail, round);
     }
   };
 
   const handleExportCsv = () => {
-    const headers = [
-      'Rank',
-      'Ranking Mode',
-      'Team ID',
-      'Team Name',
-      'College',
-      'Problem Statement',
-      'Judges Count',
-      'Avg Innovation',
-      'Avg Execution',
-      'Avg Presentation',
-      'Avg Impact',
-      'Raw Average (100)',
-      'Z-Normalized Score (100)',
-      'Judge Spread (Max-Min)',
-      'High Spread Flag',
-      'Per-Judge Breakdown',
-    ];
+    const headers = isOverall
+      ? [
+          'Rank',
+          'Team ID',
+          'Team Name',
+          'College',
+          'Problem Statement',
+          'Highest Shortlist Stage',
+          'Total Evaluations',
+          ...activeRounds.map((r) => `${r.label} (${r.weight}%)`),
+          'Weighted Overall (Scored Rounds)',
+          `Weighted Strict (All ${activeRounds.length} Rounds)`,
+          'Per-Judge Breakdown',
+        ]
+      : [
+          'Rank',
+          'Round',
+          'Ranking Mode',
+          'Team ID',
+          'Team Name',
+          'College',
+          'Problem Statement',
+          'Judges Count',
+          'Avg Innovation',
+          'Avg Execution',
+          'Avg Presentation',
+          'Avg Impact',
+          'Raw Average (100)',
+          'Z-Normalized Score (100)',
+          'Judge Spread (Max-Min)',
+          'High Spread Flag',
+          'Per-Judge Breakdown',
+        ];
     const rows = rankedRows.map((r, idx) => {
       const breakdown = r.entries
-        .map((e) => `${e.judgeEmail}: ${e.totalScore}/100${e.remarks ? ` [${e.remarks}]` : ''}`)
+        .map(
+          (e) =>
+            `[${normalizeEvaluationRound(e.round).toUpperCase()}] ${e.judgeEmail}: ${e.totalScore}/100${e.remarks ? ` (${e.remarks})` : ''}`
+        )
         .join(' | ');
+      const upperTid = r.team.teamId.toUpperCase();
+      let shortlistTag = activeRounds[0]?.label || 'Round 1';
+      for (let i = activeRounds.length - 1; i >= 1; i--) {
+        if (activeRounds[i].shortlistedTeamIds.includes(upperTid)) {
+          shortlistTag =
+            i === activeRounds.length - 1 ? `${activeRounds[i].label} Finalist` : activeRounds[i].label;
+          break;
+        }
+      }
+      if (isOverall) {
+        return [
+          idx + 1,
+          r.team.teamId,
+          r.team.teamName,
+          r.team.college,
+          r.team.problemStatement || '',
+          shortlistTag,
+          r.judgeCount,
+          ...activeRounds.map((rd) => r.roundAverages[rd.id] ?? ''),
+          r.judgeCount > 0 ? r.avgTotal : '',
+          r.judgeCount > 0 ? r.weightedStrict : '',
+          breakdown,
+        ]
+          .map(csvSafeCell)
+          .join(',');
+      }
       return [
         idx + 1,
+        getRoundMeta(roundsConfig, roundView).label,
         rankingMode === 'normalized' ? 'Fairness Z-Score' : 'Raw Panel Avg',
         r.team.teamId,
         r.team.teamName,
@@ -305,7 +384,7 @@ export const LeaderboardDashboard: React.FC<LeaderboardDashboardProps> = ({
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `synora26-leaderboard-${rankingMode}-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.download = `synora26-leaderboard-${roundView}-${rankingMode}-${new Date().toISOString().slice(0, 10)}.csv`;
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -321,10 +400,18 @@ export const LeaderboardDashboard: React.FC<LeaderboardDashboardProps> = ({
             </div>
             <div>
               <h3 className="text-white font-semibold flex flex-wrap items-center gap-2">
-                <span>Aggregated Multi-Judge Leaderboard</span>
+                <span>
+                  {isOverall
+                    ? `Final ${activeRounds.length}-Round Weighted Leaderboard`
+                    : `${getRoundMeta(activeRounds, roundView).label} Leaderboard`}
+                </span>
                 <span className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
                   <Sparkles className="w-3 h-3" />{' '}
-                  {rankingMode === 'normalized' ? 'Fairness Normalized' : 'Live Panel Average'}
+                  {isOverall
+                    ? `${weightSummary} Weighted`
+                    : rankingMode === 'normalized'
+                      ? 'Fairness Normalized'
+                      : 'Live Panel Average'}
                 </span>
               </h3>
               <p className="text-xs text-slate-400">
@@ -569,14 +656,31 @@ export const LeaderboardDashboard: React.FC<LeaderboardDashboardProps> = ({
             <tr>
               <th className="px-4 py-3">Rank</th>
               <th className="px-4 py-3">Team &amp; PS</th>
-              <th className="px-3 py-3 text-center">Judges</th>
-              <th className="px-3 py-3 text-center">Innov</th>
-              <th className="px-3 py-3 text-center">Exec</th>
-              <th className="px-3 py-3 text-center">Pitch</th>
-              <th className="px-3 py-3 text-center">Impact</th>
+              <th className="px-3 py-3 text-center">{isOverall ? 'Evals' : 'Judges'}</th>
+              {isOverall ? (
+                <>
+                  {activeRounds.map((rd) => (
+                    <th key={rd.id} className="px-3 py-3 text-center whitespace-nowrap">
+                      {getRoundShortLabel(rd)} ({rd.weight}%)
+                    </th>
+                  ))}
+                  <th className="px-3 py-3 text-center whitespace-nowrap">Strict Total</th>
+                </>
+              ) : (
+                <>
+                  <th className="px-3 py-3 text-center">Innov</th>
+                  <th className="px-3 py-3 text-center">Exec</th>
+                  <th className="px-3 py-3 text-center">Pitch</th>
+                  <th className="px-3 py-3 text-center">Impact</th>
+                </>
+              )}
               <th className="px-3 py-3 text-center">Spread</th>
               <th className="px-4 py-3 text-center">
-                {rankingMode === 'normalized' ? 'Fair Score' : 'Panel Avg'}
+                {isOverall
+                  ? 'Weighted Total'
+                  : rankingMode === 'normalized'
+                    ? 'Fair Score'
+                    : 'Panel Avg'}
               </th>
               <th className="px-4 py-3 text-right">Breakdown</th>
             </tr>
@@ -604,6 +708,24 @@ export const LeaderboardDashboard: React.FC<LeaderboardDashboardProps> = ({
                     <td className="px-4 py-3">
                       <div className="font-medium text-white flex flex-wrap items-center gap-1.5">
                         <span>{row.team.teamName}</span>
+                        {activeRounds.length > 1 && lastRoundSet.has(row.team.teamId.toUpperCase()) ? (
+                          <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-amber-500/20 text-amber-200 border border-amber-400/40">
+                            FINALIST
+                          </span>
+                        ) : (
+                          (() => {
+                            const upperTid = row.team.teamId.toUpperCase();
+                            const hit = [...activeRounds]
+                              .slice(1, -1)
+                              .reverse()
+                              .find((rd) => rd.shortlistedTeamIds.includes(upperTid));
+                            return hit ? (
+                              <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-cyan-500/20 text-cyan-200 border border-cyan-400/40">
+                                {getRoundShortLabel(hit)}
+                              </span>
+                            ) : null;
+                          })()
+                        )}
                         {row.highSpread && (
                           <span
                             className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] font-bold bg-rose-500/15 text-rose-300 border border-rose-500/40"
@@ -623,18 +745,44 @@ export const LeaderboardDashboard: React.FC<LeaderboardDashboardProps> = ({
                         {row.judgeCount}
                       </span>
                     </td>
-                    <td className="px-3 py-3 text-center text-slate-300">
-                      {row.judgeCount > 0 ? row.avgInnov : '—'}
-                    </td>
-                    <td className="px-3 py-3 text-center text-slate-300">
-                      {row.judgeCount > 0 ? row.avgExec : '—'}
-                    </td>
-                    <td className="px-3 py-3 text-center text-slate-300">
-                      {row.judgeCount > 0 ? row.avgPitch : '—'}
-                    </td>
-                    <td className="px-3 py-3 text-center text-slate-300">
-                      {row.judgeCount > 0 ? row.avgImpact : '—'}
-                    </td>
+                    {isOverall ? (
+                      <>
+                        {activeRounds.map((rd, rdIdx) => (
+                          <td
+                            key={rd.id}
+                            className={`px-3 py-3 text-center font-mono ${
+                              rdIdx === activeRounds.length - 1
+                                ? 'text-amber-200'
+                                : rdIdx > 0
+                                  ? 'text-cyan-200'
+                                  : 'text-slate-200'
+                            }`}
+                          >
+                            {row.roundAverages[rd.id] !== null && row.roundAverages[rd.id] !== undefined
+                              ? row.roundAverages[rd.id]
+                              : '—'}
+                          </td>
+                        ))}
+                        <td className="px-3 py-3 text-center font-mono text-slate-400">
+                          {row.judgeCount > 0 ? row.weightedStrict : '—'}
+                        </td>
+                      </>
+                    ) : (
+                      <>
+                        <td className="px-3 py-3 text-center text-slate-300">
+                          {row.judgeCount > 0 ? row.avgInnov : '—'}
+                        </td>
+                        <td className="px-3 py-3 text-center text-slate-300">
+                          {row.judgeCount > 0 ? row.avgExec : '—'}
+                        </td>
+                        <td className="px-3 py-3 text-center text-slate-300">
+                          {row.judgeCount > 0 ? row.avgPitch : '—'}
+                        </td>
+                        <td className="px-3 py-3 text-center text-slate-300">
+                          {row.judgeCount > 0 ? row.avgImpact : '—'}
+                        </td>
+                      </>
+                    )}
                     <td className="px-3 py-3 text-center text-xs font-mono">
                       {row.judgeCount >= 2 ? (
                         <span className={row.highSpread ? 'text-rose-300 font-bold' : 'text-slate-400'}>
@@ -683,19 +831,23 @@ export const LeaderboardDashboard: React.FC<LeaderboardDashboardProps> = ({
 
                   {isExpanded && (
                     <tr className="bg-slate-950/70">
-                      <td colSpan={10} className="px-4 py-3">
+                      <td colSpan={totalCols} className="px-4 py-3">
                         <div className="space-y-2">
                           <div className="text-[11px] uppercase text-slate-400 font-semibold">
                             Individual Judge Evaluations for {row.team.teamName}
                           </div>
                           {row.entries.map((entry) => {
+                            const entryRound = normalizeEvaluationRound(entry.round);
                             const norm = round1(computeNormalizedScore(entry));
                             return (
                               <div
-                                key={entry.judgeEmail}
+                                key={`${entryRound}::${entry.judgeEmail}`}
                                 className="flex flex-wrap items-center justify-between gap-2 bg-slate-900 border border-slate-800 rounded-lg px-3 py-2 text-xs"
                               >
                                 <div>
+                                  <span className="px-1.5 py-0.5 mr-2 rounded text-[10px] font-bold bg-purple-500/20 text-purple-200 border border-purple-400/35 uppercase">
+                                    {getRoundMeta(roundsConfig, entryRound).label}
+                                  </span>
                                   <span className="text-cyan-300 font-semibold">
                                     {entry.judgeEmail}
                                   </span>
@@ -713,7 +865,7 @@ export const LeaderboardDashboard: React.FC<LeaderboardDashboardProps> = ({
                                   <span className="font-bold text-white">
                                     {entry.totalScore} / 100
                                   </span>
-                                  {rankingMode === 'normalized' && (
+                                  {rankingMode === 'normalized' && !isOverall && (
                                     <span className="text-[10px] text-cyan-300 font-mono">
                                       (z: {norm})
                                     </span>
@@ -727,7 +879,11 @@ export const LeaderboardDashboard: React.FC<LeaderboardDashboardProps> = ({
                                         <button
                                           type="button"
                                           onClick={() =>
-                                            void handleUnlock(row.team.teamId, entry.judgeEmail)
+                                            void handleUnlock(
+                                              row.team.teamId,
+                                              entry.judgeEmail,
+                                              entryRound
+                                            )
                                           }
                                           className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-500/30 cursor-pointer"
                                         >
@@ -753,7 +909,7 @@ export const LeaderboardDashboard: React.FC<LeaderboardDashboardProps> = ({
             })}
             {rankedRows.length === 0 && (
               <tr>
-                <td colSpan={10} className="px-4 py-8 text-center text-slate-500">
+                <td colSpan={totalCols} className="px-4 py-8 text-center text-slate-500">
                   No teams match the current filters.
                 </td>
               </tr>

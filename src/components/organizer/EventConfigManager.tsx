@@ -50,6 +50,7 @@ import {
 import migrationSql from '../../../supabase/migrations/001_production_upgrade.sql?raw';
 import { uploadFileToStorage } from '../../services/storageService';
 import { isPrimaryAdmin, PRIMARY_ADMIN_EMAIL } from '../../services/supabaseApi';
+import { normalizeEvaluationRound, normalizeEvaluationRounds } from '../../utils/evaluationRounds';
 import {
   LivePresencePanel,
   formatRegistrationStepLabel,
@@ -655,13 +656,15 @@ export const EventConfigManager: React.FC<EventConfigManagerProps> = ({
           <div>
             <label className="text-slate-400 block mb-1">Active Judging Round</label>
             <select
-              value={config.activeRound}
+              value={normalizeEvaluationRound(config.activeRound)}
               onChange={(e) => setConfig({ ...config, activeRound: e.target.value })}
               className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white"
             >
-              <option value="round-1">Round 1 (Screening)</option>
-              <option value="semifinals">Semi-Finals</option>
-              <option value="finals">Finals</option>
+              {normalizeEvaluationRounds(config.evaluationRounds).map((r) => (
+                <option key={r.id} value={r.id}>
+                  {r.label} ({r.subtitle})
+                </option>
+              ))}
             </select>
           </div>
           <div>
