@@ -52,6 +52,7 @@ import {
 import { JudgingLeaderboard } from './JudgingLeaderboard';
 import { RegistrationsHub } from './RegistrationsHub';
 import { SubmissionsHub, hasProjectSubmission } from './SubmissionsHub';
+import { ProblemStatementTrackerPanel } from './ProblemStatementTrackerPanel';
 import { AccessManager } from './AccessManager';
 import { FeedbackAnalyticsPanel } from './FeedbackAnalyticsPanel';
 import { CertificateHub } from './CertificateHub';
@@ -181,7 +182,7 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
   // Live Attendance Data
   const [teams, setTeams] = useState<TeamTicket[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
-  const [activeTab, setActiveTab] = useState<'all' | 'registrations' | 'present' | 'pending' | 'student' | 'faculty' | 'submissions' | 'judging' | 'certificates' | 'analytics' | 'inbox' | 'feedback' | 'access' | 'live' | 'setup'>('all');
+  const [activeTab, setActiveTab] = useState<'all' | 'registrations' | 'present' | 'pending' | 'student' | 'faculty' | 'ps_tracker' | 'submissions' | 'judging' | 'certificates' | 'analytics' | 'inbox' | 'feedback' | 'access' | 'live' | 'setup'>('all');
   const [liveBadge, setLiveBadge] = useState<{ total: number; paymentRisk: number }>({ total: 0, paymentRisk: 0 });
   const [inboxBadge, setInboxBadge] = useState<{ open: number; urgent: number }>({ open: 0, urgent: 0 });
 
@@ -2544,6 +2545,20 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
                   {canViewJudging && (
                     <button
                       type="button"
+                      onClick={() => { setActiveTab('ps_tracker'); soundFX.playClick(); }}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer ${
+                        activeTab === 'ps_tracker'
+                          ? 'bg-cyan-500/20 text-cyan-200 border border-cyan-400/50'
+                          : 'bg-stone-800/80 text-stone-400 hover:text-white border border-stone-700'
+                      }`}
+                    >
+                      📋 Problem Statements ({teams.filter((t) => Boolean(t.problemStatementLocked)).length}/{teams.filter((t) => Boolean(t.checkedIn)).length})
+                    </button>
+                  )}
+
+                  {canViewJudging && (
+                    <button
+                      type="button"
                       onClick={() => { setActiveTab('submissions'); soundFX.playClick(); }}
                       className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer ${
                         activeTab === 'submissions'
@@ -2789,8 +2804,14 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
                             ? 'Analytics & Live Broadcasts'
                             : activeTab === 'access'
                               ? 'Access Control & Team Locks'
-                              : activeTab === 'submissions'
-                                ? 'Project Submissions Hub'
+                              : activeTab === 'ps_tracker'
+                                ? 'Problem Statement Lock Tracker'
+                                : activeTab === 'feedback'
+                                  ? 'Event & Website Feedback Tracker'
+                                  : activeTab === 'inbox'
+                                    ? 'Support Inbox'
+                                    : activeTab === 'submissions'
+                                      ? 'Project Submissions Hub'
                                 : activeTab === 'judging'
                                   ? 'Judging & Leaderboard'
                                   : activeTab === 'registrations'
@@ -2847,6 +2868,32 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
                     );
                   }}
                 />
+              )}
+
+              {activeTab === 'ps_tracker' && canViewJudging && (
+                <div className="mb-6">
+                  <ProblemStatementTrackerPanel
+                    teams={teams}
+                    isMainAdmin={isChiefAdmin}
+                    actorEmail={session?.email || organizerName || PRIMARY_ADMIN_EMAIL}
+                    onRefreshTeams={(fresh) => {
+                      setTeams((prev) => {
+                        const map = new Map<string, TeamTicket>();
+                        prev.forEach((t) => map.set(t.teamId, t));
+                        fresh.forEach((t) => {
+                          const existing = map.get(t.teamId);
+                          map.set(t.teamId, existing ? { ...existing, ...t } : t);
+                        });
+                        return Array.from(map.values());
+                      });
+                    }}
+                    onOpenTeamDetails={(team) => {
+                      setSelectedTeam(team);
+                      setDetailFeedback(null);
+                      setIsDetailModalOpen(true);
+                    }}
+                  />
+                </div>
               )}
 
               {activeTab === 'submissions' && canViewJudging && (
@@ -3005,6 +3052,7 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
                 className={
                   !canViewAttendance ||
                   activeTab === 'registrations' ||
+                  activeTab === 'ps_tracker' ||
                   activeTab === 'submissions' ||
                   activeTab === 'judging' ||
                   activeTab === 'certificates' ||

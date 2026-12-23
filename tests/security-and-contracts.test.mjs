@@ -1348,3 +1348,21 @@ test('FeedbackAnalyticsPanel and SubmissionsHub expose Submitted vs Pending visi
   const orgSrc = readText('src/components/organizer/OrganizerPortal.tsx');
   assert.match(orgSrc, /<FeedbackAnalyticsPanel\s+teams=\{teams\}/);
 });
+
+test('Dedicated ProblemStatementTrackerPanel tracks locked vs pending teams, PS distribution, contact copy, unlock, and safe CSV', () => {
+  const psSrc = readText('src/components/organizer/ProblemStatementTrackerPanel.tsx');
+  assert.match(psSrc, /Problem Statement Lock Tracker/);
+  assert.match(psSrc, /Pending Lock \(/);
+  assert.match(psSrc, /Copy Pending Emails/);
+  assert.match(psSrc, /Copy Phones/);
+  assert.match(psSrc, /Copy Reminder Msg/);
+  assert.match(psSrc, /Teams per Problem Statement/);
+  assert.match(psSrc, /unlockProblemStatement/);
+  assert.match(psSrc, /tel:\$\{t\.leaderPhone\}/);
+  assert.match(psSrc, /function csvSafeCell/);
+
+  const orgSrc = readText('src/components/organizer/OrganizerPortal.tsx');
+  assert.match(orgSrc, /activeTab === 'ps_tracker'/);
+  assert.match(orgSrc, /ProblemStatements|Problem Statement Lock Tracker/);
+  assert.match(orgSrc, /Event & Website Feedback Tracker/);
+});
