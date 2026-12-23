@@ -829,6 +829,17 @@ test('Migration 021, Edge Function, Team Portal, Certificate Hub, and Analytics 
   const cardSrc = readText('src/components/team/TeamFeedbackCard.tsx');
   assert.match(cardSrc, /buildFormFromFeedback/);
   assert.match(cardSrc, /useEffect\(\(\) => \{\s*if \(existingFeedback\)/s);
+  assert.match(cardSrc, /if \(existingFeedback\) \{\s*return null;/s);
+  assert.match(teamSrc, /\{!feedbackSubmitted && \(\s*<TeamFeedbackCard/s);
+
+  const m24 = readText('supabase/migrations/024_one_time_feedback_lock.sql');
+  assert.match(m24, /ALREADY_SUBMITTED/);
+  assert.match(m24, /on conflict \(team_id\) do nothing/i);
+  assert.match(m24, /insert into public\.audit_logs \(actor_email, actor_role, action, target_type, target_id, details\)/i);
+  assert.doesNotMatch(
+    m24,
+    /pg_catalog\.(coalesce|nullif|greatest|least|cast|extract|substring|position|trim|overlay)\s*\(/i
+  );
 
   const platSrc = readText('src/services/platformService.ts');
   assert.match(platSrc, /leaderboardCache = createTtlCache/);

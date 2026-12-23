@@ -99,6 +99,7 @@ export const TeamPortalView: React.FC<TeamPortalViewProps> = ({ onBackHome }) =>
   const [feedbackSubmitted, setFeedbackSubmitted] = useState(false);
   const [feedbackRecord, setFeedbackRecord] = useState<TeamFeedbackRecord | null>(null);
   const [feedbackLoading, setFeedbackLoading] = useState(false);
+  const [feedbackJustSubmittedMsg, setFeedbackJustSubmittedMsg] = useState<string | null>(null);
 
   const feedbackHydratedForRef = useRef<string>('');
   const restoreInFlightRef = useRef(false);
@@ -883,19 +884,28 @@ export const TeamPortalView: React.FC<TeamPortalViewProps> = ({ onBackHome }) =>
               );
             })()}
 
-            {/* Event & Website Feedback Gate (Unlocks Certificates) */}
-            <TeamFeedbackCard
-              teamId={ticket.teamId}
-              teamName={ticket.teamName}
-              checkedIn={Boolean(ticket.checkedIn)}
-              required={feedbackRequired}
-              loading={feedbackLoading}
-              existingFeedback={feedbackRecord}
-              onSubmitted={(fb) => {
-                setFeedbackRecord(fb);
-                setFeedbackSubmitted(true);
-              }}
-            />
+            {/* Event & Website Feedback Gate (one-time — disappears completely once submitted) */}
+            {!feedbackSubmitted && (
+              <TeamFeedbackCard
+                teamId={ticket.teamId}
+                teamName={ticket.teamName}
+                checkedIn={Boolean(ticket.checkedIn)}
+                required={feedbackRequired}
+                loading={feedbackLoading}
+                existingFeedback={feedbackRecord}
+                onSubmitted={(fb) => {
+                  setFeedbackRecord(fb);
+                  setFeedbackSubmitted(true);
+                  setFeedbackJustSubmittedMsg('Thank you! Your feedback has been submitted and your certificates are now unlocked.');
+                }}
+              />
+            )}
+            {feedbackJustSubmittedMsg && (
+              <div className="rounded-xl bg-emerald-950/35 border border-emerald-500/40 px-4 py-3 text-xs text-emerald-200 flex items-center gap-2">
+                <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                <span>{feedbackJustSubmittedMsg}</span>
+              </div>
+            )}
 
             {/* Certificate Section */}
             <div className="bg-slate-900/80 border border-slate-800 rounded-2xl p-5 sm:p-6 space-y-4">

@@ -3,13 +3,11 @@ import {
   Star,
   Sparkles,
   Globe,
-  CheckCircle2,
   ArrowRight,
   ArrowLeft,
   Send,
   Loader2,
   Lock,
-  Edit3,
   MessageSquareHeart,
 } from 'lucide-react';
 import confetti from 'canvas-confetti';
@@ -99,29 +97,24 @@ const StarRow: React.FC<{
 );
 
 export const TeamFeedbackCard: React.FC<TeamFeedbackCardProps> = ({
-  teamId,
-  teamName,
   checkedIn,
   required,
   loading = false,
   existingFeedback,
   onSubmitted,
 }) => {
-  const [editing, setEditing] = useState(!existingFeedback);
   const [step, setStep] = useState<1 | 2>(1);
   const [submitting, setSubmitting] = useState(false);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
 
   const [form, setForm] = useState<TeamFeedbackPayload>(() => buildFormFromFeedback(existingFeedback));
 
-  // Sync submitted feedback & lock back into summary view when parent finishes async fetch
+  // Keep local form synchronized whenever parent feedback state updates
   useEffect(() => {
     if (existingFeedback) {
       setForm(buildFormFromFeedback(existingFeedback));
-      setEditing(false);
     } else {
       setForm(buildFormFromFeedback(null));
-      setEditing(true);
     }
   }, [existingFeedback?.teamId, existingFeedback?.updatedAt, existingFeedback?.createdAt]);
 
@@ -171,7 +164,6 @@ export const TeamFeedbackCard: React.FC<TeamFeedbackCardProps> = ({
       confetti({ particleCount: 70, spread: 70, origin: { y: 0.65 } });
     } catch {}
     setMsg({ ok: true, text: res.message });
-    setEditing(false);
     onSubmitted(res.feedback);
   };
 
@@ -197,7 +189,12 @@ export const TeamFeedbackCard: React.FC<TeamFeedbackCardProps> = ({
     );
   }
 
-  if (loading && !existingFeedback) {
+  // One-time feedback: once submitted, completely remove the feedback card from Team Portal
+  if (existingFeedback) {
+    return null;
+  }
+
+  if (loading) {
     return (
       <div
         id="team-feedback-section"
@@ -205,59 +202,6 @@ export const TeamFeedbackCard: React.FC<TeamFeedbackCardProps> = ({
       >
         <Loader2 className="w-4 h-4 text-amber-300 animate-spin shrink-0" />
         <span>Checking your team&apos;s feedback status...</span>
-      </div>
-    );
-  }
-
-  if (existingFeedback && !editing) {
-    return (
-      <div
-        id="team-feedback-section"
-        className="bg-emerald-950/30 border border-emerald-500/40 rounded-2xl p-5 sm:p-6 space-y-3"
-      >
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
-            <div className="p-2.5 rounded-xl bg-emerald-500/20 text-emerald-300 shrink-0">
-              <CheckCircle2 className="w-5 h-5" />
-            </div>
-            <div>
-              <h3 className="text-white font-semibold text-sm sm:text-base">
-                Feedback Submitted — Certificates Unlocked!
-              </h3>
-              <p className="text-xs text-emerald-200/80">
-                Thank you for rating the workshop &amp; platform for <strong className="text-white">{teamName}</strong> ({teamId}).
-              </p>
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={() => {
-              setForm(buildFormFromFeedback(existingFeedback));
-              setMsg(null);
-              setStep(1);
-              setEditing(true);
-            }}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/15 text-emerald-100 text-xs font-semibold cursor-pointer"
-          >
-            <Edit3 className="w-3.5 h-3.5" />
-            Edit Feedback
-          </button>
-        </div>
-
-        <div className="grid grid-cols-3 gap-2 pt-2 border-t border-emerald-500/20 text-center text-xs">
-          <div className="p-2.5 rounded-xl bg-slate-950/50">
-            <div className="text-[10px] uppercase text-slate-400">Event Rating</div>
-            <div className="font-bold text-amber-300 mt-0.5">{existingFeedback.eventOverallRating} / 5 ★</div>
-          </div>
-          <div className="p-2.5 rounded-xl bg-slate-950/50">
-            <div className="text-[10px] uppercase text-slate-400">Website Rating</div>
-            <div className="font-bold text-cyan-300 mt-0.5">{existingFeedback.websiteOverallRating} / 5 ★</div>
-          </div>
-          <div className="p-2.5 rounded-xl bg-slate-950/50">
-            <div className="text-[10px] uppercase text-slate-400">NPS Score</div>
-            <div className="font-bold text-emerald-300 mt-0.5">{existingFeedback.npsScore} / 10</div>
-          </div>
-        </div>
       </div>
     );
   }
@@ -550,29 +494,14 @@ export const TeamFeedbackCard: React.FC<TeamFeedbackCardProps> = ({
           )}
 
           <div className="flex flex-col-reverse sm:flex-row sm:items-center justify-between gap-2.5 pt-2 border-t border-slate-800">
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setStep(1)}
-                className="w-full sm:w-auto min-h-[44px] inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold cursor-pointer"
-              >
-                <ArrowLeft className="w-4 h-4" />
-                Back
-              </button>
-              {existingFeedback && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setForm(buildFormFromFeedback(existingFeedback));
-                    setMsg(null);
-                    setEditing(false);
-                  }}
-                  className="w-full sm:w-auto min-h-[44px] inline-flex items-center justify-center px-4 py-2 rounded-xl border border-slate-700 text-slate-300 hover:text-white text-xs font-semibold cursor-pointer"
-                >
-                  Cancel
-                </button>
-              )}
-            </div>
+            <button
+              type="button"
+              onClick={() => setStep(1)}
+              className="w-full sm:w-auto min-h-[44px] inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold cursor-pointer"
+            >
+              <ArrowLeft className="w-4 h-4" />
+              Back
+            </button>
             <button
               type="submit"
               disabled={submitting || !step2Done}
