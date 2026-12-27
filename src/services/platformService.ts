@@ -25,6 +25,11 @@ import {
 } from '../utils/evaluationRounds';
 import { invalidateMyRegisteredTeamCache, isPrimaryAdmin, PRIMARY_ADMIN_EMAIL } from './supabaseApi';
 import { trafficController } from '../utils/trafficController';
+import {
+  getOAuthRedirectUrl,
+  isNativeAndroidApp,
+  launchNativeOAuthIfNeeded,
+} from '../utils/nativeApp';
 
 // ============================================================================
 // DEFAULT FALLBACKS (Used instantly before migration SQL is executed)
@@ -1250,14 +1255,17 @@ export async function signInWithSupabaseGoogleOAuth(): Promise<{ ok: boolean; me
   try {
     sessionStorage.setItem('synora_oauth_return_view', 'organizer');
   } catch {}
-  const { error } = await supabase.auth.signInWithOAuth({
+  const native = isNativeAndroidApp();
+  const { data, error } = await supabase.auth.signInWithOAuth({
     provider: 'google',
     options: {
-      redirectTo: `${window.location.origin}${window.location.pathname}?organizer=1`,
+      redirectTo: getOAuthRedirectUrl('organizer'),
       queryParams: { prompt: 'select_account' },
+      skipBrowserRedirect: native,
     },
   });
   if (error) return { ok: false, message: error.message };
+  await launchNativeOAuthIfNeeded(data?.url);
   return { ok: true };
 }
 
@@ -1268,14 +1276,17 @@ export async function signInTeamLeaderWithGoogleOAuth(): Promise<{ ok: boolean; 
   try {
     sessionStorage.setItem('synora_oauth_return_view', 'team');
   } catch {}
-  const { error } = await supabase.auth.signInWithOAuth({
+  const native = isNativeAndroidApp();
+  const { data, error } = await supabase.auth.signInWithOAuth({
     provider: 'google',
     options: {
-      redirectTo: `${window.location.origin}${window.location.pathname}?team=1`,
+      redirectTo: getOAuthRedirectUrl('team'),
       queryParams: { prompt: 'select_account' },
+      skipBrowserRedirect: native,
     },
   });
   if (error) return { ok: false, message: error.message };
+  await launchNativeOAuthIfNeeded(data?.url);
   return { ok: true };
 }
 
@@ -1286,14 +1297,17 @@ export async function signInForRegistrationWithGoogleOAuth(): Promise<{ ok: bool
   try {
     sessionStorage.setItem('synora_oauth_return_view', 'register');
   } catch {}
-  const { error } = await supabase.auth.signInWithOAuth({
+  const native = isNativeAndroidApp();
+  const { data, error } = await supabase.auth.signInWithOAuth({
     provider: 'google',
     options: {
-      redirectTo: `${window.location.origin}${window.location.pathname}?register=1`,
+      redirectTo: getOAuthRedirectUrl('register'),
       queryParams: { prompt: 'select_account' },
+      skipBrowserRedirect: native,
     },
   });
   if (error) return { ok: false, message: error.message };
+  await launchNativeOAuthIfNeeded(data?.url);
   return { ok: true };
 }
 
@@ -1304,14 +1318,17 @@ export async function signInForPassLookupWithGoogleOAuth(): Promise<{ ok: boolea
   try {
     sessionStorage.setItem('synora_oauth_return_view', 'pass');
   } catch {}
-  const { error } = await supabase.auth.signInWithOAuth({
+  const native = isNativeAndroidApp();
+  const { data, error } = await supabase.auth.signInWithOAuth({
     provider: 'google',
     options: {
-      redirectTo: `${window.location.origin}${window.location.pathname}?pass=1`,
+      redirectTo: getOAuthRedirectUrl('pass'),
       queryParams: { prompt: 'select_account' },
+      skipBrowserRedirect: native,
     },
   });
   if (error) return { ok: false, message: error.message };
+  await launchNativeOAuthIfNeeded(data?.url);
   return { ok: true };
 }
 

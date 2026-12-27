@@ -36,6 +36,9 @@ import { getOrganizerSessionSync, terminateSession } from './utils/security';
 import { supabase, isSupabaseConfigured } from './services/supabaseClient';
 import { LiveStageMeta, UserPing } from './types';
 import { LIVE_STAGE_EVENT, LiveStageUpdate, detectDeviceType } from './utils/liveStage';
+import { registerNativeAuthListener } from './utils/nativeApp';
+import { UpdateBanner } from './components/common/UpdateBanner';
+import { PullToRefresh } from './components/common/PullToRefresh';
 
 // Route-level code splitting keeps the landing page fast for 500+ concurrent visitors
 const DigitalPassView = lazy(() =>
@@ -141,11 +144,15 @@ export const App: React.FC = () => {
       });
     };
     window.addEventListener('pagehide', onPageHide);
+    const unregisterNativeAuth = registerNativeAuthListener(supabase, (nextView) => {
+      setActiveView(nextView);
+    });
 
     return () => {
       active = false;
       sub?.subscription?.unsubscribe();
       window.removeEventListener('pagehide', onPageHide);
+      unregisterNativeAuth();
     };
   }, []);
 
@@ -592,6 +599,9 @@ export const App: React.FC = () => {
         prefill={contactPrefill}
         defaultPageContext={activeView}
       />
+
+      <UpdateBanner />
+      <PullToRefresh />
 
       {!hideChrome && (
         <Footer

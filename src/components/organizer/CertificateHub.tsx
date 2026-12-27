@@ -14,6 +14,10 @@ import {
   HardDrive,
   RefreshCw,
 } from 'lucide-react';
+import {
+  downloadBlobCrossPlatform,
+  downloadDataUrlCrossPlatform,
+} from '../../utils/nativeApp';
 import { TeamTicket } from '../../types';
 import {
   JudgeScore,
@@ -412,12 +416,7 @@ export const CertificateHub: React.FC<CertificateHubProps> = ({
     setBusyId(team.teamId);
     try {
       const zipBlob = await buildTeamCertificatesZip(team, getRankLabel(team.teamId), templateUrl);
-      const url = URL.createObjectURL(zipBlob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `${team.teamId}-certificates.zip`;
-      a.click();
-      URL.revokeObjectURL(url);
+      await downloadBlobCrossPlatform(zipBlob, `${team.teamId}-certificates.zip`);
     } finally {
       setBusyId(null);
     }
@@ -1022,10 +1021,7 @@ export const CertificateHub: React.FC<CertificateHubProps> = ({
               <button
                 type="button"
                 onClick={() => {
-                  const a = document.createElement('a');
-                  a.href = previewUrl;
-                  a.download = `${previewFileBase}.png`;
-                  a.click();
+                  void downloadDataUrlCrossPlatform(previewUrl, `${previewFileBase}.png`);
                 }}
                 className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-300 text-xs font-semibold border border-cyan-500/30"
               >
@@ -1037,12 +1033,7 @@ export const CertificateHub: React.FC<CertificateHubProps> = ({
                   type="button"
                   onClick={() => {
                     const pdfBlob = canvasToPdfBlob(previewCanvas);
-                    const url = URL.createObjectURL(pdfBlob);
-                    const a = document.createElement('a');
-                    a.href = url;
-                    a.download = `${previewFileBase}.pdf`;
-                    a.click();
-                    URL.revokeObjectURL(url);
+                    void downloadBlobCrossPlatform(pdfBlob, `${previewFileBase}.pdf`);
                   }}
                   className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 text-xs font-semibold border border-amber-500/30"
                 >

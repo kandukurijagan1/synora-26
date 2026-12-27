@@ -33,3 +33,13 @@ dist-ssr
 
 # Legacy standalone folder (contains its own node_modules and duplicate template)
 certificate sharing/
+
+# Android signing secrets & local build artifacts (NEVER commit keystores or APKs)
+android/local.properties
+android/keystore.properties
+android/app/*.jks
+android/app/*.keystore
+android/app/build/
+android/.gradle/
+android/build/
+release/*.apk

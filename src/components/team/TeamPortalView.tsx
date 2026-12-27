@@ -39,6 +39,7 @@ import {
 import { supabase, isSupabaseConfigured } from '../../services/supabaseClient';
 import { uploadFileToStorage } from '../../services/storageService';
 import { buildTeamCertificatesZip } from '../../utils/certificateGenerator';
+import { downloadBlobCrossPlatform } from '../../utils/nativeApp';
 import { LiveAnnouncementBanner } from '../home/LiveAnnouncementBanner';
 import { openContactAdminModal } from '../common/ContactAdminModal';
 import { TeamFeedbackCard } from './TeamFeedbackCard';
@@ -566,12 +567,7 @@ export const TeamPortalView: React.FC<TeamPortalViewProps> = ({ onBackHome }) =>
     try {
       const zipBlob = await buildTeamCertificatesZip(ticket, undefined, templateUrl);
       if (authGenRef.current !== expectedGen || activeTeamIdRef.current !== expectedTeamId) return;
-      const url = URL.createObjectURL(zipBlob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `${expectedTeamId}-certificates.zip`;
-      a.click();
-      URL.revokeObjectURL(url);
+      await downloadBlobCrossPlatform(zipBlob, `${expectedTeamId}-certificates.zip`);
     } finally {
       if (authGenRef.current === expectedGen) setDownloadingZip(false);
     }

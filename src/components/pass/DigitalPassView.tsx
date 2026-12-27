@@ -22,6 +22,11 @@ import {
 import QRCode from 'qrcode';
 import QRCodeStyling from 'qr-code-styling';
 import { jsPDF } from 'jspdf';
+import {
+  downloadBlobCrossPlatform,
+  downloadDataUrlCrossPlatform,
+  isNativeAndroidApp,
+} from '../../utils/nativeApp';
 import confetti from 'canvas-confetti';
 import { SynoraApi, maskEmail, maskPhone, generateSelfContainedQrPayload, extractTeamIdFromQr } from '../../services/api';
 import { TeamTicket } from '../../types';
@@ -430,10 +435,8 @@ export const DigitalPassView: React.FC<DigitalPassViewProps> = ({
     ctx.font = 'bold 22px monospace';
     ctx.fillText('🔒 Dual-Factor Security Shield Verified', 700, 480);
 
-    const link = document.createElement('a');
-    link.download = `CRISPR_26_Attending_Badge_${ticket.teamId}.png`;
-    link.href = canvas.toDataURL('image/png');
-    link.click();
+    const linkData = canvas.toDataURL('image/png');
+    void downloadDataUrlCrossPlatform(linkData, `CRISPR_26_Attending_Badge_${ticket.teamId}.png`);
   };
 
   // Download High-Resolution A4 Advanced PDF Badge & Instructions
@@ -633,7 +636,12 @@ export const DigitalPassView: React.FC<DigitalPassViewProps> = ({
     doc.setFontSize(8);
     doc.text('CRISPR \'26 OFFICIAL DOCUMENT · GENERATED: ' + new Date().toLocaleString(), 105, 285, { align: 'center' });
 
-    doc.save(`CRISPR_Pass_${ticket.teamId || 'SYN26'}.pdf`);
+    const passFileName = `CRISPR_Pass_${ticket.teamId || 'SYN26'}.pdf`;
+    if (isNativeAndroidApp()) {
+      void downloadBlobCrossPlatform(doc.output('blob'), passFileName);
+    } else {
+      doc.save(passFileName);
+    }
   };
 
   const copyRegistrationId = () => {

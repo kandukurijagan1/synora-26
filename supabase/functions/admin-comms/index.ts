@@ -22,6 +22,8 @@ import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.49.1';
 const DEFAULT_ALLOWED_ORIGINS = new Set([
   'https://synorahackathon.netlify.app',
   'https://kandukurijagan1.github.io',
+  'https://localhost',
+  'capacitor://localhost',
   'http://localhost:5173',
   'http://127.0.0.1:5173',
 ]);
