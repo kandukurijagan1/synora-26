@@ -1,10 +1,10 @@
 {
-  "versionCode": 1,
-  "versionName": "1.0.0",
+  "versionCode": 2,
+  "versionName": "1.0.1",
   "minSupportedVersionCode": 1,
   "forceUpdate": false,
   "apkUrl": "https://github.com/kandukurijagan1/synora-26/releases/latest/download/crispr26.apk",
-  "sha256": "25433aec2c16cfa4a39b2d3fb06bd39bb4b8c080cb0c15778dfc659d4babc0f4",
-  "releaseNotes": "Initial Android release — fullscreen barless UI with pull-to-reload, live QR check-in, Team Portal, judging, certificates, and verified in-place auto-updater.",
-  "publishedAt": "2026-12-27T16:42:21.902Z"
+  "sha256": "fce609f7d5e7f5e12e5e57359ff94f39686b8f2ed4a75b05ff25f3972a737ab0",
+  "releaseNotes": "Auto-update verification release with fullscreen barless UI, pull-to-reload, and verified in-place upgrades.",
+  "publishedAt": "2026-12-27T16:56:53.307Z"
 }
