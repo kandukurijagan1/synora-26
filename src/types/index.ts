@@ -298,6 +298,8 @@ export interface RegistrationFormData {
   paymentScreenshotName?: string;
   collegeIdCardBase64?: string;
   collegeIdCardName?: string;
+  idempotencyKey?: string;
+  skipGateRecheck?: boolean;
 }
 
 export interface RegistrationResponse {
@@ -306,6 +308,9 @@ export interface RegistrationResponse {
   teamPassword?: string;
   message?: string;
   ticket?: TeamTicket;
+  receiptUploadFailed?: boolean;
+  idCardUploadFailed?: boolean;
+  recoveredExisting?: boolean;
 }
 
 export interface DeskStats {

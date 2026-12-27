@@ -9,6 +9,7 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.49.1';
 
 const DEFAULT_ALLOWED_ORIGINS = new Set([
+  'https://synorahackathon.netlify.app',
   'https://kandukurijagan1.github.io',
   'http://localhost:5173',
   'http://127.0.0.1:5173',
@@ -29,7 +30,7 @@ function buildCorsHeaders(req: Request): Record<string, string> {
           : configured[0]
       : DEFAULT_ALLOWED_ORIGINS.has(reqOrigin)
         ? reqOrigin
-        : 'https://kandukurijagan1.github.io';
+        : 'https://synorahackathon.netlify.app';
   return {
     'Access-Control-Allow-Origin': allowed,
     'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
@@ -306,10 +307,12 @@ Deno.serve(async (req: Request) => {
       }
     }
 
-    // Atomic pre-send dispatch claim prevents concurrent duplicate sends (TOCTOU fix)
+    // Atomic pre-send dispatch claim prevents concurrent duplicate sends (TOCTOU fix).
+    // All subsequent steps run inside try/finally so ANY early return/error reverts the claim.
     const prevEmailedAt = teamRow.certificate_emailed_at || null;
     const claimTs = new Date().toISOString();
     let claimed = false;
+    let sent = false;
     if (!forceResend) {
       const cutoffIso = new Date(Date.now() - DUPLICATE_WINDOW_MS).toISOString();
       const { data: claimedRow, error: claimErr } = await adminClient
@@ -331,6 +334,8 @@ Deno.serve(async (req: Request) => {
       }
       claimed = true;
     }
+
+    try {
 
     const recipientEmail = String(teamRow.leader_email || '').trim().toLowerCase();
     const teamName = String(teamRow.team_name || teamId);
@@ -554,51 +559,66 @@ Deno.serve(async (req: Request) => {
 </html>`.trim();
 
     let provider = 'none';
-    let sent = false;
     let errorMsg = '';
     let remainingQuota: number | undefined;
-
     let quotaExceeded = false;
+    const idempotencyKey = `${teamId}:${claimTs}:${forceResend ? 'r' : 's'}`;
 
-    if (collegeMailerUrl && collegeMailerSecret && collegeMailerUrl.startsWith('https://script.google.com/macros/s/')) {
+    const tryCollegeMailer = async (): Promise<void> => {
       provider = 'college_apps_script';
-      const gsRes = await fetch(collegeMailerUrl, {
-        method: 'POST',
-        redirect: 'follow',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          secret: collegeMailerSecret,
-          to: recipientEmail,
-          senderName: senderDisplayName,
-          leaderName,
-          teamName,
-          teamId,
-          eventName,
-          subject,
-          text: textBody,
-          html,
-          attachments: sanitizedAttachments,
-        }),
-      });
-      const gsRaw = await gsRes.text();
-      let gsJson: { status?: string; message?: string; remainingQuota?: number } = {};
-      try {
-        gsJson = JSON.parse(gsRaw);
-      } catch {
-        gsJson = {};
-      }
-      if (gsRes.ok && gsJson.status === 'success') {
-        sent = true;
-        if (typeof gsJson.remainingQuota === 'number') remainingQuota = gsJson.remainingQuota;
-      } else {
-        if (gsJson.status === 'quota_exceeded' || gsJson.remainingQuota === 0) {
-          quotaExceeded = true;
-          remainingQuota = 0;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          const gsRes = await fetch(collegeMailerUrl, {
+            method: 'POST',
+            redirect: 'follow',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              secret: collegeMailerSecret,
+              idempotencyKey,
+              to: recipientEmail,
+              senderName: senderDisplayName,
+              leaderName,
+              teamName,
+              teamId,
+              eventName,
+              subject,
+              text: textBody,
+              html,
+              attachments: sanitizedAttachments,
+            }),
+            signal: AbortSignal.timeout(30_000),
+          });
+          const gsRaw = await gsRes.text();
+          let gsJson: { status?: string; message?: string; remainingQuota?: number } = {};
+          try {
+            gsJson = JSON.parse(gsRaw);
+          } catch {
+            gsJson = {};
+          }
+          if (gsRes.ok && gsJson.status === 'success') {
+            sent = true;
+            if (typeof gsJson.remainingQuota === 'number') remainingQuota = gsJson.remainingQuota;
+            return;
+          }
+          if (gsJson.status === 'quota_exceeded' || gsJson.remainingQuota === 0) {
+            quotaExceeded = true;
+            remainingQuota = 0;
+            errorMsg = gsJson.message || 'Daily College Mailer quota exhausted.';
+            return;
+          }
+          errorMsg = gsJson.message || gsRaw.slice(0, 300) || `HTTP ${gsRes.status}`;
+          if (gsRes.status < 500 && gsRes.status !== 429 && gsJson.status !== 'rate_limited') return;
+        } catch (fetchErr) {
+          errorMsg = String(fetchErr).slice(0, 300);
         }
-        errorMsg = gsJson.message || gsRaw.slice(0, 300) || `HTTP ${gsRes.status}`;
-        console.error('College mailer error:', gsRes.status, errorMsg);
+        if (attempt === 0) {
+          await new Promise((r) => setTimeout(r, 800 + Math.floor(Math.random() * 600)));
+        }
       }
-    } else if (resendKey) {
+      console.error('College mailer error:', errorMsg);
+    };
+
+    const tryResend = async (): Promise<void> => {
       provider = 'resend';
       const resendRes = await fetch('https://api.resend.com/emails', {
         method: 'POST',
@@ -616,14 +636,18 @@ Deno.serve(async (req: Request) => {
             content: a.base64Data,
           })),
         }),
+        signal: AbortSignal.timeout(15_000),
       });
       if (resendRes.ok) {
         sent = true;
+        quotaExceeded = false;
       } else {
         errorMsg = await resendRes.text();
         console.error('Resend error:', resendRes.status, errorMsg.slice(0, 300));
       }
-    } else if (brevoKey) {
+    };
+
+    const tryBrevo = async (): Promise<void> => {
       provider = 'brevo';
       const [senderName, senderEmailRaw] = fromEmail.includes('<')
         ? fromEmail.replace('>', '').split('<').map((s) => s.trim())
@@ -645,13 +669,28 @@ Deno.serve(async (req: Request) => {
             content: a.base64Data,
           })),
         }),
+        signal: AbortSignal.timeout(15_000),
       });
       if (brevoRes.ok) {
         sent = true;
+        quotaExceeded = false;
       } else {
         errorMsg = await brevoRes.text();
         console.error('Brevo error:', brevoRes.status, errorMsg.slice(0, 300));
       }
+    };
+
+    if (collegeMailerUrl && collegeMailerSecret && collegeMailerUrl.startsWith('https://script.google.com/macros/s/')) {
+      await tryCollegeMailer();
+      if (!sent && quotaExceeded && resendKey) {
+        await tryResend();
+      } else if (!sent && quotaExceeded && brevoKey) {
+        await tryBrevo();
+      }
+    } else if (resendKey) {
+      await tryResend();
+    } else if (brevoKey) {
+      await tryBrevo();
     } else {
       return respond({
         success: false,
@@ -666,7 +705,7 @@ Deno.serve(async (req: Request) => {
     ].filter(Boolean);
     const loggedProvider = auditFlags.length > 0 ? `${provider}:${auditFlags.join(',')}` : provider;
 
-    await adminClient.from('email_dispatch_log').insert({
+    const { error: logErr } = await adminClient.from('email_dispatch_log').insert({
       team_id: teamId,
       recipient_email: recipientEmail,
       provider: loggedProvider,
@@ -674,21 +713,15 @@ Deno.serve(async (req: Request) => {
       error_message: sent ? null : errorMsg.slice(0, 500),
       dispatched_by: actorEmail,
     });
+    if (logErr) {
+      console.error('email_dispatch_log insert failed:', logErr.message);
+    }
 
-    if (sent) {
-      if (forceResend) {
-        await adminClient
-          .from('teams')
-          .update({ certificate_emailed_at: new Date().toISOString() })
-          .eq('team_id', teamId);
-      }
-    } else if (claimed) {
-      // Revert atomic claim on delivery failure so retries are not blocked for 2 minutes
+    if (sent && forceResend) {
       await adminClient
         .from('teams')
-        .update({ certificate_emailed_at: prevEmailedAt })
-        .eq('team_id', teamId)
-        .eq('certificate_emailed_at', claimTs);
+        .update({ certificate_emailed_at: new Date().toISOString() })
+        .eq('team_id', teamId);
     }
 
     return respond(
@@ -707,6 +740,17 @@ Deno.serve(async (req: Request) => {
       },
       sent ? 200 : quotaExceeded ? 429 : 502
     );
+    } finally {
+      if (claimed && !sent) {
+        try {
+          await adminClient
+            .from('teams')
+            .update({ certificate_emailed_at: prevEmailedAt })
+            .eq('team_id', teamId)
+            .eq('certificate_emailed_at', claimTs);
+        } catch {}
+      }
+    }
   } catch (err) {
     console.error('send-certificate-email error:', err);
     return respond({ success: false, message: 'Internal error while dispatching certificates.' }, 500);

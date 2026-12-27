@@ -16,9 +16,11 @@ import {
 } from 'lucide-react';
 import { ProblemStatementItem, TeamFeedbackRecord, TeamTicket } from '../../types';
 import { emitLiveStage } from '../../utils/liveStage';
+import { trafficController } from '../../utils/trafficController';
 import {
   fetchMyLeaderTeamFromSupabase,
   fetchMyLeaderTeamStatusFromSupabase,
+  invalidateMyRegisteredTeamCache,
   lockProblemStatement,
 } from '../../services/supabaseApi';
 import {
@@ -102,62 +104,112 @@ export const TeamPortalView: React.FC<TeamPortalViewProps> = ({ onBackHome }) =>
 
   const feedbackHydratedForRef = useRef<string>('');
   const restoreInFlightRef = useRef(false);
+  // Monotonic auth generation & active identity refs (immutable user.id + email + teamId)
+  // prevent stale async responses from overwriting state after logout or rapid account switch.
+  const authGenRef = useRef(0);
+  const activeUserIdRef = useRef<string | null>(null);
+  const activeLeaderEmailRef = useRef<string | null>(null);
+  const activeTeamIdRef = useRef<string | null>(null);
+
+  const clearPortalIdentityState = (errorMessage: string | null = null) => {
+    authGenRef.current++;
+    activeUserIdRef.current = null;
+    activeLeaderEmailRef.current = null;
+    activeTeamIdRef.current = null;
+    feedbackHydratedForRef.current = '';
+    waitingForReleaseRef.current = false;
+    syncInFlightRef.current = false;
+    invalidateMyRegisteredTeamCache();
+    saveTeamSession(null);
+    setGoogleEmailSignedIn(null);
+    setTicket(null);
+    setIsEvaluated(false);
+    setFeedbackRequired(false);
+    setFeedbackSubmitted(false);
+    setFeedbackRecord(null);
+    setFeedbackLoading(false);
+    setFeedbackJustSubmittedMsg(null);
+    setSelectedPS('');
+    setPsMessage(null);
+    setRepoUrl('');
+    setDemoUrl('');
+    setDeckUrl('');
+    setTechStack('');
+    setSummary('');
+    setSubmissionMsg(null);
+    setUploadingDeck(false);
+    setLocking(false);
+    setSubmittingProject(false);
+    setError(errorMessage);
+  };
 
   useEffect(() => {
     // Auto-sign in ONLY when a verified Team Leader Google OAuth session is active.
-    // Never keep a stale cached ticket when a teammate or different account signs in.
+    // Every async response checks authGenRef + activeLeaderEmailRef so stale Team A
+    // responses can NEVER overwrite Team B's portal after logout/account switch.
     const tryRestoreGoogleLeader = async () => {
-      if (!isSupabaseConfigured || !supabase || restoreInFlightRef.current) return;
+      if (!isSupabaseConfigured || !supabase) return;
+      const gen = ++authGenRef.current;
       restoreInFlightRef.current = true;
       try {
         const { data: sessData } = await supabase.auth.getSession();
+        if (authGenRef.current !== gen) return;
+        const userId = sessData?.session?.user?.id?.trim() || null;
         const email = sessData?.session?.user?.email?.trim().toLowerCase() || null;
-        setGoogleEmailSignedIn(email);
-        if (!email) {
-          saveTeamSession(null);
-          setTicket(null);
-          setFeedbackRecord(null);
-          setFeedbackSubmitted(false);
-          setFeedbackLoading(false);
-          feedbackHydratedForRef.current = '';
+        if (!userId || !email) {
+          clearPortalIdentityState(null);
           return;
         }
-        // Clean OAuth query/hash params from address bar once Supabase finishes restoring session
+        if (
+          (activeUserIdRef.current && activeUserIdRef.current !== userId) ||
+          (activeLeaderEmailRef.current && activeLeaderEmailRef.current !== email)
+        ) {
+          clearPortalIdentityState(null);
+        }
+        const activeGen = authGenRef.current;
+        activeUserIdRef.current = userId;
+        activeLeaderEmailRef.current = email;
+        setGoogleEmailSignedIn(email);
+
         if (window.location.search.includes('team=') || window.location.search.includes('code=') || window.location.hash.includes('access_token=')) {
           window.history.replaceState({}, '', `${window.location.pathname}#team`);
         }
-        // Fire team status + feedback status IN PARALLEL (eliminates mount waterfall & immediately sets isEvaluated!)
+
         setFeedbackLoading(true);
         const [res, fbStatus] = await Promise.all([
           fetchMyLeaderTeamFromSupabase(),
           fetchMyFeedbackStatus(),
         ]);
+        if (authGenRef.current !== activeGen || activeUserIdRef.current !== userId || activeLeaderEmailRef.current !== email) return;
         setFeedbackLoading(false);
+
         if (res.ok && res.ticket) {
+          // Verify returned ticket strictly matches the signed-in Google account
+          const returnedLeader = (res.ticket.leaderEmail || '').trim().toLowerCase();
+          if (returnedLeader && returnedLeader !== email) {
+            clearPortalIdentityState('Identity verification mismatch detected. Please sign in again.');
+            return;
+          }
+          activeTeamIdRef.current = res.ticket.teamId;
           setTicket(res.ticket);
           hydrateTeamFields(res.ticket);
           setError(null);
           void fetchMyLeaderTeamStatusFromSupabase().then((st) => {
+            if (authGenRef.current !== activeGen || activeTeamIdRef.current !== res.ticket!.teamId) return;
             if (st.ok && typeof st.evaluated === 'boolean') setIsEvaluated(st.evaluated);
           });
-          if (fbStatus.ok) {
+          if (fbStatus.ok && (!fbStatus.teamId || fbStatus.teamId.toUpperCase() === res.ticket.teamId.toUpperCase())) {
             setFeedbackRequired(fbStatus.required);
             setFeedbackSubmitted(fbStatus.submitted);
             setFeedbackRecord(fbStatus.feedback);
             feedbackHydratedForRef.current = res.ticket.teamId;
           }
         } else {
-          // Strictly clear any previously cached leader session (blocks teammates / other accounts)
-          saveTeamSession(null);
-          setTicket(null);
-          setFeedbackRecord(null);
-          setFeedbackSubmitted(false);
-          setIsEvaluated(false);
-          feedbackHydratedForRef.current = '';
-          setError(res.message);
+          clearPortalIdentityState(res.message);
+          setGoogleEmailSignedIn(email);
         }
       } catch {
-        setFeedbackLoading(false);
+        if (authGenRef.current === gen) setFeedbackLoading(false);
       } finally {
         restoreInFlightRef.current = false;
       }
@@ -167,32 +219,29 @@ export const TeamPortalView: React.FC<TeamPortalViewProps> = ({ onBackHome }) =>
     let authSub: { unsubscribe: () => void } | undefined;
     if (isSupabaseConfigured && supabase) {
       const { data } = supabase.auth.onAuthStateChange((event, session) => {
-        if (event === 'INITIAL_SESSION') return; // Already handled by tryRestoreGoogleLeader()
+        if (event === 'INITIAL_SESSION') return;
         if (event === 'SIGNED_OUT' || !session?.user?.email) {
-          setGoogleEmailSignedIn(null);
-          saveTeamSession(null);
-          setTicket(null);
-          setFeedbackRecord(null);
-          setFeedbackSubmitted(false);
-          setFeedbackLoading(false);
-          feedbackHydratedForRef.current = '';
+          clearPortalIdentityState(null);
           return;
         }
-        setGoogleEmailSignedIn(session.user.email.trim().toLowerCase());
-        void tryRestoreGoogleLeader();
+        const nextUserId = session.user.id?.trim() || null;
+        const nextEmail = session.user.email.trim().toLowerCase();
+        if (
+          (activeUserIdRef.current && nextUserId && activeUserIdRef.current !== nextUserId) ||
+          (activeLeaderEmailRef.current && activeLeaderEmailRef.current !== nextEmail)
+        ) {
+          clearPortalIdentityState(null);
+        }
+        setGoogleEmailSignedIn(nextEmail);
+        if (event === 'SIGNED_IN' || activeUserIdRef.current !== nextUserId || activeLeaderEmailRef.current !== nextEmail) {
+          void tryRestoreGoogleLeader();
+        }
       });
       authSub = data?.subscription;
     }
 
     const onGlobalIdle = () => {
-      setGoogleEmailSignedIn(null);
-      saveTeamSession(null);
-      setTicket(null);
-      setFeedbackRecord(null);
-      setFeedbackSubmitted(false);
-      setFeedbackLoading(false);
-      feedbackHydratedForRef.current = '';
-      setError('You were automatically logged out after 10 minutes of inactivity. Please sign in again.');
+      clearPortalIdentityState('You were automatically logged out after 10 minutes of inactivity. Please sign in again.');
     };
     window.addEventListener('synora-idle-logout', onGlobalIdle);
 
@@ -240,16 +289,19 @@ export const TeamPortalView: React.FC<TeamPortalViewProps> = ({ onBackHome }) =>
     }
     // Skip duplicate fetch if already hydrated in parallel with initial leader lookup
     if (feedbackHydratedForRef.current === ticket.teamId) return;
+    const expectedTeamId = ticket.teamId;
+    const activeGen = authGenRef.current;
     let active = true;
     setFeedbackLoading(true);
     void fetchMyFeedbackStatus().then((st) => {
-      if (!active) return;
+      if (!active || authGenRef.current !== activeGen || activeTeamIdRef.current !== expectedTeamId) return;
       setFeedbackLoading(false);
       if (!st.ok) return;
+      if (st.teamId && st.teamId.toUpperCase() !== expectedTeamId.toUpperCase()) return;
       setFeedbackRequired(st.required);
       setFeedbackSubmitted(st.submitted);
       setFeedbackRecord(st.feedback);
-      feedbackHydratedForRef.current = ticket.teamId;
+      feedbackHydratedForRef.current = expectedTeamId;
     });
     return () => {
       active = false;
@@ -287,9 +339,12 @@ export const TeamPortalView: React.FC<TeamPortalViewProps> = ({ onBackHome }) =>
       return;
     }
 
+    const expectedGen = authGenRef.current;
+    const expectedTeamId = ticket.teamId;
     setLocking(true);
     setPsMessage(null);
     const res = await lockProblemStatement(ticket, selectedPS, chosenObj?.code);
+    if (authGenRef.current !== expectedGen || activeTeamIdRef.current !== expectedTeamId) return;
     setLocking(false);
     if (res.ok && res.ticket) {
       setTicket(res.ticket);
@@ -307,9 +362,12 @@ export const TeamPortalView: React.FC<TeamPortalViewProps> = ({ onBackHome }) =>
   const handleDeckUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file || !ticket) return;
+    const expectedGen = authGenRef.current;
+    const expectedTeamId = ticket.teamId;
     setUploadingDeck(true);
     setSubmissionMsg(null);
-    const up = await uploadFileToStorage('submissions', ticket.teamId, file.name, file);
+    const up = await uploadFileToStorage('submissions', expectedTeamId, file.name, file);
+    if (authGenRef.current !== expectedGen || activeTeamIdRef.current !== expectedTeamId) return;
     setUploadingDeck(false);
     if (up.ok && (up.path || up.url)) {
       // Persist private storage path (never an expiring 1-hour signed URL)
@@ -324,10 +382,12 @@ export const TeamPortalView: React.FC<TeamPortalViewProps> = ({ onBackHome }) =>
   const handleSaveSubmission = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!ticket) return;
+    const expectedGen = authGenRef.current;
+    const expectedTeamId = ticket.teamId;
     setSubmittingProject(true);
     setSubmissionMsg(null);
     const res = await saveTeamSubmission(
-      ticket.teamId,
+      expectedTeamId,
       {
         repoUrl,
         demoUrl,
@@ -336,6 +396,7 @@ export const TeamPortalView: React.FC<TeamPortalViewProps> = ({ onBackHome }) =>
         techStack,
       }
     );
+    if (authGenRef.current !== expectedGen || activeTeamIdRef.current !== expectedTeamId) return;
     setSubmittingProject(false);
     setSubmissionMsg(res.message);
     if (res.ok) {
@@ -369,8 +430,10 @@ export const TeamPortalView: React.FC<TeamPortalViewProps> = ({ onBackHome }) =>
   const waitingForReleaseRef = useRef(false);
   const syncInFlightRef = useRef(false);
 
-  const syncTeamStatus = async (_teamId: string, showSpinner = false) => {
+  const syncTeamStatus = async (requestedTeamId: string, showSpinner = false) => {
     if (syncInFlightRef.current) return;
+    const expectedGen = authGenRef.current;
+    const expectedEmail = activeLeaderEmailRef.current;
     syncInFlightRef.current = true;
     if (showSpinner) setRefreshingStatus(true);
     try {
@@ -378,6 +441,7 @@ export const TeamPortalView: React.FC<TeamPortalViewProps> = ({ onBackHome }) =>
         fetchMyLeaderTeamStatusFromSupabase(),
         fetchEventConfig(showSpinner),
       ]);
+      if (authGenRef.current !== expectedGen || activeLeaderEmailRef.current !== expectedEmail) return;
       setSubmissionDeadline(cfg.submissionDeadline || '');
       setProjectSubmissionEnabled(Boolean(cfg.projectSubmissionEnabled));
       setTeamPortalEnabled(Boolean(cfg.teamPortalEnabled));
@@ -385,6 +449,14 @@ export const TeamPortalView: React.FC<TeamPortalViewProps> = ({ onBackHome }) =>
       if (cfg.certificateTemplateUrl) setTemplateUrl(cfg.certificateTemplateUrl);
       if (statusRes.ok && statusRes.ticket) {
         const latest = statusRes.ticket;
+        // Strictly refuse any mismatched teamId or leaderEmail update
+        if (
+          latest.teamId.toUpperCase() !== requestedTeamId.toUpperCase() ||
+          (expectedEmail && latest.leaderEmail && latest.leaderEmail.trim().toLowerCase() !== expectedEmail)
+        ) {
+          clearPortalIdentityState('Session changed. Please sign in again.');
+          return;
+        }
         const evaluated = Boolean(statusRes.evaluated);
         setIsEvaluated(evaluated);
         waitingForReleaseRef.current = Boolean(
@@ -393,14 +465,15 @@ export const TeamPortalView: React.FC<TeamPortalViewProps> = ({ onBackHome }) =>
             evaluated &&
             latest.certificateStatus !== 'issued'
         );
+        // Server-authoritative merge (do NOT retain stale checkedIn:true if organizer unchecked!)
         setTicket((prev) =>
-          prev
+          prev && prev.teamId === latest.teamId
             ? {
                 ...prev,
                 ...latest,
-                checkedIn: Boolean(latest.checkedIn || prev.checkedIn),
-                problemStatement: latest.problemStatement || prev.problemStatement,
-                problemStatementLocked: latest.problemStatementLocked,
+                checkedIn: Boolean(latest.checkedIn),
+                problemStatement: latest.problemStatement,
+                problemStatementLocked: Boolean(latest.problemStatementLocked),
               }
             : latest
         );
@@ -408,7 +481,7 @@ export const TeamPortalView: React.FC<TeamPortalViewProps> = ({ onBackHome }) =>
       setStorageTick((n) => n + 1);
     } finally {
       syncInFlightRef.current = false;
-      if (showSpinner) setRefreshingStatus(false);
+      if (showSpinner && authGenRef.current === expectedGen) setRefreshingStatus(false);
     }
   };
 
@@ -423,6 +496,7 @@ export const TeamPortalView: React.FC<TeamPortalViewProps> = ({ onBackHome }) =>
       if (disposed) return;
       const isUrgent = waitingForReleaseRef.current;
       const baseMs = isUrgent ? 35_000 : 60_000;
+      const mult = trafficController.getPollingMultiplier();
       const jitterMs = Math.floor(Math.random() * (isUrgent ? 10_000 : 15_000));
       timerId = window.setTimeout(() => {
         if (disposed) return;
@@ -430,13 +504,39 @@ export const TeamPortalView: React.FC<TeamPortalViewProps> = ({ onBackHome }) =>
           void syncTeamStatus(activeTeamId, false);
         }
         scheduleNext();
-      }, baseMs + jitterMs);
+      }, Math.round((baseMs + jitterMs) * mult));
     };
 
+    let lastVisSyncAt = 0;
     const onVisibility = () => {
-      if (!document.hidden) void syncTeamStatus(activeTeamId, false);
+      if (document.hidden) return;
+      const now = Date.now();
+      if (now - lastVisSyncAt < 15_000) return;
+      lastVisSyncAt = now;
+      void syncTeamStatus(activeTeamId, false);
     };
-    const onStorage = () => setStorageTick((n) => n + 1);
+    const onStorage = (e: StorageEvent) => {
+      // Cross-tab logout or account switch immediately clears this tab's Team Portal state
+      if (e.key === TEAM_PORTAL_SESSION_KEY) {
+        if (!e.newValue) {
+          clearPortalIdentityState(null);
+          return;
+        }
+        try {
+          const parsed = JSON.parse(e.newValue) as { ticket?: { teamId?: string; leaderEmail?: string } };
+          const nextTeamId = String(parsed?.ticket?.teamId || '').trim().toUpperCase();
+          const nextEmail = String(parsed?.ticket?.leaderEmail || '').trim().toLowerCase();
+          if (
+            (activeTeamIdRef.current && nextTeamId && nextTeamId !== activeTeamIdRef.current.toUpperCase()) ||
+            (activeLeaderEmailRef.current && nextEmail && nextEmail !== activeLeaderEmailRef.current)
+          ) {
+            clearPortalIdentityState('Account changed in another tab. Please reload or sign in again.');
+            return;
+          }
+        } catch {}
+      }
+      setStorageTick((n) => n + 1);
+    };
 
     document.addEventListener('visibilitychange', onVisibility);
     window.addEventListener('focus', onVisibility);
@@ -459,17 +559,21 @@ export const TeamPortalView: React.FC<TeamPortalViewProps> = ({ onBackHome }) =>
 
   const handleDownloadCertificate = async () => {
     if (!ticket || !isTeamQualified) return;
+    if (activeTeamIdRef.current !== ticket.teamId) return;
+    const expectedGen = authGenRef.current;
+    const expectedTeamId = ticket.teamId;
     setDownloadingZip(true);
     try {
       const zipBlob = await buildTeamCertificatesZip(ticket, undefined, templateUrl);
+      if (authGenRef.current !== expectedGen || activeTeamIdRef.current !== expectedTeamId) return;
       const url = URL.createObjectURL(zipBlob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `${ticket.teamId}-certificates.zip`;
+      a.download = `${expectedTeamId}-certificates.zip`;
       a.click();
       URL.revokeObjectURL(url);
     } finally {
-      setDownloadingZip(false);
+      if (authGenRef.current === expectedGen) setDownloadingZip(false);
     }
   };
 
@@ -510,16 +614,7 @@ export const TeamPortalView: React.FC<TeamPortalViewProps> = ({ onBackHome }) =>
             <button
               type="button"
               onClick={() => {
-                saveTeamSession(null);
-                setTicket(null);
-                setGoogleEmailSignedIn(null);
-                setIsEvaluated(false);
-                setFeedbackSubmitted(false);
-                setFeedbackRecord(null);
-                setFeedbackJustSubmittedMsg(null);
-                setPsMessage(null);
-                setSubmissionMsg(null);
-                feedbackHydratedForRef.current = '';
+                clearPortalIdentityState(null);
                 void signOutSupabaseAuth('local');
               }}
               className="inline-flex items-center gap-1.5 text-xs px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300"
@@ -585,9 +680,8 @@ export const TeamPortalView: React.FC<TeamPortalViewProps> = ({ onBackHome }) =>
                   <button
                     type="button"
                     onClick={() => {
-                      setGoogleEmailSignedIn(null);
-                      setError(null);
-                      void signOutSupabaseAuth();
+                      clearPortalIdentityState(null);
+                      void signOutSupabaseAuth('local');
                     }}
                     className="text-rose-300 hover:text-rose-200 font-semibold shrink-0"
                   >
@@ -857,7 +951,7 @@ export const TeamPortalView: React.FC<TeamPortalViewProps> = ({ onBackHome }) =>
                     <input
                       ref={deckFileRef}
                       type="file"
-                      accept="application/pdf,.ppt,.pptx"
+                      accept="application/pdf,image/png,image/jpeg"
                       className="hidden"
                       onChange={(e) => void handleDeckUpload(e)}
                     />
@@ -924,6 +1018,7 @@ export const TeamPortalView: React.FC<TeamPortalViewProps> = ({ onBackHome }) =>
                 loading={feedbackLoading}
                 existingFeedback={feedbackRecord}
                 onSubmitted={(fb) => {
+                  if (activeTeamIdRef.current !== ticket.teamId) return;
                   setFeedbackRecord(fb);
                   setFeedbackSubmitted(true);
                   setFeedbackJustSubmittedMsg('Thank you! Your feedback has been submitted and your certificates are now unlocked.');

@@ -87,6 +87,7 @@ export const RegistrationsHub: React.FC<RegistrationsHubProps> = ({
   const [busyTeamId, setBusyTeamId] = useState<string | null>(null);
   const [resendingId, setResendingId] = useState<string | null>(null);
   const [resentOkId, setResentOkId] = useState<string | null>(null);
+  const [visibleLimit, setVisibleLimit] = useState(75);
 
   const handleResendClick = async (team: TeamTicket) => {
     if (!onResendEmail) return;
@@ -398,7 +399,7 @@ export const RegistrationsHub: React.FC<RegistrationsHubProps> = ({
 
       {/* Registrations Cards List */}
       <div className="space-y-2.5">
-        {filtered.map((team) => {
+        {filtered.slice(0, visibleLimit).map((team) => {
           const isExpanded = Boolean(expandedIds[team.teamId]);
           const membersCount = getMemberCount(team);
           const hasMemberDetails = Array.isArray(team.memberDetails) && team.memberDetails.length > 0;
@@ -689,6 +690,18 @@ export const RegistrationsHub: React.FC<RegistrationsHubProps> = ({
             </div>
           );
         })}
+
+        {filtered.length > visibleLimit && (
+          <div className="pt-1 text-center">
+            <button
+              type="button"
+              onClick={() => setVisibleLimit((n) => n + 75)}
+              className="px-4 py-2 rounded-lg bg-stone-900 hover:bg-stone-800 text-cyan-300 border border-stone-700 text-xs font-semibold cursor-pointer"
+            >
+              Show more ({filtered.length - visibleLimit} remaining of {filtered.length})
+            </button>
+          </div>
+        )}
 
         {filtered.length === 0 && (
           <div className="py-12 text-center rounded-xl bg-stone-950/50 border border-stone-800 text-stone-400 text-xs">

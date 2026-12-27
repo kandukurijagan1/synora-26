@@ -103,6 +103,7 @@ export const SubmissionsHub: React.FC<SubmissionsHubProps> = ({
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [openingDeckId, setOpeningDeckId] = useState<string | null>(null);
+  const [visibleLimit, setVisibleLimit] = useState(75);
 
   const handleOpenPrivateDeck = async (teamId: string, deckPath: string) => {
     setOpeningDeckId(teamId);
@@ -861,7 +862,7 @@ export const SubmissionsHub: React.FC<SubmissionsHubProps> = ({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-800/80">
-                {filteredTeams.map((team) => {
+                {filteredTeams.slice(0, visibleLimit).map((team) => {
                   const submitted = hasProjectSubmission(team);
                   return (
                     <tr
@@ -1088,6 +1089,19 @@ export const SubmissionsHub: React.FC<SubmissionsHubProps> = ({
                     </tr>
                   );
                 })}
+                {filteredTeams.length > visibleLimit && (
+                  <tr>
+                    <td colSpan={6} className="px-4 py-3 text-center bg-slate-950/50">
+                      <button
+                        type="button"
+                        onClick={() => setVisibleLimit((n) => n + 75)}
+                        className="px-4 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-slate-700 text-xs font-semibold cursor-pointer"
+                      >
+                        Show more ({filteredTeams.length - visibleLimit} remaining of {filteredTeams.length})
+                      </button>
+                    </td>
+                  </tr>
+                )}
                 {filteredTeams.length === 0 && (
                   <tr>
                     <td colSpan={6} className="px-4 py-8 text-center text-slate-500">

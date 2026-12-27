@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Megaphone } from 'lucide-react';
 import { EventAnnouncement, fetchActiveAnnouncements } from '../../services/supabaseApi';
+import { trafficController } from '../../utils/trafficController';
 
 /**
  * High-concurrency broadcast banner (0 WebSockets).
@@ -20,8 +21,9 @@ export const LiveAnnouncementBanner: React.FC = () => {
     };
 
     const scheduleNext = () => {
-      // Jittered 55–75s window prevents synchronized traffic spikes
-      const delayMs = 55_000 + Math.floor(Math.random() * 20_000);
+      // Jittered 55–75s window scaled by adaptive traffic multiplier prevents synchronized spikes
+      const mult = trafficController.getPollingMultiplier();
+      const delayMs = Math.round((55_000 + Math.floor(Math.random() * 20_000)) * mult);
       timerId = window.setTimeout(() => {
         if (!document.hidden) void load(false);
         scheduleNext();

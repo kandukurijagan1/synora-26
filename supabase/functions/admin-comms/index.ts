@@ -20,6 +20,7 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.49.1';
 
 const DEFAULT_ALLOWED_ORIGINS = new Set([
+  'https://synorahackathon.netlify.app',
   'https://kandukurijagan1.github.io',
   'http://localhost:5173',
   'http://127.0.0.1:5173',
@@ -40,7 +41,7 @@ function buildCorsHeaders(req: Request): Record<string, string> {
           : configured[0]
       : DEFAULT_ALLOWED_ORIGINS.has(reqOrigin)
         ? reqOrigin
-        : 'https://kandukurijagan1.github.io';
+        : 'https://synorahackathon.netlify.app';
   return {
     'Access-Control-Allow-Origin': allowed,
     'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
@@ -213,6 +214,7 @@ async function sendTelegramAlert(params: {
           parse_mode: 'HTML',
           disable_web_page_preview: true,
         }),
+        signal: AbortSignal.timeout(8_000),
       });
       if (res.ok) {
         sentAny = true;
@@ -337,6 +339,7 @@ async function sendEmail(params: {
         method: 'POST',
         headers: { 'api-key': brevoKey, 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(8_000),
       });
       if (res.ok) return { ok: true, provider: 'brevo' };
       console.error('admin-comms brevo error:', res.status, (await res.text()).slice(0, 200));
@@ -359,6 +362,7 @@ async function sendEmail(params: {
         method: 'POST',
         headers: { Authorization: `Bearer ${resendKey}`, 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(8_000),
       });
       if (res.ok) return { ok: true, provider: 'resend' };
       console.error('admin-comms resend error:', res.status, (await res.text()).slice(0, 200));
@@ -480,7 +484,8 @@ Deno.serve(async (req: Request) => {
     // ACTION 1: submit_ticket (Participant/Visitor -> Admin Inbox + Email)
     // ------------------------------------------------------------------------
     if (action === 'submit_ticket') {
-      const ipLim = await checkLimit(adminClient, 'ticket_ip', clientIp, 5, 600);
+      // Campus Wi-Fi friendly IP ceiling (40/10m shared NAT); individual email still strictly capped at 3/10m
+      const ipLim = await checkLimit(adminClient, 'ticket_ip', clientIp, 40, 600);
       if (!ipLim.ok) return respond({ ok: false, message: ipLim.message }, ipLim.status || 429);
 
       const reporterEmail = (authUser?.email || String(body.email || '')).trim().toLowerCase();
@@ -764,16 +769,17 @@ Deno.serve(async (req: Request) => {
         return respond({ ok: false, message: 'Unsupported eventType.' }, 400);
       }
 
-      const isTelegramOnly = TELEGRAM_ONLY_EVENTS.has(eventType);
-      const ipLim = isTelegramOnly
-        ? await checkLimit(adminClient, 'tel_act_ip', clientIp, 60, 600)
-        : await checkLimit(adminClient, 'alert_ip', clientIp, 10, 600);
-      if (!ipLim.ok) return respond({ ok: false, message: ipLim.message }, ipLim.status || 429);
-
       // Require authenticated Google session for ALL admin alert events (blocks anonymous spoofing & quota drain)
       if (!authUser) {
         return respond({ ok: false, message: 'Authentication required for event alerts.' }, 401);
       }
+
+      // Key alert limits by authenticated user ID (not shared campus NAT IP)
+      const isTelegramOnly = TELEGRAM_ONLY_EVENTS.has(eventType);
+      const actorAlertLim = isTelegramOnly
+        ? await checkLimit(adminClient, 'tel_act_uid', authUser.id, 30, 600)
+        : await checkLimit(adminClient, 'alert_uid', authUser.id, 10, 600);
+      if (!actorAlertLim.ok) return respond({ ok: false, message: actorAlertLim.message }, actorAlertLim.status || 429);
 
       const staffOnlyEvents = new Set([
         'registration_closed',
@@ -892,14 +898,6 @@ Deno.serve(async (req: Request) => {
         return respond({ ok: false, message: 'Valid Pass / Team ID is required.' }, 400);
       }
 
-      const teamLim = await checkLimit(adminClient, 'resend_mail_team', teamId, 3, 600);
-      if (!teamLim.ok) {
-        return respond(
-          { ok: false, message: 'Confirmation email was already resent recently for this team. Please wait a few minutes.' },
-          teamLim.status || 429
-        );
-      }
-
       const appsScriptUrl = (Deno.env.get('APPS_SCRIPT_URL') || '').trim();
       const appsScriptAdminKey = (Deno.env.get('APPS_SCRIPT_ADMIN_KEY') || '').trim();
       if (!/^https:\/\/script\.google\.com\/macros\/s\//i.test(appsScriptUrl) || !appsScriptAdminKey) {
@@ -916,7 +914,7 @@ Deno.serve(async (req: Request) => {
 
       const { data: teamRow, error: teamErr } = await adminClient
         .from('teams')
-        .select('team_id, leader_email')
+        .select('team_id, team_name, college, leader_name, leader_email, leader_phone, members')
         .eq('team_id', teamId)
         .maybeSingle();
       if (teamErr || !teamRow) {
@@ -928,10 +926,25 @@ Deno.serve(async (req: Request) => {
         return respond({ ok: false, message: 'This team does not have a valid Team Leader email address.' }, 400);
       }
 
+      // Reserve per-team cooldown ONLY after validating config & team existence
+      const teamLim = await checkLimit(adminClient, 'resend_mail_team', teamId, 3, 600);
+      if (!teamLim.ok) {
+        return respond(
+          { ok: false, message: 'Confirmation email was already resent recently for this team. Please wait a few minutes.' },
+          teamLim.status || 429
+        );
+      }
+
       const form = new URLSearchParams({
         action: 'resendconfirmation',
         teamId,
         adminKey: appsScriptAdminKey,
+        teamName: String(teamRow.team_name || ''),
+        college: String(teamRow.college || ''),
+        leaderName: String(teamRow.leader_name || ''),
+        leaderEmail,
+        leaderPhone: String(teamRow.leader_phone || ''),
+        members: Array.isArray(teamRow.members) ? teamRow.members.map((m) => String(m || '')).filter(Boolean).join(', ') : '',
       });
 
       let gasRes: Response;
@@ -941,11 +954,20 @@ Deno.serve(async (req: Request) => {
           redirect: 'follow',
           headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
           body: form.toString(),
+          signal: AbortSignal.timeout(15_000),
         });
       } catch (e) {
         console.error('admin-comms Code.gs resend exception:', String(e).slice(0, 200));
+        await adminClient.from('email_dispatch_log').insert({
+          team_id: teamId,
+          recipient_email: leaderEmail,
+          provider: 'apps_script:resend',
+          status: 'failed',
+          error_message: String(e).slice(0, 300),
+          dispatched_by: authUser.email,
+        });
         return respond(
-          { ok: false, emailSent: false, message: 'Could not reach main Code.gs registration mailer.' },
+          { ok: false, emailSent: false, message: 'Could not reach main Code.gs registration mailer (timeout or network error).' },
           502
         );
       }
@@ -957,7 +979,16 @@ Deno.serve(async (req: Request) => {
       } catch {}
 
       if (!gasRes.ok || parsed.status !== 'success') {
-        console.error('admin-comms Code.gs resend rejected:', gasRes.status, (parsed.message || raw).slice(0, 200));
+        const errMsg = parsed.message || raw.slice(0, 200) || `HTTP ${gasRes.status}`;
+        console.error('admin-comms Code.gs resend rejected:', gasRes.status, errMsg.slice(0, 200));
+        await adminClient.from('email_dispatch_log').insert({
+          team_id: teamId,
+          recipient_email: leaderEmail,
+          provider: 'apps_script:resend',
+          status: 'failed',
+          error_message: errMsg.slice(0, 500),
+          dispatched_by: authUser.email,
+        });
         return respond(
           {
             ok: false,
@@ -971,6 +1002,14 @@ Deno.serve(async (req: Request) => {
       }
 
       const deliveredTo = parsed.sentTo ? String(parsed.sentTo) : leaderEmail;
+      await adminClient.from('email_dispatch_log').insert({
+        team_id: teamId,
+        recipient_email: deliveredTo,
+        provider: 'apps_script:resend',
+        status: 'sent',
+        error_message: null,
+        dispatched_by: authUser.email,
+      });
       return respond(
         {
           ok: true,

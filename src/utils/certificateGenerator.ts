@@ -318,18 +318,23 @@ export async function buildTeamCertificatesZip(
   const participants = getTeamParticipants(team);
   const sharedCanvas = document.createElement('canvas');
 
-  for (const person of participants) {
-    const blob = await renderCertificateBlob(person, team.teamName, team.college, {
-      rankLabel,
-      templateUrl,
-      reuseCanvas: sharedCanvas,
-    });
-    const safeName = person.replace(/[^a-zA-Z0-9_-]/g, '_');
-    const suffix = rankLabel ? `-${rankLabel.replace(/[^a-zA-Z0-9]+/g, '_')}` : '';
-    zip.file(`${safeName}${suffix}-certificate.png`, blob);
-  }
+  try {
+    for (const person of participants) {
+      const blob = await renderCertificateBlob(person, team.teamName, team.college, {
+        rankLabel,
+        templateUrl,
+        reuseCanvas: sharedCanvas,
+      });
+      const safeName = person.replace(/[^a-zA-Z0-9_-]/g, '_');
+      const suffix = rankLabel ? `-${rankLabel.replace(/[^a-zA-Z0-9]+/g, '_')}` : '';
+      zip.file(`${safeName}${suffix}-certificate.png`, blob);
+    }
 
-  return await zip.generateAsync({ type: 'blob', compression: 'STORE' });
+    return await zip.generateAsync({ type: 'blob', compression: 'STORE' });
+  } finally {
+    sharedCanvas.width = 0;
+    sharedCanvas.height = 0;
+  }
 }
 
 export async function buildTeamCertificateAttachments(

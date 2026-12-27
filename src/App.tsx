@@ -29,6 +29,7 @@ import {
   heartbeatActiveSession,
   notifyAdminEventOnce,
   sendAdminExitBeacon,
+  setCachedAuthBearerToken,
   signOutSupabaseAuth,
 } from './services/platformService';
 import { getOrganizerSessionSync, terminateSession } from './utils/security';
@@ -92,6 +93,7 @@ export const App: React.FC = () => {
     let active = true;
     const reportLogin = (session: any) => {
       if (!active) return;
+      setCachedAuthBearerToken(session?.access_token || '');
       const email = String(session?.user?.email || '').trim().toLowerCase();
       signedInEmailRef.current = email;
       if (!email) return;
@@ -112,10 +114,12 @@ export const App: React.FC = () => {
         } catch {}
         setIdleLogoutNotice(null);
         reportLogin(session);
-      } else if (event === 'INITIAL_SESSION') {
-        reportLogin(session);
+      } else if (event === 'INITIAL_SESSION' || event === 'TOKEN_REFRESHED') {
+        if (event === 'TOKEN_REFRESHED') setCachedAuthBearerToken(session?.access_token || '');
+        else reportLogin(session);
       } else if (event === 'SIGNED_OUT') {
         signedInEmailRef.current = '';
+        setCachedAuthBearerToken('');
       }
     });
 
@@ -123,6 +127,8 @@ export const App: React.FC = () => {
       const email = signedInEmailRef.current;
       const step = regStepRef.current;
       if (!email && step === null) return;
+      // Avoid noisy "User Left" alerts during transient tab switches (e.g. mobile UPI app switch)
+      if (step === 4 && document.visibilityState === 'hidden') return;
       const isPayment = step === 4;
       sendAdminExitBeacon({
         title: isPayment
@@ -264,19 +270,24 @@ export const App: React.FC = () => {
     };
   }, []);
 
-  // Zero-WebSocket presence heartbeat + live stage telemetry + piggybacked pings (55-65s jittered)
+  // Zero-WebSocket presence heartbeat + live stage telemetry + piggybacked pings (55-65s jittered, 20s cooldown)
   useEffect(() => {
-    const viewForPresence = registrationStep !== null && activeView === 'home' ? 'register' : activeView;
-    const stepForPresence = viewForPresence === 'register' ? registrationStep : null;
+    const viewForPresence = regStepRef.current !== null && activeView === 'home' ? 'register' : activeView;
     let active = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let interval: ReturnType<typeof setInterval> | undefined;
+    let lastBeatAt = 0;
 
-    const sendBeat = () => {
+    const sendBeat = (force = false) => {
       if (document.hidden) return;
+      const now = Date.now();
+      if (!force && now - lastBeatAt < 20_000) return;
+      lastBeatAt = now;
+      const liveStep = activeView === 'home' ? regStepRef.current : null;
+      const liveView = liveStep !== null && activeView === 'home' ? 'register' : viewForPresence;
       void heartbeatActiveSession(
-        viewForPresence,
-        stepForPresence,
+        liveView,
+        liveStep,
         stageSectionRef.current,
         stageMetaRef.current
       ).then((pings) => {
@@ -295,7 +306,7 @@ export const App: React.FC = () => {
       stageMetaRef.current = nextMeta;
       if (changedSection || changedMeta) {
         if (stageBeatTimerRef.current) clearTimeout(stageBeatTimerRef.current);
-        stageBeatTimerRef.current = setTimeout(sendBeat, 1400);
+        stageBeatTimerRef.current = setTimeout(() => sendBeat(false), 3000);
       }
     };
 
@@ -307,14 +318,14 @@ export const App: React.FC = () => {
       const sectionIds = ['about', 'timeline', 'prizes', 'faq', 'coordinators', 'contact'];
       observer = new IntersectionObserver(
         (entries) => {
-          if (registrationStep !== null) return;
+          if (regStepRef.current !== null) return;
           const visible = entries
             .filter((en) => en.isIntersecting)
             .sort((a, b) => b.intersectionRatio - a.intersectionRatio)[0];
           if (visible?.target?.id && visible.target.id !== stageSectionRef.current) {
             stageSectionRef.current = visible.target.id;
             if (stageBeatTimerRef.current) clearTimeout(stageBeatTimerRef.current);
-            stageBeatTimerRef.current = setTimeout(sendBeat, 2000);
+            stageBeatTimerRef.current = setTimeout(() => sendBeat(false), 4000);
           }
         },
         { threshold: [0.35, 0.6] }
@@ -329,12 +340,12 @@ export const App: React.FC = () => {
       stageSectionRef.current = null;
     }
 
-    timer = setTimeout(sendBeat, 800);
+    timer = setTimeout(() => sendBeat(true), 800);
     const jitterMs = 55000 + Math.floor(Math.random() * 10000);
-    interval = setInterval(sendBeat, jitterMs);
+    interval = setInterval(() => sendBeat(false), jitterMs);
 
     const onVis = () => {
-      if (!document.hidden) sendBeat();
+      if (!document.hidden) sendBeat(false);
     };
     document.addEventListener('visibilitychange', onVis);
 
@@ -347,7 +358,7 @@ export const App: React.FC = () => {
       window.removeEventListener(LIVE_STAGE_EVENT, onStageUpdate);
       document.removeEventListener('visibilitychange', onVis);
     };
-  }, [activeView, registrationStep]);
+  }, [activeView]);
 
   useEffect(() => {
     let active = true;

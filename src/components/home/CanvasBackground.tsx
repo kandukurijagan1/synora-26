@@ -59,9 +59,10 @@ export const CanvasBackground: React.FC = () => {
       });
     }
 
+    let isRunning = true;
     const render = () => {
-      if (document.hidden) {
-        animationFrameId = requestAnimationFrame(render);
+      if (!isRunning || document.hidden) {
+        animationFrameId = 0;
         return;
       }
       ctx.clearRect(0, 0, width, height);
@@ -119,11 +120,20 @@ export const CanvasBackground: React.FC = () => {
       animationFrameId = requestAnimationFrame(render);
     };
 
+    const handleVisibility = () => {
+      if (!document.hidden && isRunning && animationFrameId === 0) {
+        animationFrameId = requestAnimationFrame(render);
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+
     render();
 
     return () => {
+      isRunning = false;
       window.removeEventListener('resize', handleResize);
       window.removeEventListener('mousemove', handleMouseMove);
+      document.removeEventListener('visibilitychange', handleVisibility);
       cancelAnimationFrame(animationFrameId);
     };
   }, []);

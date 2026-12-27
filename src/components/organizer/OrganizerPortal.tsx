@@ -49,19 +49,33 @@ import {
   GitBranch,
   Globe
 } from 'lucide-react';
-import { JudgingLeaderboard } from './JudgingLeaderboard';
-import { RegistrationsHub } from './RegistrationsHub';
-import { SubmissionsHub, hasProjectSubmission } from './SubmissionsHub';
-import { ProblemStatementTrackerPanel } from './ProblemStatementTrackerPanel';
-import { AccessManager } from './AccessManager';
-import { FeedbackAnalyticsPanel } from './FeedbackAnalyticsPanel';
-import { CertificateHub } from './CertificateHub';
-import { OrganizerAnalyticsHub } from './OrganizerAnalyticsHub';
-import { EventConfigManager } from './EventConfigManager';
-import { SupportInboxPanel } from './SupportInboxPanel';
+const JudgingLeaderboard = React.lazy(() => import('./JudgingLeaderboard').then((m) => ({ default: m.JudgingLeaderboard })));
+const RegistrationsHub = React.lazy(() => import('./RegistrationsHub').then((m) => ({ default: m.RegistrationsHub })));
+const SubmissionsHub = React.lazy(() => import('./SubmissionsHub').then((m) => ({ default: m.SubmissionsHub })));
+const ProblemStatementTrackerPanel = React.lazy(() => import('./ProblemStatementTrackerPanel').then((m) => ({ default: m.ProblemStatementTrackerPanel })));
+const AccessManager = React.lazy(() => import('./AccessManager').then((m) => ({ default: m.AccessManager })));
+const FeedbackAnalyticsPanel = React.lazy(() => import('./FeedbackAnalyticsPanel').then((m) => ({ default: m.FeedbackAnalyticsPanel })));
+const CertificateHub = React.lazy(() => import('./CertificateHub').then((m) => ({ default: m.CertificateHub })));
+const OrganizerAnalyticsHub = React.lazy(() => import('./OrganizerAnalyticsHub').then((m) => ({ default: m.OrganizerAnalyticsHub })));
+const EventConfigManager = React.lazy(() => import('./EventConfigManager').then((m) => ({ default: m.EventConfigManager })));
+const SupportInboxPanel = React.lazy(() => import('./SupportInboxPanel').then((m) => ({ default: m.SupportInboxPanel })));
+
+const hasProjectSubmission = (t: TeamTicket): boolean =>
+  Boolean(
+    t.submittedAt ||
+      t.submissionRepoUrl ||
+      t.submissionDemoUrl ||
+      t.submissionDeckUrl ||
+      t.submissionSummary
+  );
+
+const TabLoadingFallback: React.FC = () => (
+  <div className="p-8 text-center text-xs text-stone-400">Loading module...</div>
+);
 import {
   isPrimaryAdmin,
   PRIMARY_ADMIN_EMAIL,
+  invalidateTeamsCache,
   subscribeToTeamsRealtime,
   flushOfflineCheckinQueue,
   syncAccessListToLocalSecurity,
@@ -77,20 +91,22 @@ import {
   searchTeamsInSupabase,
 } from '../../services/supabaseApi';
 import {
+  RegistrationSyncQueueStats,
   fetchActiveSessions,
+  fetchRegistrationSyncQueueStats,
   getSupportTicketBadge,
   notifyAdminEvent,
+  requeueFailedSyncJobs,
   resendRegistrationConfirmationEmail,
   signInWithSupabaseGoogleOAuth,
   signOutSupabaseAuth,
 } from '../../services/platformService';
 import { supabase, isSupabaseConfigured } from '../../services/supabaseClient';
 import { getSignedStorageUrl, StorageBucket } from '../../services/storageService';
-import { Html5Qrcode } from 'html5-qrcode';
+import type { Html5Qrcode } from 'html5-qrcode';
 import confetti from 'canvas-confetti';
 import { SynoraApi, extractTeamIdFromQr, reconstructTicketFromQr } from '../../services/api';
 import { decodeQrFromImageFile } from '../../utils/qrDecoder';
-import { GOOGLE_APPS_SCRIPT_SOURCE } from '../../data/appsScriptSource';
 import {
   sendOtpToAuthorizedEmail,
   verifyEmailOtp,
@@ -185,23 +201,50 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
   const [activeTab, setActiveTab] = useState<'all' | 'registrations' | 'present' | 'pending' | 'student' | 'faculty' | 'ps_tracker' | 'submissions' | 'judging' | 'certificates' | 'analytics' | 'inbox' | 'feedback' | 'access' | 'live' | 'setup'>('all');
   const [liveBadge, setLiveBadge] = useState<{ total: number; paymentRisk: number }>({ total: 0, paymentRisk: 0 });
   const [inboxBadge, setInboxBadge] = useState<{ open: number; urgent: number }>({ open: 0, urgent: 0 });
+  const [syncQueueStats, setSyncQueueStats] = useState<RegistrationSyncQueueStats | null>(null);
+  const [requeueingSync, setRequeueingSync] = useState(false);
+  const [appsScriptSourceText, setAppsScriptSourceText] = useState<string>('');
+  const pendingRosterFlushRef = useRef<Map<string, TeamTicket>>(new Map());
+  const rosterFlushTimerRef = useRef<number | undefined>(undefined);
 
+  // Only subscribe to Realtime & flush offline check-in queue AFTER staff authentication
   useEffect(() => {
+    if (!isAuthenticated) return;
+
     syncAccessListToLocalSecurity().then(() => {
       setAuthorizedOrganizersList(getAllAuthorizedOrganizers());
     });
 
+    const flushPendingRoster = () => {
+      if (rosterFlushTimerRef.current !== undefined) {
+        window.clearTimeout(rosterFlushTimerRef.current);
+        rosterFlushTimerRef.current = undefined;
+      }
+      if (pendingRosterFlushRef.current.size === 0) return;
+      pendingRosterFlushRef.current.forEach((ticket) => {
+        SynoraApi.saveToAttendanceRoster(ticket);
+      });
+      pendingRosterFlushRef.current.clear();
+    };
+
+    const scheduleRosterSave = (ticket: TeamTicket) => {
+      pendingRosterFlushRef.current.set(ticket.teamId, ticket);
+      if (rosterFlushTimerRef.current !== undefined) return;
+      rosterFlushTimerRef.current = window.setTimeout(flushPendingRoster, 2000);
+    };
+
     const unsub = subscribeToTeamsRealtime((updatedTicket) => {
+      invalidateTeamsCache();
       setTeams((prev) => {
         const idx = prev.findIndex((t) => t.teamId === updatedTicket.teamId);
         if (idx >= 0) {
           const next = [...prev];
           const merged = { ...next[idx], ...updatedTicket };
           next[idx] = merged;
-          SynoraApi.saveToAttendanceRoster(merged);
+          scheduleRosterSave(merged);
           return next;
         }
-        SynoraApi.saveToAttendanceRoster(updatedTicket);
+        scheduleRosterSave(updatedTicket);
         return [updatedTicket, ...prev];
       });
     });
@@ -214,9 +257,10 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
 
     return () => {
       unsub();
+      flushPendingRoster();
       window.removeEventListener('online', handleOnline);
     };
-  }, []);
+  }, [isAuthenticated]);
   const [selectedTeam, setSelectedTeam] = useState<TeamTicket | null>(null);
   const [focusEvalTeamId, setFocusEvalTeamId] = useState<string | null>(null);
   const [isDetailModalOpen, setIsDetailModalOpen] = useState(false);
@@ -229,6 +273,13 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
   const [loadingTeamProofs, setLoadingTeamProofs] = useState(false);
   const [isReceiptModalOpen, setIsReceiptModalOpen] = useState(false);
   const [isAppsScriptModalOpen, setIsAppsScriptModalOpen] = useState(false);
+
+  useEffect(() => {
+    if (!isAppsScriptModalOpen || appsScriptSourceText) return;
+    void import('../../data/appsScriptSource').then((mod) => {
+      setAppsScriptSourceText(mod.GOOGLE_APPS_SCRIPT_SOURCE);
+    });
+  }, [isAppsScriptModalOpen, appsScriptSourceText]);
 
   // Lazy-fetch legacy base64 proofs & Drive/Storage URLs when opening Team Details modal
   useEffect(() => {
@@ -1117,9 +1168,9 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
     }
   }, [effectiveRole, isJudge, canViewAttendance]);
 
-  // Lightweight live online counter pill for Admin (skipped on 'live' tab to avoid duplicate polling)
+  // Lightweight live online counter pill for Admin (skipped on 'live' and 'setup' tabs to avoid duplicate polling)
   useEffect(() => {
-    if (!isChiefAdmin || !isAuthenticated || activeTab === 'live') return;
+    if (!isChiefAdmin || !isAuthenticated || activeTab === 'live' || activeTab === 'setup') return;
     let active = true;
     const poll = () => {
       if (document.hidden) return;
@@ -1138,6 +1189,24 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
       clearInterval(t);
     };
   }, [isChiefAdmin, isAuthenticated, activeTab]);
+
+  // Lightweight background sync queue health monitor for Chief Admin (0 extra load when hidden)
+  useEffect(() => {
+    if (!isChiefAdmin || !isAuthenticated) return;
+    let active = true;
+    const pollQueue = () => {
+      if (document.hidden) return;
+      void fetchRegistrationSyncQueueStats(false).then((st) => {
+        if (active && st.ok) setSyncQueueStats(st);
+      });
+    };
+    pollQueue();
+    const t = setInterval(pollQueue, 60_000);
+    return () => {
+      active = false;
+      clearInterval(t);
+    };
+  }, [isChiefAdmin, isAuthenticated]);
 
   // Lightweight open support ticket badge for Admin & Coordinator
   useEffect(() => {
@@ -1460,7 +1529,8 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
           qrScannerRef.current = null;
         }
 
-        const scanner = new Html5Qrcode('organizer-qr-reader');
+        const { Html5Qrcode: Html5QrcodeLib } = await import('html5-qrcode');
+        const scanner = new Html5QrcodeLib('organizer-qr-reader');
         qrScannerRef.current = scanner;
 
         const config = {
@@ -2856,7 +2926,26 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
                                     : 'Attendance Register & Certificate Dispatch'}
                   </span>
                 </div>
-                <div className="flex items-center gap-3 text-xs text-stone-400 font-mono">
+                <div className="flex flex-wrap items-center gap-3 text-xs text-stone-400 font-mono">
+                  {isChiefAdmin && syncQueueStats && (syncQueueStats.failedRetryable > 0 || syncQueueStats.deadLetter > 0) && (
+                    <button
+                      type="button"
+                      disabled={requeueingSync}
+                      onClick={async () => {
+                        setRequeueingSync(true);
+                        await requeueFailedSyncJobs();
+                        const fresh = await fetchRegistrationSyncQueueStats(true);
+                        if (fresh.ok) setSyncQueueStats(fresh);
+                        setRequeueingSync(false);
+                      }}
+                      className="px-2.5 py-0.5 rounded bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-200 font-sans font-semibold text-[11px] cursor-pointer disabled:opacity-50"
+                      title="Retry failed Google Sheets / email backup sync jobs"
+                    >
+                      {requeueingSync
+                        ? 'Requeueing...'
+                        : `Retry Sync (${syncQueueStats.failedRetryable + syncQueueStats.deadLetter})`}
+                    </button>
+                  )}
                   {selectedTeamIds.length > 0 && (
                     <span className="text-orange-300 font-bold bg-orange-950/80 px-2 py-0.5 rounded border border-orange-500/40">
                       {selectedTeamIds.length} Selected
@@ -2870,6 +2959,7 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
                 </div>
               </div>
 
+              <React.Suspense fallback={<TabLoadingFallback />}>
               {activeTab === 'registrations' && canViewAttendance && (
                 <RegistrationsHub
                   teams={teams}
@@ -3068,6 +3158,7 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
                   />
                 </div>
               )}
+              </React.Suspense>
 
               <div
                 className={
@@ -4818,7 +4909,7 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
                   <button
                     type="button"
                     onClick={() => {
-                      navigator.clipboard.writeText(GOOGLE_APPS_SCRIPT_SOURCE);
+                      navigator.clipboard.writeText(appsScriptSourceText);
                       setCopiedScript(true);
                       soundFX.playSuccess();
                       setTimeout(() => setCopiedScript(false), 3000);
@@ -4841,7 +4932,7 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
 
                 {/* Code Preview */}
                 <div className="relative rounded-2xl overflow-hidden border border-stone-700 bg-stone-950 max-h-80 overflow-y-auto font-mono text-[11px] p-4 text-stone-300 leading-relaxed">
-                  <pre className="whitespace-pre-wrap">{GOOGLE_APPS_SCRIPT_SOURCE}</pre>
+                  <pre className="whitespace-pre-wrap">{appsScriptSourceText || 'Loading Apps Script source...'}</pre>
                 </div>
               </div>
 

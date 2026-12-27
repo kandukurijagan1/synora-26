@@ -47,7 +47,6 @@ import {
   deleteProblemStatement,
   signInWithSupabaseGoogleOAuth,
 } from '../../services/platformService';
-import migrationSql from '../../../supabase/migrations/001_production_upgrade.sql?raw';
 import { uploadFileToStorage } from '../../services/storageService';
 import { isPrimaryAdmin, PRIMARY_ADMIN_EMAIL } from '../../services/supabaseApi';
 import { normalizeEvaluationRound, normalizeEvaluationRounds } from '../../utils/evaluationRounds';
@@ -56,6 +55,7 @@ import {
   formatRegistrationStepLabel,
   isStaffSession,
 } from './LivePresencePanel';
+import { SystemHealthPanel } from './SystemHealthPanel';
 
 interface EventConfigManagerProps {
   currentUserEmail: string;
@@ -140,7 +140,8 @@ export const EventConfigManager: React.FC<EventConfigManagerProps> = ({
 
   const handleCopyMigrationSql = async () => {
     try {
-      await navigator.clipboard.writeText(migrationSql);
+      const mod = await import('../../../supabase/migrations/001_production_upgrade.sql?raw');
+      await navigator.clipboard.writeText(mod.default);
       setFeedback('Copied supabase/migrations/001_production_upgrade.sql to clipboard! Paste & run in Supabase SQL Editor.');
     } catch {
       setFeedback('Could not access clipboard. Open supabase/migrations/001_production_upgrade.sql in your workspace.');
@@ -163,11 +164,10 @@ export const EventConfigManager: React.FC<EventConfigManagerProps> = ({
   };
 
   useEffect(() => {
-    if (isOwner) {
-      void loadAll();
-      void runHealthCheck();
-    }
-  }, [isOwner]);
+    if (!isOwner || mode === 'live-only') return;
+    void loadAll();
+    void runHealthCheck();
+  }, [isOwner, mode]);
 
   if (!isOwner) {
     return (
@@ -612,6 +612,9 @@ export const EventConfigManager: React.FC<EventConfigManagerProps> = ({
           {config.feedbackRequiredForCertificates !== false ? 'Make Optional' : 'Require Feedback'}
         </button>
       </div>
+
+      {/* 0a. Live System Health & Traffic Control (Chief Admin only) */}
+      <SystemHealthPanel />
 
       {/* 0b. Live Logged-In Users Monitor */}
       <LivePresencePanel

@@ -3,6 +3,7 @@ import { EVENT_DETAILS } from '../data/hackathonData';
 import { getOrganizerSessionSync } from '../utils/security';
 import { isSupabaseConfigured, supabase } from './supabaseClient';
 import { fetchRegistrationGateStatus } from './platformService';
+import { trafficController } from '../utils/trafficController';
 import {
   registerTeamInSupabase,
   fetchTicketFromSupabase,
@@ -481,7 +482,18 @@ export class SynoraApi {
    * On successful sync, localStorage is fully REPLACED (not merged) with sheet data.
    * This prevents phantom/stale teams from accumulating in local storage.
    */
+  private static activeSheetSync: Promise<{ success: boolean; count: number; teams: TeamTicket[]; message: string }> | null = null;
+
   public static async syncWithGoogleSheet(): Promise<{ success: boolean; count: number; teams: TeamTicket[]; message: string }> {
+    if (this.activeSheetSync) return this.activeSheetSync;
+    const run = this._syncWithGoogleSheetInner();
+    this.activeSheetSync = run.finally(() => {
+      this.activeSheetSync = null;
+    });
+    return run;
+  }
+
+  private static async _syncWithGoogleSheetInner(): Promise<{ success: boolean; count: number; teams: TeamTicket[]; message: string }> {
     const authToken = getOrganizerSessionSync()?.token || '';
     const params = new URLSearchParams({
       action: 'getallteams',
@@ -554,7 +566,8 @@ export class SynoraApi {
         mergedMap.set(key, prev ? { ...t, ...prev } : t);
       });
 
-      // 2. Overlay Supabase records (authoritative live check-in, PS lock, and certificates)
+      // 2. Overlay Supabase records (authoritative live check-in, PS lock, and certificates).
+      //    NEVER let stale Sheet `checkedIn: true` revert an authoritative Supabase uncheck!
       const sbIds = new Set<string>();
       sbTeams.forEach((raw) => {
         const t = this.normalizeTicket(raw);
@@ -562,7 +575,7 @@ export class SynoraApi {
         if (!key || deletedIds.has(key)) return;
         sbIds.add(key);
         const existing = mergedMap.get(key);
-        mergedMap.set(key, existing ? { ...existing, ...t, checkedIn: Boolean(t.checkedIn || existing.checkedIn) } : t);
+        mergedMap.set(key, existing ? { ...existing, ...t, checkedIn: Boolean(t.checkedIn) } : t);
       });
 
       // 3. Background batch backfill any Google Sheet-only teams into Supabase (1 request)
@@ -611,12 +624,17 @@ export class SynoraApi {
    */
   public static saveToAttendanceRoster(ticket: TeamTicket): void {
     try {
+      const slimTicket: TeamTicket = {
+        ...ticket,
+        paymentScreenshotBase64: undefined,
+        collegeIdCardBase64: undefined,
+      };
       const teams = this.getAllTeams();
-      const idx = teams.findIndex((t) => t.teamId.toUpperCase() === ticket.teamId.toUpperCase());
+      const idx = teams.findIndex((t) => t.teamId.toUpperCase() === slimTicket.teamId.toUpperCase());
       if (idx >= 0) {
-        teams[idx] = { ...teams[idx], ...ticket };
+        teams[idx] = { ...teams[idx], ...slimTicket };
       } else {
-        teams.unshift(ticket);
+        teams.unshift(slimTicket);
       }
       localStorage.setItem(ATTENDANCE_TEAMS_KEY, encryptPayload(teams));
     } catch (e) {
@@ -629,39 +647,53 @@ export class SynoraApi {
    */
   public static async syncCheckInToAppsScript(ticket: TeamTicket, organizerName = 'Desk Coordinator'): Promise<{ success: boolean; message?: string }> {
     try {
-      const params = new URLSearchParams({
-        action: 'checkin',
-        teamId: ticket.teamId || '',
-        teamName: ticket.teamName || '',
-        leaderName: ticket.leaderName || '',
-        leaderEmail: ticket.leaderEmail || '',
-        leaderPhone: ticket.leaderPhone || '',
-        college: ticket.college || '',
-        category: ticket.participantCategory || 'student',
-        totalFee: String(ticket.totalFee || 400),
-        txnId: ticket.txnId || '',
-        member1Name: ticket.memberDetails?.[0]?.name || ticket.members?.[0] || '',
-        member1Email: ticket.memberDetails?.[0]?.email || '',
-        member1Phone: ticket.memberDetails?.[0]?.phone || '',
-        member2Name: ticket.memberDetails?.[1]?.name || ticket.members?.[1] || '',
-        member3Name: ticket.memberDetails?.[2]?.name || ticket.members?.[2] || '',
-        organizerName: organizerName || 'Desk Coordinator',
-        sessionToken: getOrganizerSessionSync()?.token || '',
-        adminKey: getOrganizerSessionSync()?.token || ''
-      });
-      const res = await fetch(this.getScriptUrl(), { 
-        method: 'POST',
-        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-        body: params.toString()
-      });
-      const data = await res.json();
-      if (data && data.status === 'success') {
-        return { success: true };
-      }
-      return { success: false, message: data?.message || 'Backend check-in failed.' };
-    } catch (err) {
+      return await trafficController.schedule(
+        3,
+        async () => {
+          const params = new URLSearchParams({
+            action: 'checkin',
+            teamId: ticket.teamId || '',
+            teamName: ticket.teamName || '',
+            leaderName: ticket.leaderName || '',
+            leaderEmail: ticket.leaderEmail || '',
+            leaderPhone: ticket.leaderPhone || '',
+            college: ticket.college || '',
+            category: ticket.participantCategory || 'student',
+            totalFee: String(ticket.totalFee || 400),
+            txnId: ticket.txnId || '',
+            member1Name: ticket.memberDetails?.[0]?.name || ticket.members?.[0] || '',
+            member1Email: ticket.memberDetails?.[0]?.email || '',
+            member1Phone: ticket.memberDetails?.[0]?.phone || '',
+            member2Name: ticket.memberDetails?.[1]?.name || ticket.members?.[1] || '',
+            member3Name: ticket.memberDetails?.[2]?.name || ticket.members?.[2] || '',
+            organizerName: organizerName || 'Desk Coordinator',
+            sessionToken: getOrganizerSessionSync()?.token || '',
+            adminKey: getOrganizerSessionSync()?.token || ''
+          });
+          const ctrl = new AbortController();
+          const timer = setTimeout(() => ctrl.abort(), 10000);
+          try {
+            const res = await fetch(this.getScriptUrl(), {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+              body: params.toString(),
+              signal: ctrl.signal,
+            });
+            if (!res.ok) throw new Error(`HTTP_${res.status}`);
+            const data = await res.json();
+            if (data && data.status === 'success') {
+              return { success: true };
+            }
+            return { success: false, message: data?.message || 'Backend check-in failed.' };
+          } finally {
+            clearTimeout(timer);
+          }
+        },
+        { circuit: 'apps_script', op: 'gas_checkin_mirror' }
+      );
+    } catch (err: any) {
       console.error('Check-in sync error:', err);
-      return { success: false, message: 'Network error during check-in.' };
+      return { success: false, message: err?.message || 'Network error during check-in.' };
     }
   }
 
@@ -887,8 +919,18 @@ export class SynoraApi {
       }
     }
 
-    // Mirror to Apps Script in background (best-effort)
-    Promise.all(targetTeams.map((t) => this.syncCheckInToAppsScript(t, organizerName))).catch(() => {});
+    // Mirror to Apps Script in bounded batches (concurrency=3) so we never flood Apps Script's 30-exec limit
+    void (async () => {
+      const CONCURRENCY = 3;
+      let cursor = 0;
+      const worker = async () => {
+        while (cursor < targetTeams.length) {
+          const item = targetTeams[cursor++];
+          await this.syncCheckInToAppsScript(item, organizerName).catch(() => {});
+        }
+      };
+      await Promise.all(Array.from({ length: Math.min(CONCURRENCY, targetTeams.length) }, () => worker()));
+    })();
 
     targetTeams.forEach((t) => {
       t.checkedIn = true;
@@ -933,26 +975,32 @@ export class SynoraApi {
       }
     }
 
-    // Best-effort Apps Script mirror
+    // Best-effort Apps Script mirror (bounded concurrency=3)
     const authToken = getOrganizerSessionSync()?.token || '';
     if (authToken) {
-      Promise.all(
-        targetTeams.map(async (t) => {
-          try {
-            const params = new URLSearchParams({
-              action: 'uncheck',
-              teamId: t.teamId,
-              sessionToken: authToken,
-              adminKey: authToken
-            });
-            await fetch(this.getScriptUrl(), { 
-              method: 'POST',
-              headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-              body: params.toString()
-            });
-          } catch {}
-        })
-      ).catch(() => {});
+      void (async () => {
+        const CONCURRENCY = 3;
+        let cursor = 0;
+        const worker = async () => {
+          while (cursor < targetTeams.length) {
+            const t = targetTeams[cursor++];
+            try {
+              const params = new URLSearchParams({
+                action: 'uncheck',
+                teamId: t.teamId,
+                sessionToken: authToken,
+                adminKey: authToken
+              });
+              await fetch(this.getScriptUrl(), { 
+                method: 'POST',
+                headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+                body: params.toString()
+              });
+            } catch {}
+          }
+        };
+        await Promise.all(Array.from({ length: Math.min(CONCURRENCY, targetTeams.length) }, () => worker()));
+      })();
     }
 
     targetTeams.forEach((t) => {
@@ -1302,8 +1350,8 @@ export class SynoraApi {
     const totalParticipants = Math.max(1, membersArr.length + 1);
     const teamPassword = generateTeamPassword();
 
-    // 0b. HARD FAIL-CLOSED LIVE GATE CHECK (never falls back to localStorage or open default)
-    if (isSupabaseConfigured && supabase) {
+    // 0b. HARD FAIL-CLOSED LIVE GATE CHECK (skipped only when caller already checked seconds earlier)
+    if (isSupabaseConfigured && supabase && !formData.skipGateRecheck) {
       const gate = await fetchRegistrationGateStatus(true);
       if (!gate.open) {
         return {
@@ -1318,11 +1366,14 @@ export class SynoraApi {
 
     // 0c. SUPABASE-FIRST AUTHORITATIVE COMMIT
     //     Enforces RLS + FOR NO KEY UPDATE row lock + deadline + team/seat cap +
-    //     duplicate leader + duplicate UTR + fee floor + rate limit BEFORE Code.gs
-    //     is ever called. Zero phantom Sheet1 rows or confirmation emails on rejection!
+    //     duplicate leader + duplicate UTR + fee floor + rate limit + durable
+    //     registration_sync_queue enqueue atomically. Google Apps Script NEVER blocks
+    //     the registration critical path!
     let secureId = generateSecureTeamId();
     let finalPassword = teamPassword;
     let supabaseAccessToken = '';
+    let receiptUploadFailed = false;
+    let idCardUploadFailed = false;
     if (isSupabaseConfigured && supabase) {
       try {
         const { data: sessData } = await supabase.auth.getSession();
@@ -1340,9 +1391,11 @@ export class SynoraApi {
       }
       if (sbRes.teamId) secureId = String(sbRes.teamId).trim().toUpperCase();
       if (sbRes.teamPassword) finalPassword = sbRes.teamPassword;
+      receiptUploadFailed = Boolean(sbRes.receiptUploadFailed);
+      idCardUploadFailed = Boolean(sbRes.idCardUploadFailed);
     }
 
-    // 1. Build backend mirror payload for Google Sheets + Drive receipt + confirmation email
+    // 1. Build lightweight metadata-only Apps Script mirror payload (NO Base64 re-upload!)
     const params = new URLSearchParams();
     params.append('action', 'register');
     params.append('teamId', secureId);
@@ -1390,46 +1443,71 @@ export class SynoraApi {
     params.append('hasPaid', 'yes');
     params.append('totalFee', String(formData.totalFee));
 
-    if (formData.paymentScreenshotBase64) {
-      params.append('fileData', formData.paymentScreenshotBase64);
-      params.append('fileName', formData.paymentScreenshotName || 'receipt.jpg');
-      const mimeMatch = formData.paymentScreenshotBase64.match(/^data:([^;]+);base64,/i);
-      params.append('fileMime', mimeMatch?.[1] || 'image/jpeg');
-      params.append('receiptBase64', 'attached');
-    }
-
-    if (formData.collegeIdCardBase64) {
-      params.append('idCardData', formData.collegeIdCardBase64);
-      params.append('idCardName', formData.collegeIdCardName || 'college_id.jpg');
-    }
-
-    // 2. Mirror committed team to Google Apps Script (12s timeout prevents infinite spin under load)
-    let backendResponse: any = null;
-    try {
-      const mirrorCtrl = new AbortController();
-      const mirrorTimer = setTimeout(() => mirrorCtrl.abort(), 12000);
-      try {
-        const res = await fetch(this.getScriptUrl(), {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-          body: params,
-          signal: mirrorCtrl.signal,
-        });
-        backendResponse = await res.json();
-      } finally {
-        clearTimeout(mirrorTimer);
+    // Only attach Base64 if Supabase isn't configured (legacy Sheets-only mode)
+    if (!isSupabaseConfigured) {
+      if (formData.paymentScreenshotBase64) {
+        params.append('fileData', formData.paymentScreenshotBase64);
+        params.append('fileName', formData.paymentScreenshotName || 'receipt.jpg');
+        const mimeMatch = formData.paymentScreenshotBase64.match(/^data:([^;]+);base64,/i);
+        params.append('fileMime', mimeMatch?.[1] || 'image/jpeg');
+        params.append('receiptBase64', 'attached');
       }
-    } catch (err) {
-      console.error('Registration Apps Script mirror error:', err);
-      if (!isSupabaseConfigured) {
+      if (formData.collegeIdCardBase64) {
+        params.append('idCardData', formData.collegeIdCardBase64);
+        params.append('idCardName', formData.collegeIdCardName || 'college_id.jpg');
+      }
+    }
+
+    // 2. When Supabase committed, return IMMEDIATELY and schedule metadata-only mirror
+    //    through P3 background queue + apps_script circuit breaker.
+    //    Durable backup sync is guaranteed by public.registration_sync_queue + sync-worker!
+    let backendResponse: any = null;
+    if (isSupabaseConfigured && supabase) {
+      void trafficController.schedule(
+        3,
+        async () => {
+          const mirrorCtrl = new AbortController();
+          const mirrorTimer = setTimeout(() => mirrorCtrl.abort(), 10000);
+          try {
+            const res = await fetch(this.getScriptUrl(), {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+              body: params,
+              signal: mirrorCtrl.signal,
+              keepalive: true,
+            });
+            if (!res.ok) throw new Error(`HTTP_${res.status}`);
+          } finally {
+            clearTimeout(mirrorTimer);
+          }
+        },
+        { circuit: 'apps_script', op: 'gas_reg_mirror' }
+      ).catch(() => {
+        // registration_sync_queue retains the durable retry record
+      });
+    } else {
+      try {
+        const mirrorCtrl = new AbortController();
+        const mirrorTimer = setTimeout(() => mirrorCtrl.abort(), 12000);
+        try {
+          const res = await fetch(this.getScriptUrl(), {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+            body: params,
+            signal: mirrorCtrl.signal,
+          });
+          backendResponse = await res.json();
+        } finally {
+          clearTimeout(mirrorTimer);
+        }
+      } catch (err) {
+        console.error('Registration Apps Script mirror error:', err);
         return {
           success: false,
           message: 'Network error communicating with the registration server. Please try again later.'
         };
       }
-    }
 
-    if (!isSupabaseConfigured) {
       if (!backendResponse || backendResponse.status !== 'success') {
         return {
           success: false,
@@ -1445,14 +1523,11 @@ export class SynoraApi {
       }
       secureId = serverTeamId;
       finalPassword = backendResponse.teamPassword || finalPassword;
-    } else if (backendResponse && backendResponse.status === 'success' && backendResponse.teamPassword) {
-      // Keep confirmation email message context, but NEVER change the authoritative Supabase Pass ID
-      finalPassword = finalPassword || backendResponse.teamPassword;
     }
 
-    const mirrorNote =
-      isSupabaseConfigured && (!backendResponse || backendResponse.status !== 'success')
-        ? ' Your pass is safely saved in our database; if the confirmation email is delayed, message Admin for a resend.'
+    const docWarningNote =
+      receiptUploadFailed || idCardUploadFailed
+        ? ' Note: Your registration is saved, but a document upload failed — please contact the Organizer Desk or retry from Team Profile.'
         : '';
 
     const confirmedTicket: TeamTicket = {
@@ -1474,15 +1549,13 @@ export class SynoraApi {
       totalFee: formData.totalFee,
       txnId: formData.txnId,
       internalRegNo: formData.internalRegNo,
-      paymentScreenshotBase64: formData.paymentScreenshotBase64,
-      collegeIdCardBase64: formData.collegeIdCardBase64,
       collegeIdCardName: formData.collegeIdCardName,
       certificateStatus: 'pending',
       teamPassword: finalPassword,
       securityHash: generateSecurityFingerprint(secureId, formData.leaderEmail.trim())
     };
 
-    // 4. Save to local cache now that the backend confirmed success
+    // 4. Save slim ticket to local cache (no inline Base64 blobs)
     this.saveTicketToCache(confirmedTicket);
 
     return {
@@ -1490,7 +1563,9 @@ export class SynoraApi {
       teamId: secureId,
       teamPassword: finalPassword,
       ticket: confirmedTicket,
-      message: (backendResponse?.message || 'Registration confirmed!') + mirrorNote
+      receiptUploadFailed,
+      idCardUploadFailed,
+      message: (backendResponse?.message || 'Registration confirmed! Your confirmation email is queued.') + docWarningNote
     };
   }
 
@@ -1551,7 +1626,15 @@ export class SynoraApi {
         }
       }
 
-      // 4. Secondary fallback: Google Apps Script (only if Supabase missed or errored)
+      // 4. Secondary fallback: Google Apps Script (only if Supabase errored, OR valid Pass ID format missed)
+      const looksLikePassId =
+        /^SYN26-[A-Z0-9]{4}-[A-Z0-9]{4}$/i.test(cleanQuery) ||
+        /^SYN-[A-Z0-9-]{3,20}$/i.test(cleanQuery) ||
+        /^SYN26[A-Z0-9]{8}$/i.test(cleanQuery.replace(/[^A-Z0-9]/g, ''));
+      if (isSupabaseConfigured && !supabaseFailed && !looksLikePassId) {
+        return { ticket: null, networkError: false, source: 'none' };
+      }
+
       let url = `${this.getScriptUrl()}?action=getTicket&id=${encodeURIComponent(cleanQuery)}`;
       if (cleanVerify) {
         url += `&email=${encodeURIComponent(cleanVerify)}`;

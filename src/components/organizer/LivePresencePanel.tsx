@@ -26,6 +26,7 @@ import {
 import { isPrimaryAdmin } from '../../services/supabaseApi';
 import { formatDwellTime, formatStageLabel } from '../../utils/liveStage';
 import { LiveStageInspectorModal } from './LiveStageInspectorModal';
+import { trafficController } from '../../utils/trafficController';
 
 interface LivePresencePanelProps {
   teams?: TeamTicket[];
@@ -150,18 +151,30 @@ export const LivePresencePanel: React.FC<LivePresencePanelProps> = ({
   };
 
   useEffect(() => {
+    let disposed = false;
+    let pollTimer: number | undefined;
+    const schedule = () => {
+      if (disposed) return;
+      const delayMs = Math.round(20_000 * trafficController.getPollingMultiplier());
+      pollTimer = window.setTimeout(() => {
+        if (disposed) return;
+        if (!document.hidden) void loadSessions(windowSeconds);
+        schedule();
+      }, delayMs);
+    };
     void loadSessions(windowSeconds);
-    const pollTimer = setInterval(() => {
-      if (!document.hidden) void loadSessions(windowSeconds);
-    }, 20000);
-    return () => clearInterval(pollTimer);
+    schedule();
+    return () => {
+      disposed = true;
+      if (pollTimer !== undefined) window.clearTimeout(pollTimer);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [windowSeconds, refreshSignal]);
 
-  // Smooth local elapsed ticker every 5s (zero network cost)
+  // Smooth local elapsed ticker every 5s (paused in hidden tabs to save CPU/battery)
   useEffect(() => {
     const tick = setInterval(() => {
-      setNowMs(Date.now());
+      if (!document.hidden) setNowMs(Date.now());
     }, 5000);
     return () => clearInterval(tick);
   }, []);

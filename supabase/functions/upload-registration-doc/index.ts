@@ -16,6 +16,7 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.49.1';
 
 const DEFAULT_ALLOWED_ORIGINS = new Set([
+  'https://synorahackathon.netlify.app',
   'https://kandukurijagan1.github.io',
   'http://localhost:5173',
   'http://127.0.0.1:5173',
@@ -36,7 +37,7 @@ function buildCorsHeaders(req: Request): Record<string, string> {
           : configured[0]
       : DEFAULT_ALLOWED_ORIGINS.has(reqOrigin)
         ? reqOrigin
-        : 'https://kandukurijagan1.github.io';
+        : 'https://synorahackathon.netlify.app';
   return {
     'Access-Control-Allow-Origin': allowed,
     'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',

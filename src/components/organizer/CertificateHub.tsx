@@ -18,6 +18,7 @@ import { TeamTicket } from '../../types';
 import {
   JudgeScore,
   JudgeScoreEntry,
+  batchIssueCertificatesInSupabase,
   fetchAllMultiJudgeScores,
   fetchJudgeScores,
   getLocalReleasedMap,
@@ -139,6 +140,7 @@ export const CertificateHub: React.FC<CertificateHubProps> = ({
   const [usageStats, setUsageStats] = useState<SystemUsageStats | null>(null);
   const [usageLoading, setUsageLoading] = useState(false);
   const [exactEmailsLeft, setExactEmailsLeft] = useState<number | null>(() => readStoredMailQuota());
+  const [visibleRowLimit, setVisibleRowLimit] = useState(75);
 
   const loadUsageStats = async (forceRefresh = false) => {
     setUsageLoading(true);
@@ -162,22 +164,59 @@ export const CertificateHub: React.FC<CertificateHubProps> = ({
   }, []);
 
   useEffect(() => {
+    let scoreReloadTimer: number | undefined;
     const loadScores = () => {
-      fetchJudgeScores().then((list) => {
-        const map: Record<string, JudgeScore> = {};
-        list.forEach((s) => {
-          map[s.teamId] = s;
+      fetchAllMultiJudgeScores()
+        .then((multi) => {
+          setMultiScores(multi);
+          const grouped: Record<string, JudgeScoreEntry[]> = {};
+          multi.forEach((entry) => {
+            if (!grouped[entry.teamId]) grouped[entry.teamId] = [];
+            grouped[entry.teamId].push(entry);
+          });
+          const derived: Record<string, JudgeScore> = {};
+          Object.entries(grouped).forEach(([teamId, rows]) => {
+            const avg = (k: 'innovation' | 'execution' | 'presentation' | 'impact') =>
+              Math.round((rows.reduce((s, r) => s + r[k], 0) / rows.length) * 10) / 10;
+            const innov = avg('innovation');
+            const exec = avg('execution');
+            const pitch = avg('presentation');
+            const impact = avg('impact');
+            derived[teamId] = {
+              teamId,
+              innovation: innov,
+              execution: exec,
+              presentation: pitch,
+              impact,
+              totalScore: Math.round((innov + exec + pitch + impact) * 10) / 10,
+              judgeEmail: `${rows.length} Judge(s)`,
+              locked: rows.every((r) => r.locked),
+            };
+          });
+          setScoresMap(derived);
+        })
+        .catch(() => {
+          fetchJudgeScores().then((list) => {
+            const map: Record<string, JudgeScore> = {};
+            list.forEach((s) => {
+              map[s.teamId] = s;
+            });
+            setScoresMap(map);
+          });
         });
-        setScoresMap(map);
-      });
-      fetchAllMultiJudgeScores().then(setMultiScores).catch(() => {});
     };
     loadScores();
     const unsub = subscribeToScoresRealtime((updated) => {
       setScoresMap((prev) => ({ ...prev, [updated.teamId]: updated }));
-      fetchAllMultiJudgeScores().then(setMultiScores).catch(() => {});
+      if (scoreReloadTimer !== undefined) window.clearTimeout(scoreReloadTimer);
+      scoreReloadTimer = window.setTimeout(() => {
+        if (!document.hidden) loadScores();
+      }, 1500);
     });
-    return () => unsub();
+    return () => {
+      unsub();
+      if (scoreReloadTimer !== undefined) window.clearTimeout(scoreReloadTimer);
+    };
   }, []);
 
   const topRankMap = useMemo(() => {
@@ -298,7 +337,6 @@ export const CertificateHub: React.FC<CertificateHubProps> = ({
     }
     setReleasingAll(true);
     setStatusMsg(null);
-    const { batchIssueCertificatesInSupabase } = await import('../../services/supabaseApi');
     const relRes = await batchIssueCertificatesInSupabase(
       targets.map((t) => t.teamId),
       true
@@ -508,7 +546,7 @@ export const CertificateHub: React.FC<CertificateHubProps> = ({
     }
   };
 
-  // Controlled parallel worker pool (5 concurrent sends = ~4-5x faster, safe under Apps Script's 30 limit)
+  // Controlled parallel worker pool (2 safe concurrent workers respects Apps Script quota/locking)
   const runParallelBatch = async (
     targets: TeamTicket[],
     autoRelease: boolean,
@@ -721,7 +759,7 @@ export const CertificateHub: React.FC<CertificateHubProps> = ({
                     ? 'bg-gradient-to-r from-amber-500 to-rose-500 hover:from-amber-400 hover:to-rose-400 text-slate-950'
                     : 'bg-gradient-to-r from-cyan-500 to-emerald-500 hover:from-cyan-400 hover:to-emerald-400 text-slate-950'
                 }`}
-                title="Automatically releases & emails 300 DPI certificate ZIPs in parallel (5 workers)"
+                title="Automatically releases & emails 300 DPI certificate ZIPs (2 safe workers)"
               >
                 <MailCheck className="w-4 h-4" />
                 {mailingAll
@@ -1050,7 +1088,7 @@ export const CertificateHub: React.FC<CertificateHubProps> = ({
           <tbody className="divide-y divide-slate-800/80">
             {(() => {
               const localReleased = getLocalReleasedMap();
-              return filteredTeams.map((team) => {
+              return filteredTeams.slice(0, visibleRowLimit).map((team) => {
               const hasAtt = Boolean(team.checkedIn);
               const hasPS = Boolean(team.problemStatementLocked);
               const evalScore = scoresMap[team.teamId];
@@ -1236,6 +1274,19 @@ export const CertificateHub: React.FC<CertificateHubProps> = ({
               );
             });
             })()}
+            {filteredTeams.length > visibleRowLimit && (
+              <tr>
+                <td colSpan={6} className="px-4 py-3 text-center bg-slate-950/50">
+                  <button
+                    type="button"
+                    onClick={() => setVisibleRowLimit((n) => n + 75)}
+                    className="px-4 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-slate-700 text-xs font-semibold cursor-pointer"
+                  >
+                    Show more ({filteredTeams.length - visibleRowLimit} remaining of {filteredTeams.length})
+                  </button>
+                </td>
+              </tr>
+            )}
             {filteredTeams.length === 0 && (
               <tr>
                 <td colSpan={6} className="px-4 py-8 text-center text-slate-500">

@@ -1649,10 +1649,7 @@ function processPendingRegistrationEmails(ignoreDelays) {
     if (!sheet && ss.getSheets().length > 0) sheet = ss.getSheets()[0];
     if (!sheet) return 0;
 
-    // 1. Auto-repair any misplaced columns
-    repairSheetColumnsAndTimestamps(sheet);
-
-    // 2. Strict Quiet Hours Check: No emails sent between 10:00 PM and 08:00 AM IST (unless manually forced)
+    // 1. Strict Quiet Hours Check: No emails sent between 10:00 PM and 08:00 AM IST (unless manually forced)
     if (!ignoreDelays && isQuietHoursNow()) {
       console.log("🌙 Quiet Hours Active (10:00 PM - 08:00 AM IST). All pending registration emails are held and will dispatch after 08:00 AM IST.");
       return 0;
@@ -1665,6 +1662,10 @@ function processPendingRegistrationEmails(ignoreDelays) {
     var headerMap = getHeaderMap(data[0]);
     var nowMs = new Date().getTime();
     var processedCount = 0;
+    var MAX_EMAILS_PER_RUN = 15;
+    var MAX_RUNTIME_MS = 240000; // Stop cleanly before Apps Script's 6-minute hard kill
+    var runStartedMs = nowMs;
+    var retryCache = CacheService.getScriptCache();
 
     var colSched = headerMap.scheduledEmailTime !== -1 ? headerMap.scheduledEmailTime : 20; // Col U (index 20)
     var colEmailStatus = headerMap.confirmationEmailStatus !== -1 ? headerMap.confirmationEmailStatus : 21; // Col V (index 21)
@@ -1674,19 +1675,25 @@ function processPendingRegistrationEmails(ignoreDelays) {
     var colAccessCode = headerMap.accessCode !== -1 ? headerMap.accessCode : 25; // Col Z (index 25)
     
     for (var i = 1; i < data.length; i++) {
+      if (processedCount >= MAX_EMAILS_PER_RUN || (new Date().getTime() - runStartedMs) >= MAX_RUNTIME_MS) {
+        Logger.log("⏸️ Reached batch/runtime budget (" + processedCount + " sent). Remaining rows will continue next run.");
+        break;
+      }
       var row = data[i];
       if (!row || row.length === 0) continue;
       
       var emailStatus = (row[colEmailStatus] || "").toString().trim().toLowerCase();
       var schedVal = (row[colSched] || "").toString().trim();
-      
-      // Fallback search for pending in other columns (excluding scheduled timestamp column)
-      if (!emailStatus && schedVal.toLowerCase() !== "pending") {
-        for (var c = 0; c < row.length; c++) {
-          if (c !== colSched && row[c] && row[c].toString().trim().toLowerCase() === "pending") {
-            emailStatus = "pending";
-            break;
-          }
+
+      var teamIdForKey = (headerMap.teamId !== -1 && row[headerMap.teamId]) ? row[headerMap.teamId].toString().trim() : ("ROW" + i);
+      // Recover stale "Sending" locks older than 10 minutes left behind by killed executions
+      if (emailStatus === "sending") {
+        var sendingTs = Number(retryCache.get("sending_ts_" + teamIdForKey) || 0);
+        if (!sendingTs || (new Date().getTime() - sendingTs) > 600000) {
+          sheet.getRange(i + 1, colEmailStatus + 1).setValue("Pending");
+          emailStatus = "pending";
+        } else {
+          continue;
         }
       }
       
@@ -1759,16 +1766,17 @@ function processPendingRegistrationEmails(ignoreDelays) {
         // Dispatch when scheduled delay elapsed OR when manually forced
         if ((ignoreDelays || (schedTimeMs && nowMs >= schedTimeMs)) && leaderEmail && leaderEmail.indexOf("@") !== -1) {
           var remainingMailQuota = 0;
-          try { remainingMailQuota = MailApp.getRemainingDailyQuota(); } catch (qErr) { remainingMailQuota = 1; }
+          // Fail CLOSED on quota check exception so we never spin in error loops
+          try { remainingMailQuota = MailApp.getRemainingDailyQuota(); } catch (qErr) { remainingMailQuota = 0; }
           if (remainingMailQuota <= 0) {
-            Logger.log("⚠️ Daily MailApp quota exhausted (0 left). Pausing queue cleanly.");
+            Logger.log("⚠️ Daily MailApp quota exhausted or unavailable (0 left). Pausing queue cleanly.");
             break;
           }
           console.log("⏳ Dispatching confirmation email for Team: " + teamName + " [ID: " + teamId + "] to Team Leader: " + leaderEmail);
           
-          // Atomic lock: mark as sending to prevent duplicate dispatches
+          // Atomic lock: mark as sending with timestamp for stale-lock recovery
           sheet.getRange(i + 1, colEmailStatus + 1).setValue("Sending");
-          
+          try { retryCache.put("sending_ts_" + teamIdForKey, String(new Date().getTime()), 21600); } catch (cErr) {}
 
           var rowRefCode = (colAccessCode >= 0 && colAccessCode < row.length && row[colAccessCode])
             ? row[colAccessCode].toString().trim().toUpperCase()
@@ -1788,6 +1796,10 @@ function processPendingRegistrationEmails(ignoreDelays) {
           if (emailSent) {
             // Update ConfirmationEmailStatus (Col V) to "Sent"
             sheet.getRange(i + 1, colEmailStatus + 1).setValue("Sent");
+            try {
+              retryCache.remove("sending_ts_" + teamIdForKey);
+              retryCache.remove("mail_retry_" + teamIdForKey);
+            } catch (cErr) {}
             
             // Record EmailSentTime (Col Y)
             sheet.getRange(i + 1, colSentTime + 1).setValue(formatISTDateTime(new Date()));
@@ -1798,12 +1810,18 @@ function processPendingRegistrationEmails(ignoreDelays) {
               sheet.getRange(i + 1, colStatus + 1).setValue("Registered");
             }
 
-            
             processedCount++;
           } else {
-            // Revert to Pending if email send failed
-            sheet.getRange(i + 1, colEmailStatus + 1).setValue("Pending");
-            
+            // Bounded retry counter (dead-letter after 5 failures prevents infinite retry loops)
+            var prevRetries = Number(retryCache.get("mail_retry_" + teamIdForKey) || 0) + 1;
+            try { retryCache.remove("sending_ts_" + teamIdForKey); } catch (cErr) {}
+            if (prevRetries >= 5) {
+              sheet.getRange(i + 1, colEmailStatus + 1).setValue("Failed");
+              Logger.log("❌ Dead-lettered email for " + teamId + " after " + prevRetries + " failures.");
+            } else {
+              try { retryCache.put("mail_retry_" + teamIdForKey, String(prevRetries), 21600); } catch (cErr) {}
+              sheet.getRange(i + 1, colEmailStatus + 1).setValue("Pending");
+            }
           }
         } else if (schedTimeMs && nowMs < schedTimeMs) {
           var remainingSec = Math.round((schedTimeMs - nowMs) / 1000);
@@ -2889,6 +2907,104 @@ function handleCheckIn(ss, params, callback) {
   }
 }
 
+// ─── BATCH CHECK-IN HANDLER (1 ScriptLock, 1 sheet scan for N teams) ──────
+function handleBatchCheckIn(ss, params) {
+  var lock = getScriptLockWithRetry(15000);
+  if (!lock) {
+    return createJsonResponse({ status: "busy", message: "Server busy processing batch check-in." });
+  }
+  try {
+    params = params || {};
+    ss = getSpreadsheet(ss);
+    if (!ss) return createJsonResponse({ status: "error", message: "Google Sheet not accessible." });
+
+    var items = [];
+    if (Array.isArray(params.items)) {
+      items = params.items;
+    } else if (typeof params.items === "string" && params.items.trim()) {
+      try { items = JSON.parse(params.items); } catch (pErr) { items = []; }
+    }
+    if (!items.length) return createJsonResponse({ status: "success", processed: 0, message: "Empty batch." });
+    if (items.length > 50) items = items.slice(0, 50);
+
+    var timestamp = formatISTDateTime(new Date());
+    var byId = {};
+    for (var k = 0; k < items.length; k++) {
+      var it = items[k] || {};
+      var tidKey = String(it.teamId || "").trim().toUpperCase();
+      if (tidKey) byId[tidKey] = it;
+    }
+
+    var regSheet = getOrCreateSheet(ss, CONFIG.REGISTRATIONS_SHEET);
+    if (regSheet && regSheet.getLastRow() > 1) {
+      var regData = regSheet.getDataRange().getValues();
+      var hMap = getHeaderMap(regData[0]);
+      var colTeamId = hMap.teamId !== -1 ? hMap.teamId : 0;
+      var colStatus = hMap.status !== -1 ? hMap.status : 22;
+      var colCheckIn = hMap.checkInTime !== -1 ? hMap.checkInTime : 23;
+      for (var r = 1; r < regData.length; r++) {
+        var rId = String(regData[r][colTeamId] || "").trim().toUpperCase();
+        var match = byId[rId];
+        if (!match) continue;
+        if (match.checkedIn === false) {
+          regSheet.getRange(r + 1, colStatus + 1).setValue("Registered");
+          regSheet.getRange(r + 1, colCheckIn + 1).setValue("");
+        } else {
+          regSheet.getRange(r + 1, colStatus + 1).setValue("PRESENT");
+          regSheet.getRange(r + 1, colCheckIn + 1).setValue(timestamp);
+        }
+      }
+    }
+
+    var attSheet = getOrCreateSheet(ss, CONFIG.ATTENDANCE_SHEET);
+    var existingMap = {};
+    if (attSheet && attSheet.getLastRow() > 1) {
+      var existingData = attSheet.getDataRange().getValues();
+      for (var a = 1; a < existingData.length; a++) {
+        var exId = String(existingData[a][1] || "").trim().toUpperCase();
+        if (exId) existingMap[exId] = true;
+      }
+    }
+
+    var rowsToAppend = [];
+    var ids = Object.keys(byId);
+    for (var j = 0; j < ids.length; j++) {
+      var id = ids[j];
+      var rec = byId[id];
+      if (rec.checkedIn === false || existingMap[id]) continue;
+      rowsToAppend.push([
+        timestamp,
+        sanitizeSheetCell(id),
+        sanitizeSheetCell(rec.teamName || ""),
+        sanitizeSheetCell(rec.leaderName || ""),
+        sanitizeSheetCell(rec.leaderEmail || ""),
+        sanitizeSheetCell(rec.leaderPhone || ""),
+        "", "", "", "",
+        sanitizeSheetCell(rec.college || ""),
+        sanitizeSheetCell(rec.category || ""),
+        rec.totalFee !== undefined && rec.totalFee !== "" ? Number(rec.totalFee) : "",
+        sanitizeSheetCell(rec.txnId || ""),
+        sanitizeSheetCell(rec.verifiedBy || "Organizer Desk"),
+        "PRESENT"
+      ]);
+      existingMap[id] = true;
+    }
+
+    if (attSheet && rowsToAppend.length > 0) {
+      attSheet.getRange(attSheet.getLastRow() + 1, 1, rowsToAppend.length, rowsToAppend[0].length).setValues(rowsToAppend);
+    }
+
+    return createJsonResponse({
+      status: "success",
+      processed: ids.length,
+      appended: rowsToAppend.length,
+      timestamp: timestamp
+    });
+  } finally {
+    try { lock.releaseLock(); } catch (e) {}
+  }
+}
+
 // ─── CHECK-OUT / UNCHECK HANDLER ─────────────────────────────────────────
 function handleUncheck(ss, params) {
   var lock = LockService.getScriptLock();
@@ -3046,14 +3162,17 @@ function getScriptLockWithRetry(maxWaitMs) {
   var lock = LockService.getScriptLock();
   var timeout = maxWaitMs || 30000;
   var start = new Date().getTime();
+  var attempt = 0;
   while (new Date().getTime() - start < timeout) {
     try {
       if (lock.tryLock(3500)) {
         return lock;
       }
     } catch (e) {}
-    // Sleep with randomized jitter (120ms - 350ms) to prevent lock stampede
-    Utilities.sleep(120 + Math.floor(Math.random() * 230));
+    // Exponential backoff with randomized jitter prevents lock stampedes
+    var baseDelay = Math.min(2000, 100 * Math.pow(2, Math.min(attempt, 5)));
+    attempt++;
+    Utilities.sleep(baseDelay + Math.floor(Math.random() * Math.max(80, baseDelay * 0.4)));
   }
   return null;
 }
@@ -4309,7 +4428,37 @@ function handleRegistration(ss, params, e, postJson) {
     });
   }
 
-  // 0e. Serialize concurrent Sheet writes via ScriptLock to prevent duplicate/race bypasses
+  // 0e. Pre-upload Drive attachments OUTSIDE ScriptLock so slow Drive I/O (1-4s each)
+  //     never stalls concurrent check-ins, evaluations, or registration Sheet writes!
+  var requestedTeamIdPre = String(params.teamId || "").trim().toUpperCase();
+  var uploadLabelId = /^SYN26-[A-Z0-9]{4}-[A-Z0-9]{4}$/.test(requestedTeamIdPre) ? requestedTeamIdPre : "PENDING";
+  var receiptDriveUrl = "";
+  if (params.fileData && typeof params.fileData === "string" && params.fileData.length > 50) {
+    try {
+      receiptDriveUrl = saveReceiptToDrive(params.fileData, params.fileName || (uploadLabelId + "_receipt.jpg"), uploadLabelId);
+    } catch (e) {
+      Logger.log("Receipt upload rejected for team " + uploadLabelId);
+      receiptDriveUrl = "Upload rejected or private folder unavailable";
+    }
+  }
+  var idCardDriveUrl = "";
+  if (params.idCardData && typeof params.idCardData === "string" && params.idCardData.length > 50) {
+    try {
+      idCardDriveUrl = saveReceiptToDrive(params.idCardData, params.idCardName || (uploadLabelId + "_college_id.jpg"), uploadLabelId);
+    } catch (e) {
+      Logger.log("ID card upload rejected for team " + uploadLabelId);
+      idCardDriveUrl = "ID upload rejected or private folder unavailable";
+    }
+  }
+  // Support Supabase Storage reference paths sent by async sync-worker (no Base64 payload)
+  if (!receiptDriveUrl && params.receiptStoragePath) {
+    receiptDriveUrl = "supabase://receipts/" + String(params.receiptStoragePath).slice(0, 200);
+  }
+  if (!idCardDriveUrl && params.idCardStoragePath) {
+    idCardDriveUrl = "supabase://receipts/" + String(params.idCardStoragePath).slice(0, 200);
+  }
+
+  // 0f. Serialize concurrent Sheet writes via ScriptLock to prevent duplicate/race bypasses
   var scriptLock = LockService.getScriptLock();
   if (!scriptLock.tryLock(10000)) {
     return createJsonResponse({
@@ -4473,28 +4622,6 @@ function handleRegistration(ss, params, e, postJson) {
     }
     if (idExists) {
       teamId = generateUniqueTeamId(regSheet);
-    }
-  }
-
-  // Handle Receipt Upload to Private Drive Folder
-  var receiptDriveUrl = "";
-  if (params.fileData && typeof params.fileData === "string" && params.fileData.length > 50) {
-    try {
-      receiptDriveUrl = saveReceiptToDrive(params.fileData, params.fileName || (teamId + "_receipt.jpg"), teamId);
-    } catch (e) {
-      Logger.log("Receipt upload rejected for team " + teamId);
-      receiptDriveUrl = "Upload rejected or private folder unavailable";
-    }
-  }
-
-  // Handle ID Card Upload to Private Drive Folder if internal SIMATS student
-  var idCardDriveUrl = "";
-  if (params.idCardData && typeof params.idCardData === "string" && params.idCardData.length > 50) {
-    try {
-      idCardDriveUrl = saveReceiptToDrive(params.idCardData, params.idCardName || (teamId + "_college_id.jpg"), teamId);
-    } catch (e) {
-      Logger.log("ID card upload rejected for team " + teamId);
-      idCardDriveUrl = "ID upload rejected or private folder unavailable";
     }
   }
 
@@ -4838,6 +4965,12 @@ function doPost(e) {
     }
 
     // 2. ATTENDANCE CHECK-IN / UNCHECK
+    if (action === "batchcheckin") {
+      var batchAuth = requireAuthorizedRequest(CHECKIN_ROLES, mergedParams, e, postJson);
+      if (!batchAuth.ok) return createJsonResponse({ status: "unauthorized", message: batchAuth.error });
+      return handleBatchCheckIn(ss, mergedParams);
+    }
+
     if (action === "checkin" || action === "markattendance") {
       var checkinAuth = requireAuthorizedRequest(CHECKIN_ROLES, mergedParams, e, postJson);
       if (!checkinAuth.ok) return createJsonResponse({ status: "unauthorized", message: checkinAuth.error });
@@ -5019,6 +5152,10 @@ function doPost(e) {
 
 // ─── ADMIN: RESEND EXACT REGISTRATION CONFIRMATION EMAIL ───────────────
 function handleResendConfirmation(ss, params) {
+  var resendLock = LockService.getScriptLock();
+  if (!resendLock.tryLock(8000)) {
+    return createJsonResponse({ status: "busy", message: "Mailer is busy handling another request. Please retry in a few seconds." });
+  }
   try {
     params = params || {};
     var targetId = String(params.teamId || params.id || "").trim().toUpperCase();
@@ -5085,8 +5222,22 @@ function handleResendConfirmation(ss, params) {
       }
     }
 
+    // Fallback: allow Supabase-verified metadata from admin-comms when Sheet mirror hasn't caught up yet
+    if ((!details || !details.leaderEmail) && params.leaderEmail && String(params.leaderEmail).indexOf("@") !== -1) {
+      details = {
+        teamId: targetId,
+        teamName: String(params.teamName || "CRISPR Team").trim(),
+        college: String(params.college || "SIMATS Engineering").trim(),
+        leaderName: String(params.leaderName || "Team Leader").trim(),
+        leaderEmail: String(params.leaderEmail).trim().toLowerCase(),
+        leaderPhone: String(params.leaderPhone || "").trim(),
+        membersStr: String(params.members || "").trim(),
+        refCode: ""
+      };
+    }
+
     if (!details || !details.leaderEmail || details.leaderEmail.indexOf("@") === -1) {
-      return createJsonResponse({ status: "error", message: "Team " + targetId + " was not found in the Google Sheet with a valid email." });
+      return createJsonResponse({ status: "error", message: "Team " + targetId + " was not found with a valid email." });
     }
 
     var sent = sendRegistrationConfirmationEmail(details);
@@ -5111,6 +5262,8 @@ function handleResendConfirmation(ss, params) {
   } catch (err) {
     Logger.log("❌ handleResendConfirmation error: " + err.toString());
     return createJsonResponse({ status: "error", message: "Could not resend confirmation email." });
+  } finally {
+    try { resendLock.releaseLock(); } catch (e) {}
   }
 }
 

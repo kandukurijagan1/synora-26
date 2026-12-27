@@ -142,11 +142,29 @@ export async function uploadFileToStorage(
   const safeName = `${safeBase}${rawExt}`;
   const filePath = `${safeFolder}/${Date.now()}_${randomSuffix()}_${safeName}`;
 
-  const { error } = await supabase.storage.from(bucket).upload(filePath, file, {
-    cacheControl: '3600',
-    upsert: false, // Prevent overwriting existing files (SEC-012)
-    contentType: file.type,
-  });
+  let error: { message: string; statusCode?: string | number } | null = null;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const upRes = await supabase.storage.from(bucket).upload(filePath, file, {
+      cacheControl: '3600',
+      upsert: false, // Prevent overwriting existing files (SEC-012)
+      contentType: file.type,
+    });
+    error = upRes.error as { message: string; statusCode?: string | number } | null;
+    if (!error) break;
+    const msg = error.message.toLowerCase();
+    const isTransient =
+      msg.includes('network') ||
+      msg.includes('fetch') ||
+      msg.includes('timeout') ||
+      msg.includes('502') ||
+      msg.includes('503') ||
+      msg.includes('504') ||
+      String(error.statusCode || '') === '503';
+    if (!isTransient || attempt === 1) break;
+    const jitterBuf = new Uint16Array(1);
+    globalThis.crypto.getRandomValues(jitterBuf);
+    await new Promise((r) => setTimeout(r, 400 + (jitterBuf[0] % 450)));
+  }
 
   if (error) {
     return { ok: false, message: error.message };

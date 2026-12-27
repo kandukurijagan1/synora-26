@@ -693,7 +693,7 @@ test('Migration 019 and edit-mode upload enforce server-side fee recomputation, 
   assert.match(adminCommsLive, /lookupLeaderContact/);
   assert.match(adminCommsLive, /Leader Mobile/);
   assert.match(adminCommsLive, /TELEGRAM_ONLY_EVENTS/);
-  assert.match(adminCommsLive, /tel_act_ip/);
+  assert.match(adminCommsLive, /tel_act_uid/);
   assert.match(adminCommsLive, /user_logged_in/);
   assert.match(adminCommsLive, /reg_step_completed/);
   assert.match(adminCommsLive, /user_left/);
@@ -1177,7 +1177,7 @@ test('Evaluation suite enforces safe URLs, formula-safe CSV, Z-score fairness, c
   assert.match(boardSrc, /if \(a\.avgExec !== b\.avgExec\)/);
 
   const wrapSrc = readText('src/components/organizer/JudgingLeaderboard.tsx');
-  assert.match(wrapSrc, /60_000/);
+  assert.match(wrapSrc, /120_000/);
 });
 
 test('Dynamic Multi-Judge Panel Matrix auto-generates N judge sections, columns, blind mode, proxy entry, and CSV export', () => {

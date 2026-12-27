@@ -153,28 +153,42 @@ export const JudgingLeaderboard: React.FC<JudgingLeaderboardProps> = ({
 
   useEffect(() => {
     let debounceTimer: number | undefined;
+    let isSubscribed = false;
     const scheduleReload = () => {
       if (debounceTimer !== undefined) window.clearTimeout(debounceTimer);
       debounceTimer = window.setTimeout(() => {
-        if (!document.hidden) void loadAll(true);
-      }, 450);
+        if (!document.hidden) void loadAll(false);
+      }, 650);
     };
 
-    void loadAll(true);
-    const unsub = subscribeToMultiJudgeRealtime(() => {
-      scheduleReload();
-    });
+    void loadAll(false);
+    const unsub = subscribeToMultiJudgeRealtime(
+      () => {
+        scheduleReload();
+      },
+      {
+        judgeEmail: showJudgeDeskOnly ? judgeEmail : undefined,
+        onStatusChange: (status) => {
+          isSubscribed = status === 'SUBSCRIBED';
+        },
+      }
+    );
     const onVisibility = () => {
-      if (!document.hidden) void loadAll(true);
+      if (!document.hidden) void loadAll(false);
     };
+    // Slow safety poll when Realtime WS is healthy; faster fallback poll when disconnected
     const interval = window.setInterval(() => {
-      if (!document.hidden) void loadAll(true);
-    }, 60_000);
+      if (!document.hidden && !isSubscribed) void loadAll(false);
+    }, 30_000);
+    const safetyInterval = window.setInterval(() => {
+      if (!document.hidden) void loadAll(false);
+    }, 120_000);
     document.addEventListener('visibilitychange', onVisibility);
     return () => {
       unsub();
       if (debounceTimer !== undefined) window.clearTimeout(debounceTimer);
       window.clearInterval(interval);
+      window.clearInterval(safetyInterval);
       document.removeEventListener('visibilitychange', onVisibility);
     };
   }, [judgeEmail, showJudgeDeskOnly]);

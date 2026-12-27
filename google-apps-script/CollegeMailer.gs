@@ -116,6 +116,19 @@ function doPost(e) {
       return jsonOut({ status: "error", message: "Valid single recipient email is required." });
     }
 
+    // Idempotency dedup protects against duplicate certificate emails on transient retries
+    var rawIdemKey = String(payload.idempotencyKey || "").replace(/[^a-zA-Z0-9._:-]/g, "").slice(0, 120);
+    var scriptCache = CacheService.getScriptCache();
+    var cacheKey = rawIdemKey ? ("cm_idem_" + rawIdemKey) : "";
+    if (cacheKey && scriptCache.get(cacheKey)) {
+      return jsonOut({
+        status: "success",
+        duplicateSkipped: true,
+        remainingQuota: MailApp.getRemainingDailyQuota(),
+        message: "Certificate email already dispatched for this request (idempotency dedup).",
+      });
+    }
+
     var subject = String(payload.subject || "Official Participation Certificates").replace(/[\r\n]+/g, " ").trim().slice(0, 180);
     var htmlBody = String(payload.html || "").trim();
     var textBody = String(
@@ -190,6 +203,9 @@ function doPost(e) {
     }
 
     MailApp.sendEmail(mailOptions);
+    if (cacheKey) {
+      try { scriptCache.put(cacheKey, "1", 600); } catch (cacheErr) {}
+    }
 
     var afterQuota = MailApp.getRemainingDailyQuota();
     return jsonOut({
@@ -198,7 +214,14 @@ function doPost(e) {
       message: "Sent certificate ZIP to " + toEmail + " (" + afterQuota + " emails left today).",
     });
   } catch (err) {
-    Logger.log("CollegeMailer error: " + String(err));
-    return jsonOut({ status: "error", message: "College mailer failed to send email." });
+    var errText = String(err || "");
+    Logger.log("CollegeMailer error: " + errText);
+    var isRateLimit = /too many times|service invoked too many|rate limit|quota/i.test(errText);
+    return jsonOut({
+      status: isRateLimit ? "rate_limited" : "error",
+      message: isRateLimit
+        ? "Google Apps Script mail rate limit reached. Retry shortly."
+        : "College mailer failed to send email.",
+    });
   }
 }

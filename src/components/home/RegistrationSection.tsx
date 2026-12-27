@@ -166,6 +166,11 @@ export const RegistrationSection: React.FC<RegistrationSectionProps> = ({
   // Step 5: Submission & Review
   const [termsAccepted, setTermsAccepted] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const submitInFlightRef = React.useRef(false);
+  const pendingRegRef = React.useRef<{ idempotencyKey: string; email: string } | null>(null);
+  const lastGateVisSyncRef = React.useRef<number>(0);
+  const editAddonUploadedRef = React.useRef<{ key: string; url: string } | null>(null);
+  const editIdCardUploadedRef = React.useRef<{ key: string; url: string } | null>(null);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [submittedTeamId, setSubmittedTeamId] = useState<string | null>(null);
   const [stepError, setStepError] = useState<string | null>(null);
@@ -333,8 +338,9 @@ export const RegistrationSection: React.FC<RegistrationSectionProps> = ({
     });
   }, []);
 
-  // Live registration-open sync (fail-closed RPC + instant event + visibility + 30s poll)
+  // Live registration-open sync (cached RPC + 20s visibility cooldown + stops polling once registered)
   useEffect(() => {
+    if (existingTeam || submittedTeamId) return;
     let active = true;
     const runSync = (force = false) => {
       void Promise.all([
@@ -349,21 +355,25 @@ export const RegistrationSection: React.FC<RegistrationSectionProps> = ({
         setRegistrationStatusLoaded(true);
       });
     };
-    runSync(true);
+    runSync(false);
 
     const onConfigUpdated = () => {
       // Always re-verify via live server RPC rather than trusting custom events
       runSync(true);
     };
     const onVis = () => {
-      if (!document.hidden) runSync(true);
+      if (document.hidden) return;
+      const now = Date.now();
+      if (now - lastGateVisSyncRef.current < 20_000) return;
+      lastGateVisSyncRef.current = now;
+      runSync(false);
     };
 
     window.addEventListener('synora-event-config-updated', onConfigUpdated);
     document.addEventListener('visibilitychange', onVis);
     const pollDelay = 60000 + Math.floor(Math.random() * 15000);
     const poll = setInterval(() => {
-      if (!document.hidden) runSync(true);
+      if (!document.hidden) runSync(false);
     }, pollDelay);
 
     return () => {
@@ -372,7 +382,7 @@ export const RegistrationSection: React.FC<RegistrationSectionProps> = ({
       window.removeEventListener('synora-event-config-updated', onConfigUpdated);
       document.removeEventListener('visibilitychange', onVis);
     };
-  }, []);
+  }, [existingTeam, submittedTeamId]);
 
   const handleRegistrationGoogleLogin = async () => {
     soundFX.playClick();
@@ -697,36 +707,48 @@ export const RegistrationSection: React.FC<RegistrationSectionProps> = ({
 
     try {
       if (editExtraFee > 0 && editAddonReceiptBase64) {
-        const upAddon = await uploadEditModeDocViaEdge({
-          teamId: existingTeam.teamId,
-          docType: 'addon_receipt',
-          fileName: editAddonReceiptName || 'addon_receipt.jpg',
-          mimeType: editAddonReceiptMime || 'image/jpeg',
-          base64Data: editAddonReceiptBase64,
-        });
-        if (!upAddon.ok || !upAddon.path) {
-          setEditSaving(false);
-          setEditError(upAddon.message || 'Could not upload the add-on payment screenshot. Please retry.');
-          return;
+        const addonKey = `${existingTeam.teamId}:${editAddonReceiptName}:${editAddonReceiptBase64.length}`;
+        if (editAddonUploadedRef.current?.key === addonKey) {
+          addonReceiptUrl = editAddonUploadedRef.current.url;
+        } else {
+          const upAddon = await uploadEditModeDocViaEdge({
+            teamId: existingTeam.teamId,
+            docType: 'addon_receipt',
+            fileName: editAddonReceiptName || 'addon_receipt.jpg',
+            mimeType: editAddonReceiptMime || 'image/jpeg',
+            base64Data: editAddonReceiptBase64,
+          });
+          if (!upAddon.ok || !upAddon.path) {
+            setEditSaving(false);
+            setEditError(upAddon.message || 'Could not upload the add-on payment screenshot. Please retry.');
+            return;
+          }
+          addonReceiptUrl = upAddon.path;
+          editAddonUploadedRef.current = { key: addonKey, url: upAddon.path };
         }
-        addonReceiptUrl = upAddon.path;
       }
 
       let updatedIdCardUrl: string | undefined;
       if (editIdCardBase64) {
-        const upId = await uploadEditModeDocViaEdge({
-          teamId: existingTeam.teamId,
-          docType: 'id_card_update',
-          fileName: editIdCardName || 'id_card.jpg',
-          mimeType: editIdCardMime || 'image/jpeg',
-          base64Data: editIdCardBase64,
-        });
-        if (!upId.ok || !upId.path) {
-          setEditSaving(false);
-          setEditError(upId.message || 'Could not upload the College ID card. Please retry.');
-          return;
+        const idKey = `${existingTeam.teamId}:${editIdCardName}:${editIdCardBase64.length}`;
+        if (editIdCardUploadedRef.current?.key === idKey) {
+          updatedIdCardUrl = editIdCardUploadedRef.current.url;
+        } else {
+          const upId = await uploadEditModeDocViaEdge({
+            teamId: existingTeam.teamId,
+            docType: 'id_card_update',
+            fileName: editIdCardName || 'id_card.jpg',
+            mimeType: editIdCardMime || 'image/jpeg',
+            base64Data: editIdCardBase64,
+          });
+          if (!upId.ok || !upId.path) {
+            setEditSaving(false);
+            setEditError(upId.message || 'Could not upload the College ID card. Please retry.');
+            return;
+          }
+          updatedIdCardUrl = upId.path;
+          editIdCardUploadedRef.current = { key: idKey, url: upId.path };
         }
-        updatedIdCardUrl = upId.path;
       }
 
       const res = await updateMyRegisteredTeamInSupabase({
@@ -752,6 +774,8 @@ export const RegistrationSection: React.FC<RegistrationSectionProps> = ({
         setEditError(res.message || 'Unable to save registration changes.');
         return;
       }
+      editAddonUploadedRef.current = null;
+      editIdCardUploadedRef.current = null;
 
       setEditFeedback(res.message);
       if (res.ticket) {
@@ -807,25 +831,42 @@ export const RegistrationSection: React.FC<RegistrationSectionProps> = ({
     setTimeout(() => setCopiedUpi(false), 2000);
   };
 
-  // Client-Side Canvas Image Compressor for UPI Payment Screenshot (< 20ms)
+  // Client-Side Canvas Image Compressor for UPI Payment Screenshot (1024px @ 0.68 keeps UTR legible)
   const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
 
-    if (file.size > 8 * 1024 * 1024) {
-      setStepError('File size exceeds 8MB limit.');
+    const allowedTypes = ['image/jpeg', 'image/png', 'image/webp'];
+    if (!allowedTypes.includes(file.type)) {
+      setStepError('Please upload a JPG, PNG, or WebP screenshot image.');
+      return;
+    }
+    if (file.size > 5 * 1024 * 1024) {
+      setStepError('File size exceeds 5MB limit. Please select a smaller screenshot.');
       return;
     }
 
+    setStepError(null);
     setIsCompressingImage(true);
     setPaymentScreenshotName(file.name);
 
     const reader = new FileReader();
+    reader.onerror = () => {
+      setIsCompressingImage(false);
+      setPaymentScreenshotName('');
+      setStepError('Could not read the selected image. Please try another file.');
+    };
     reader.onload = (event) => {
       const img = new Image();
+      img.onerror = () => {
+        setIsCompressingImage(false);
+        setPaymentScreenshotName('');
+        setStepError('Image could not be decoded. Please upload a valid JPG, PNG, or WebP file.');
+      };
       img.onload = () => {
         const canvas = document.createElement('canvas');
-        const maxDim = 720;
+        const maxDim = 1024;
         let w = img.width;
         let h = img.height;
 
@@ -844,11 +885,13 @@ export const RegistrationSection: React.FC<RegistrationSectionProps> = ({
         const ctx = canvas.getContext('2d');
         if (ctx) {
           ctx.drawImage(img, 0, 0, w, h);
-          const compressedDataUrl = canvas.toDataURL('image/jpeg', 0.5);
+          const compressedDataUrl = canvas.toDataURL('image/jpeg', 0.68);
           setPaymentScreenshotBase64(compressedDataUrl);
         } else {
           setPaymentScreenshotBase64(event.target?.result as string);
         }
+        canvas.width = 0;
+        canvas.height = 0;
         setIsCompressingImage(false);
       };
       img.src = event.target?.result as string;
@@ -862,25 +905,42 @@ export const RegistrationSection: React.FC<RegistrationSectionProps> = ({
     setPaymentScreenshotBase64('');
   };
 
-  // Client-Side Canvas Image Compressor for SIMATS College ID Card (< 20ms)
+  // Client-Side Canvas Image Compressor for SIMATS College ID Card (1024px @ 0.68 keeps text legible)
   const handleIdCardUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
 
-    if (file.size > 8 * 1024 * 1024) {
-      setStepError('ID card file size exceeds 8MB limit.');
+    const allowedTypes = ['image/jpeg', 'image/png', 'image/webp'];
+    if (!allowedTypes.includes(file.type)) {
+      setStepError('Please upload a JPG, PNG, or WebP image of your College ID card.');
+      return;
+    }
+    if (file.size > 5 * 1024 * 1024) {
+      setStepError('ID card file size exceeds 5MB limit.');
       return;
     }
 
+    setStepError(null);
     setIsCompressingIdCard(true);
     setCollegeIdCardName(file.name);
 
     const reader = new FileReader();
+    reader.onerror = () => {
+      setIsCompressingIdCard(false);
+      setCollegeIdCardName('');
+      setStepError('Could not read the ID card image. Please try another file.');
+    };
     reader.onload = (event) => {
       const img = new Image();
+      img.onerror = () => {
+        setIsCompressingIdCard(false);
+        setCollegeIdCardName('');
+        setStepError('ID card image could not be decoded. Please upload a valid JPG, PNG, or WebP file.');
+      };
       img.onload = () => {
         const canvas = document.createElement('canvas');
-        const maxDim = 720;
+        const maxDim = 1024;
         let w = img.width;
         let h = img.height;
 
@@ -899,11 +959,13 @@ export const RegistrationSection: React.FC<RegistrationSectionProps> = ({
         const ctx = canvas.getContext('2d');
         if (ctx) {
           ctx.drawImage(img, 0, 0, w, h);
-          const compressedDataUrl = canvas.toDataURL('image/jpeg', 0.5);
+          const compressedDataUrl = canvas.toDataURL('image/jpeg', 0.68);
           setCollegeIdCardBase64(compressedDataUrl);
         } else {
           setCollegeIdCardBase64(event.target?.result as string);
         }
+        canvas.width = 0;
+        canvas.height = 0;
         setIsCompressingIdCard(false);
       };
       img.src = event.target?.result as string;
@@ -1227,70 +1289,45 @@ export const RegistrationSection: React.FC<RegistrationSectionProps> = ({
       return;
     }
 
+    if (submitInFlightRef.current) return;
+    submitInFlightRef.current = true;
     setIsSubmitting(true);
     setSubmitError(null);
 
-    // Re-check live registration gate right before submitting (fail CLOSED on error!)
-    const latestGate = await fetchRegistrationGateStatus(true);
-    setGateStatus(latestGate);
-    if (!latestGate.open) {
-      setIsSubmitting(false);
-      setRegistrationOpen(false);
-      setSubmitError(
-        latestGate.reason === 'NETWORK_ERROR'
-          ? latestGate.message
-          : `${latestGate.message} If you already completed payment, save your UTR/transaction ID and screenshot and contact the organizers immediately.`
-      );
-      return;
-    }
+    const emailKey = verifiedGoogleEmail.trim().toLowerCase();
+    const getOrCreateIdempotencyKey = (): string => {
+      if (pendingRegRef.current && pendingRegRef.current.email === emailKey) {
+        return pendingRegRef.current.idempotencyKey;
+      }
+      const randBytes = new Uint8Array(12);
+      if (typeof crypto !== 'undefined' && crypto.getRandomValues) {
+        crypto.getRandomValues(randBytes);
+      } else {
+        for (let i = 0; i < randBytes.length; i++) randBytes[i] = (Date.now() + i * 31) & 255;
+      }
+      const hex = Array.from(randBytes).map((b) => b.toString(16).padStart(2, '0')).join('');
+      const key = `reg_${hex}`;
+      pendingRegRef.current = { idempotencyKey: key, email: emailKey };
+      try {
+        sessionStorage.setItem('synora_pending_reg_key', JSON.stringify(pendingRegRef.current));
+      } catch {}
+      return key;
+    };
+    const idempotencyKey = getOrCreateIdempotencyKey();
 
-    const finalTxnId = collegeType === 'internal' ? `SIMATS-${internalRegNo.trim() || 'VERIFIED'}` : txnId.trim();
-    const finalFee = collegeType === 'internal' ? 0 : totalFee;
-
-    const result = await SynoraApi.registerTeam({
-      teamName: teamName.trim(),
-      track: EVENT_DETAILS.title,
-      college: collegeName.trim(),
-      collegeType,
-      participantCategory,
-      leaderName: leaderName.trim(),
-      leaderEmail: verifiedGoogleEmail.trim().toLowerCase(),
-      leaderPhone: leaderPhone.trim(),
-      leaderYear: leaderDesignation,
-      member1Name: member1Name.trim(),
-      member1Email: member1Email.trim(),
-      member1Phone: member1Phone.trim(),
-      member1Year: member1Year,
-      member2Name: hasMember2 ? member2Name.trim() : undefined,
-      member2Email: hasMember2 ? member2Email.trim() : undefined,
-      member2Phone: hasMember2 ? member2Phone.trim() : undefined,
-      member2Year: hasMember2 ? member2Year : undefined,
-      member3Name: hasMember3 ? member3Name.trim() : undefined,
-      member3Email: hasMember3 ? member3Email.trim() : undefined,
-      member3Phone: hasMember3 ? member3Phone.trim() : undefined,
-      member3Year: hasMember3 ? member3Year : undefined,
-      internalRegNo: internalRegNo.trim() || undefined,
-      txnId: finalTxnId,
-      totalFee: finalFee,
-      paymentScreenshotBase64: paymentScreenshotBase64 || undefined,
-      paymentScreenshotName: paymentScreenshotName || undefined,
-      collegeIdCardBase64: collegeIdCardBase64 || undefined,
-      collegeIdCardName: collegeIdCardName || undefined
-    });
-
-    setIsSubmitting(false);
-
-    if (result.success && result.teamId) {
+    const finishSuccess = (teamId: string, noticeText?: string) => {
       clearSavedDraft();
-      setSubmittedTeamId(result.teamId);
+      pendingRegRef.current = null;
+      try { sessionStorage.removeItem('synora_pending_reg_key'); } catch {}
+      setSubmittedTeamId(teamId);
+      if (noticeText) setSubmitError(noticeText);
       void notifyAdminEvent({
         eventType: 'new_registration',
-        title: `New Team Registered: ${result.teamId}`,
-        summary: `Team "${teamName.trim()}" (${collegeType === 'internal' ? 'SIMATS Internal · Rs 0' : `External · Rs ${finalFee}`})\nCollege: ${collegeName.trim()}\nLeader: ${leaderName.trim()} (${verifiedGoogleEmail.trim().toLowerCase()})\nRef/UTR: ${finalTxnId}`,
-        replyTo: verifiedGoogleEmail.trim().toLowerCase(),
+        title: `New Team Registered: ${teamId}`,
+        summary: `Team "${teamName.trim()}" (${collegeType === 'internal' ? 'SIMATS Internal · Rs 0' : `External · Rs ${finalFee}`})\nCollege: ${collegeName.trim()}\nLeader: ${leaderName.trim()} (${emailKey})\nRef/UTR: ${finalTxnId}`,
+        replyTo: emailKey,
       });
       void loadExistingTeamForSignedInUser(false);
-      // Scroll back to the top of #register so the Pass ID, Google Calendar, WhatsApp & guide are immediately visible
       setTimeout(() => {
         const el = document.getElementById('register');
         if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -1298,14 +1335,101 @@ export const RegistrationSection: React.FC<RegistrationSectionProps> = ({
       }, 60);
       soundFX.playSuccess();
       try {
-        confetti({
-          particleCount: 120,
-          spread: 85,
-          origin: { y: 0.6 }
-        });
+        confetti({ particleCount: 120, spread: 85, origin: { y: 0.6 } });
       } catch {}
-    } else {
+    };
+
+    const finalTxnId = collegeType === 'internal' ? `SIMATS-${internalRegNo.trim() || 'VERIFIED'}` : txnId.trim();
+    const finalFee = collegeType === 'internal' ? 0 : totalFee;
+
+    try {
+      // Single authoritative gate re-check before submitting (skip duplicate check inside api.registerTeam)
+      const latestGate = await fetchRegistrationGateStatus(true);
+      setGateStatus(latestGate);
+      if (!latestGate.open) {
+        setRegistrationOpen(false);
+        setSubmitError(
+          latestGate.reason === 'NETWORK_ERROR'
+            ? latestGate.message
+            : `${latestGate.message} If you already completed payment, save your UTR/transaction ID and screenshot and contact the organizers immediately.`
+        );
+        return;
+      }
+
+      const result = await SynoraApi.registerTeam({
+        teamName: teamName.trim(),
+        track: EVENT_DETAILS.title,
+        college: collegeName.trim(),
+        collegeType,
+        participantCategory,
+        leaderName: leaderName.trim(),
+        leaderEmail: emailKey,
+        leaderPhone: leaderPhone.trim(),
+        leaderYear: leaderDesignation,
+        member1Name: member1Name.trim(),
+        member1Email: member1Email.trim(),
+        member1Phone: member1Phone.trim(),
+        member1Year: member1Year,
+        member2Name: hasMember2 ? member2Name.trim() : undefined,
+        member2Email: hasMember2 ? member2Email.trim() : undefined,
+        member2Phone: hasMember2 ? member2Phone.trim() : undefined,
+        member2Year: hasMember2 ? member2Year : undefined,
+        member3Name: hasMember3 ? member3Name.trim() : undefined,
+        member3Email: hasMember3 ? member3Email.trim() : undefined,
+        member3Phone: hasMember3 ? member3Phone.trim() : undefined,
+        member3Year: hasMember3 ? member3Year : undefined,
+        internalRegNo: internalRegNo.trim() || undefined,
+        txnId: finalTxnId,
+        totalFee: finalFee,
+        paymentScreenshotBase64: paymentScreenshotBase64 || undefined,
+        paymentScreenshotName: paymentScreenshotName || undefined,
+        collegeIdCardBase64: collegeIdCardBase64 || undefined,
+        collegeIdCardName: collegeIdCardName || undefined,
+        idempotencyKey,
+        skipGateRecheck: true,
+      });
+
+      if (result.success && result.teamId) {
+        const docWarn =
+          result.receiptUploadFailed || result.idCardUploadFailed
+            ? 'Your registration is saved, but an attachment upload failed. Please notify the Organizer Desk with your Pass ID so they can verify your proof.'
+            : undefined;
+        finishSuccess(result.teamId, docWarn);
+        return;
+      }
+
+      // Recover automatically if DB committed right before a connection drop or retry hit DUPLICATE_LEADER / 23505
+      const errMsg = String(result.message || '');
+      const mayHaveCommitted =
+        errMsg.includes('DUPLICATE_LEADER') ||
+        errMsg.includes('23505') ||
+        errMsg.toLowerCase().includes('fetch') ||
+        errMsg.toLowerCase().includes('network') ||
+        errMsg.toLowerCase().includes('timeout');
+
+      if (mayHaveCommitted) {
+        try {
+          const recovered = await fetchMyRegisteredTeamFromSupabase(true);
+          if (recovered.ok && recovered.ticket?.teamId) {
+            finishSuccess(recovered.ticket.teamId);
+            return;
+          }
+        } catch {}
+      }
+
       setSubmitError(result.message || 'Registration failed. Please check your details and try again.');
+    } catch (err: any) {
+      try {
+        const recovered = await fetchMyRegisteredTeamFromSupabase(true);
+        if (recovered.ok && recovered.ticket?.teamId) {
+          finishSuccess(recovered.ticket.teamId);
+          return;
+        }
+      } catch {}
+      setSubmitError(err?.message || 'Registration failed due to a network issue. Please retry safely.');
+    } finally {
+      submitInFlightRef.current = false;
+      setIsSubmitting(false);
     }
   };
 
@@ -3383,11 +3507,11 @@ export const RegistrationSection: React.FC<RegistrationSectionProps> = ({
                               Click to upload your SIMATS College ID Card photo / scan
                             </div>
                             <span className="text-[11px] text-gray-400">
-                              PNG, JPG, JPEG up to 8MB (Instant auto-compression)
+                              PNG, JPG, WebP up to 5MB (Instant auto-compression)
                             </span>
                             <input
                               type="file"
-                              accept="image/*"
+                              accept="image/png,image/jpeg,image/webp"
                               onChange={handleIdCardUpload}
                               className="hidden"
                               required
@@ -3537,11 +3661,11 @@ export const RegistrationSection: React.FC<RegistrationSectionProps> = ({
                             Click to upload your UPI payment receipt screenshot
                           </div>
                           <span className="text-[11px] text-gray-400">
-                            PNG, JPG, JPEG up to 8MB (Auto-compressed for instant upload)
+                            PNG, JPG, WebP up to 5MB (Auto-compressed for instant upload)
                           </span>
                           <input
                             type="file"
-                            accept="image/*"
+                            accept="image/png,image/jpeg,image/webp"
                             onChange={handleFileUpload}
                             className="hidden"
                             required={collegeType === 'external'}

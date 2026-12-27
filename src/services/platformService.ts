@@ -23,7 +23,8 @@ import {
   normalizeEvaluationRound,
   normalizeEvaluationRounds,
 } from '../utils/evaluationRounds';
-import { isPrimaryAdmin, PRIMARY_ADMIN_EMAIL } from './supabaseApi';
+import { invalidateMyRegisteredTeamCache, isPrimaryAdmin, PRIMARY_ADMIN_EMAIL } from './supabaseApi';
+import { trafficController } from '../utils/trafficController';
 
 // ============================================================================
 // DEFAULT FALLBACKS (Used instantly before migration SQL is executed)
@@ -163,9 +164,10 @@ const LOCAL_PS_KEY = 'synora_problem_statements_v1';
 const LOCAL_RUBRICS_KEY = 'synora_judging_rubrics_v1';
 const LOCAL_EMAIL_LOG_KEY = 'synora_email_emailed_map_v1';
 
-// In-memory TTL cache + in-flight request deduplication to prevent burst stampedes (500+ users)
-function createTtlCache<T>(ttlMs: number) {
-  let entry: { value: T; expiresAt: number } | null = null;
+// In-memory TTL cache + optional stale-while-revalidate (SWR) + in-flight dedup.
+// SECURITY: Never enable swrMs on authorization or registration-gate caches!
+function createTtlCache<T>(ttlMs: number, swrMs = 0) {
+  let entry: { value: T; expiresAt: number; staleUntil: number } | null = null;
   let inFlight: Promise<T> | null = null;
   return {
     get(): T | null {
@@ -173,15 +175,32 @@ function createTtlCache<T>(ttlMs: number) {
       return null;
     },
     set(value: T): void {
-      entry = { value, expiresAt: Date.now() + ttlMs };
+      const now = Date.now();
+      entry = { value, expiresAt: now + ttlMs, staleUntil: now + ttlMs + swrMs };
     },
     clear(): void {
       entry = null;
     },
     async run(fetcher: () => Promise<T>, forceRefresh = false): Promise<T> {
-      if (!forceRefresh) {
-        const hit = this.get();
-        if (hit !== null) return hit;
+      const now = Date.now();
+      if (!forceRefresh && entry) {
+        if (entry.expiresAt > now) return entry.value;
+        // Serve stale non-authoritative read-only data immediately while refreshing once in background
+        if (swrMs > 0 && entry.staleUntil > now && !inFlight) {
+          inFlight = fetcher()
+            .then((val) => {
+              this.set(val);
+              return val;
+            })
+            .catch(() => entry!.value)
+            .finally(() => {
+              inFlight = null;
+            });
+          return entry.value;
+        }
+        if (swrMs > 0 && entry.staleUntil > now && inFlight) {
+          return entry.value;
+        }
       }
       if (inFlight) return inFlight;
       inFlight = fetcher()
@@ -197,16 +216,19 @@ function createTtlCache<T>(ttlMs: number) {
   };
 }
 
-const eventConfigCache = createTtlCache<EventConfig>(120_000);
-const problemStatementsCache = createTtlCache<ProblemStatementItem[]>(60_000);
-const psUsageCache = createTtlCache<Record<string, number>>(15_000);
-const rubricsCache = createTtlCache<JudgingRubricItem[]>(60_000);
-const leaderboardCache = createTtlCache<PublicLeaderboardEntry[]>(15_000);
-const feedbackIdsCache = createTtlCache<Set<string>>(20_000);
-const feedbackAnalyticsCache = createTtlCache<FeedbackAnalyticsSnapshot>(20_000);
+// SWR enabled ONLY for public, non-authoritative read-only caches (never registration gate!)
+const eventConfigCache = createTtlCache<EventConfig>(120_000, 120_000);
+const registrationGateCache = createTtlCache<RegistrationGateStatus>(30_000, 0);
+const problemStatementsCache = createTtlCache<ProblemStatementItem[]>(60_000, 180_000);
+const psUsageCache = createTtlCache<Record<string, number>>(15_000, 30_000);
+const rubricsCache = createTtlCache<JudgingRubricItem[]>(60_000, 180_000);
+const leaderboardCache = createTtlCache<PublicLeaderboardEntry[]>(15_000, 45_000);
+const feedbackIdsCache = createTtlCache<Set<string>>(20_000, 0);
+const feedbackAnalyticsCache = createTtlCache<FeedbackAnalyticsSnapshot>(20_000, 0);
 
 export function clearPlatformCaches(): void {
   eventConfigCache.clear();
+  registrationGateCache.clear();
   problemStatementsCache.clear();
   psUsageCache.clear();
   rubricsCache.clear();
@@ -280,61 +302,83 @@ export async function fetchRegistrationGateStatus(
     );
   }
 
-  try {
-    const rpcRes = await supabase.rpc('get_registration_gate_status');
-    if (!rpcRes.error && rpcRes.data && typeof rpcRes.data === 'object') {
-      const d = rpcRes.data as Record<string, any>;
-      const lockMode: RegistrationLockMode =
-        d.lockMode === 'emergency_lock' || d.lockMode === 'grace' ? d.lockMode : 'normal';
-      const reason = String(d.reason || (d.open === true ? 'OPEN' : 'MANUALLY_CLOSED')) as RegistrationGateReason;
-      return {
-        open: d.open === true,
-        reason,
-        lockMode,
-        opensAt: d.opensAt ?? null,
-        closesAt: d.closesAt ?? null,
-        maxTeams: d.maxTeams != null ? Number(d.maxTeams) : null,
-        currentTeams: Number(d.currentTeams ?? 0),
-        teamsRemaining: d.teamsRemaining != null ? Number(d.teamsRemaining) : null,
-        maxDelegates: d.maxDelegates != null ? Number(d.maxDelegates) : null,
-        currentDelegates: Number(d.currentDelegates ?? 0),
-        seatsRemaining: d.seatsRemaining != null ? Number(d.seatsRemaining) : null,
-        message: String(d.message || (d.open === true ? 'Registrations are open.' : 'Registrations are closed.')),
-        serverTime: d.serverTime ?? undefined,
-      };
-    }
+  if (forceRefresh) {
+    registrationGateCache.clear();
+  } else {
+    const cachedGate = registrationGateCache.get();
+    if (cachedGate) return cachedGate;
+  }
 
-    // Backwards-compatible fallback if Migration 022 hasn't been executed yet:
-    // Read live `event_config.registration_open` directly (NEVER trust localStorage to open registration!).
-    const msg = String(rpcRes.error?.message || '').toLowerCase();
-    if (msg.includes('could not find the function') || msg.includes('get_registration_gate_status')) {
-      const cfgRes = await supabase
-        .from('event_config')
-        .select('registration_open')
-        .eq('id', 'default')
-        .maybeSingle();
-      if (!cfgRes.error && cfgRes.data) {
-        if (forceRefresh) eventConfigCache.clear();
-        const isOpen = cfgRes.data.registration_open === true;
+  try {
+    const result = await registrationGateCache.run(async () => {
+      const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      const rpcRes = await supabase!.rpc('get_registration_gate_status');
+      const dt = (typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0;
+      trafficController.recordSample({
+        op: 'rpc_gate_status',
+        priority: 0,
+        durationMs: dt,
+        ok: !rpcRes.error,
+        rateLimited: String(rpcRes.error?.message || '').includes('RATE_LIMITED'),
+      });
+      if (!rpcRes.error && rpcRes.data && typeof rpcRes.data === 'object') {
+        const d = rpcRes.data as Record<string, any>;
+        const lockMode: RegistrationLockMode =
+          d.lockMode === 'emergency_lock' || d.lockMode === 'grace' ? d.lockMode : 'normal';
+        const reason = String(d.reason || (d.open === true ? 'OPEN' : 'MANUALLY_CLOSED')) as RegistrationGateReason;
         return {
-          open: isOpen,
-          reason: isOpen ? 'OPEN' : 'MANUALLY_CLOSED',
-          lockMode: 'normal',
-          opensAt: null,
-          closesAt: null,
-          maxTeams: null,
-          currentTeams: 0,
-          teamsRemaining: null,
-          maxDelegates: null,
-          currentDelegates: 0,
-          seatsRemaining: null,
-          message: isOpen
-            ? 'Registrations are open.'
-            : 'Registrations are officially closed by the organizer. No new submissions are accepted.',
+          open: d.open === true,
+          reason,
+          lockMode,
+          opensAt: d.opensAt ?? null,
+          closesAt: d.closesAt ?? null,
+          maxTeams: d.maxTeams != null ? Number(d.maxTeams) : null,
+          currentTeams: Number(d.currentTeams ?? 0),
+          teamsRemaining: d.teamsRemaining != null ? Number(d.teamsRemaining) : null,
+          maxDelegates: d.maxDelegates != null ? Number(d.maxDelegates) : null,
+          currentDelegates: Number(d.currentDelegates ?? 0),
+          seatsRemaining: d.seatsRemaining != null ? Number(d.seatsRemaining) : null,
+          message: String(d.message || (d.open === true ? 'Registrations are open.' : 'Registrations are closed.')),
+          serverTime: d.serverTime ?? undefined,
         };
       }
-    }
-  } catch {}
+
+      // Backwards-compatible fallback if Migration 022 hasn't been executed yet:
+      // Read live `event_config.registration_open` directly (NEVER trust localStorage to open registration!).
+      const msg = String(rpcRes.error?.message || '').toLowerCase();
+      if (msg.includes('could not find the function') || msg.includes('get_registration_gate_status')) {
+        const cfgRes = await supabase!
+          .from('event_config')
+          .select('registration_open')
+          .eq('id', 'default')
+          .maybeSingle();
+        if (!cfgRes.error && cfgRes.data) {
+          if (forceRefresh) eventConfigCache.clear();
+          const isOpen = cfgRes.data.registration_open === true;
+          return {
+            open: isOpen,
+            reason: (isOpen ? 'OPEN' : 'MANUALLY_CLOSED') as RegistrationGateReason,
+            lockMode: 'normal' as RegistrationLockMode,
+            opensAt: null,
+            closesAt: null,
+            maxTeams: null,
+            currentTeams: 0,
+            teamsRemaining: null,
+            maxDelegates: null,
+            currentDelegates: 0,
+            seatsRemaining: null,
+            message: isOpen
+              ? 'Registrations are open.'
+              : 'Registrations are officially closed by the organizer. No new submissions are accepted.',
+          };
+        }
+      }
+      throw new Error('GATE_RPC_FAILED');
+    }, forceRefresh);
+    return result;
+  } catch {
+    registrationGateCache.clear();
+  }
 
   // FAIL CLOSED on network/verification error (never fall back to cached localStorage!)
   return closedFallback(
@@ -651,8 +695,15 @@ export async function fetchProblemStatementUsage(
   return psUsageCache.run(async () => {
     const counts: Record<string, number> = {};
     if (!isSupabaseConfigured || !supabase) return counts;
+    const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
     try {
       const rpcRes = await supabase.rpc('get_problem_statement_usage');
+      trafficController.recordSample({
+        op: 'rpc_ps_usage',
+        priority: 2,
+        durationMs: (typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0,
+        ok: !rpcRes.error,
+      });
       if (!rpcRes.error && rpcRes.data && typeof rpcRes.data === 'object') {
         Object.entries(rpcRes.data as Record<string, unknown>).forEach(([k, v]) => {
           const num = Number(v);
@@ -699,8 +750,15 @@ export async function fetchPublicLeaderboard(
 ): Promise<PublicLeaderboardEntry[]> {
   if (!isSupabaseConfigured || !supabase) return [];
   return leaderboardCache.run(async () => {
+    const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
     try {
       const { data, error } = await supabase!.rpc('get_public_leaderboard');
+      trafficController.recordSample({
+        op: 'rpc_leaderboard',
+        priority: 2,
+        durationMs: (typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0,
+        ok: !error,
+      });
       if (error || !Array.isArray(data)) return [];
       return data.map((row: any) => {
         const roundAverages: Record<string, number | null> =
@@ -1258,6 +1316,14 @@ export async function signInForPassLookupWithGoogleOAuth(): Promise<{ ok: boolea
 }
 
 export async function signOutSupabaseAuth(scope: 'local' | 'global' = 'local'): Promise<void> {
+  // Always wipe client identity caches immediately so account switching cannot leak prior team state
+  setCachedAuthBearerToken('');
+  invalidateMyRegisteredTeamCache();
+  feedbackIdsCache.clear();
+  feedbackAnalyticsCache.clear();
+  try {
+    localStorage.removeItem('synora_team_portal_session_v1');
+  } catch {}
   if (!isSupabaseConfigured || !supabase) return;
   try {
     await clearMyActiveSession();
@@ -1712,11 +1778,18 @@ export function notifyAdminEventOnce(
   void notifyAdminEvent(params);
 }
 
+let cachedExitBearerToken = '';
+export function setCachedAuthBearerToken(token?: string | null): void {
+  cachedExitBearerToken = token ? String(token).trim() : '';
+}
+
 export function sendAdminExitBeacon(params: {
   title: string;
   summary: string;
   replyTo?: string;
 }): void {
+  // Avoid firing unauthenticated 401 requests (notify_admin_event requires a valid JWT)
+  if (!cachedExitBearerToken) return;
   const baseUrl = String(import.meta.env.VITE_SUPABASE_URL || '').replace(/\/+$/, '');
   if (!baseUrl) return;
   try {
@@ -1731,12 +1804,13 @@ export function sendAdminExitBeacon(params: {
     if (typeof fetch === 'function') {
       void fetch(url, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${cachedExitBearerToken}`,
+        },
         body: payload,
         keepalive: true,
       }).catch(() => {});
-    } else if (typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function') {
-      navigator.sendBeacon(url, new Blob([payload], { type: 'text/plain;charset=UTF-8' }));
     }
   } catch {}
 }
@@ -1959,4 +2033,197 @@ export async function fetchSystemUsageStats(
       return { ...empty, message: err?.message || 'Usage stats unavailable.' };
     }
   }, forceRefresh);
+}
+
+export interface SyncQueueFailureItem {
+  teamId: string;
+  status: string;
+  attempts: number;
+  maxAttempts: number;
+  lastErrorClass?: string | null;
+  lastError?: string | null;
+  nextRetryAt?: string | null;
+  updatedAt?: string | null;
+}
+
+export interface RegistrationSyncQueueStats {
+  ok: boolean;
+  pending: number;
+  processing: number;
+  succeeded: number;
+  failedRetryable: number;
+  deadLetter: number;
+  total: number;
+  oldestPendingAgeSec: number;
+  recentFailures: SyncQueueFailureItem[];
+  message?: string;
+}
+
+const syncQueueStatsCache = createTtlCache<RegistrationSyncQueueStats>(20_000);
+
+export async function fetchRegistrationSyncQueueStats(
+  forceRefresh = false
+): Promise<RegistrationSyncQueueStats> {
+  const empty: RegistrationSyncQueueStats = {
+    ok: false,
+    pending: 0,
+    processing: 0,
+    succeeded: 0,
+    failedRetryable: 0,
+    deadLetter: 0,
+    total: 0,
+    oldestPendingAgeSec: 0,
+    recentFailures: [],
+  };
+  if (!isSupabaseConfigured || !supabase) return empty;
+  return syncQueueStatsCache.run(async () => {
+    try {
+      const { data, error } = await supabase!.rpc('get_registration_sync_queue_stats');
+      if (error || !data || typeof data !== 'object') {
+        return { ...empty, message: error?.message || 'Sync queue RPC not installed yet.' };
+      }
+      const d = data as Record<string, any>;
+      if (!d.ok) return { ...empty, message: String(d.code || 'FORBIDDEN') };
+      return {
+        ok: true,
+        pending: Number(d.pending || 0),
+        processing: Number(d.processing || 0),
+        succeeded: Number(d.succeeded || 0),
+        failedRetryable: Number(d.failedRetryable || 0),
+        deadLetter: Number(d.deadLetter || 0),
+        total: Number(d.total || 0),
+        oldestPendingAgeSec: Number(d.oldestPendingAgeSec || 0),
+        recentFailures: Array.isArray(d.recentFailures) ? d.recentFailures : [],
+      };
+    } catch (err: any) {
+      return { ...empty, message: err?.message || 'Sync queue stats unavailable.' };
+    }
+  }, forceRefresh);
+}
+
+export async function requeueFailedSyncJobs(
+  teamIds?: string[]
+): Promise<{ ok: boolean; requeued: number; message?: string }> {
+  if (!isSupabaseConfigured || !supabase) {
+    return { ok: false, requeued: 0, message: 'Supabase is not configured.' };
+  }
+  try {
+    const { data, error } = await supabase.rpc('requeue_failed_sync_jobs', {
+      p_team_ids: teamIds && teamIds.length > 0 ? teamIds : null,
+    });
+    syncQueueStatsCache.clear();
+    if (error || !data || typeof data !== 'object') {
+      return { ok: false, requeued: 0, message: error?.message || 'Could not requeue failed sync jobs.' };
+    }
+    const d = data as Record<string, any>;
+    return {
+      ok: Boolean(d.ok),
+      requeued: Number(d.requeued || 0),
+      message: d.message ? String(d.message) : undefined,
+    };
+  } catch (err: any) {
+    return { ok: false, requeued: 0, message: err?.message || 'Requeue failed.' };
+  }
+}
+
+export interface QueueCountSummary {
+  pending: number;
+  processing: number;
+  succeeded: number;
+  failedRetryable: number;
+  deadLetter: number;
+}
+
+export interface SystemHealthSnapshot {
+  ok: boolean;
+  checkedAt?: string;
+  totalTeams: number;
+  totalDelegates: number;
+  syncQueue: QueueCountSummary;
+  backgroundJobs: QueueCountSummary;
+  emailLast24h: { sent: number; failed: number };
+  message?: string;
+}
+
+const emptyCounts = (): QueueCountSummary => ({
+  pending: 0,
+  processing: 0,
+  succeeded: 0,
+  failedRetryable: 0,
+  deadLetter: 0,
+});
+
+const systemHealthCache = createTtlCache<SystemHealthSnapshot>(20_000, 0);
+
+export async function fetchSystemHealthSnapshot(
+  forceRefresh = false
+): Promise<SystemHealthSnapshot> {
+  const empty: SystemHealthSnapshot = {
+    ok: false,
+    totalTeams: 0,
+    totalDelegates: 0,
+    syncQueue: emptyCounts(),
+    backgroundJobs: emptyCounts(),
+    emailLast24h: { sent: 0, failed: 0 },
+  };
+  if (!isSupabaseConfigured || !supabase) return empty;
+  return systemHealthCache.run(async () => {
+    const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    try {
+      const { data, error } = await supabase!.rpc('get_system_health_snapshot');
+      trafficController.recordSample({
+        op: 'rpc_health_snapshot',
+        priority: 2,
+        durationMs: (typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0,
+        ok: !error,
+      });
+      if (error || !data || typeof data !== 'object') {
+        return { ...empty, message: error?.message || 'Health RPC unavailable (apply Migration 031).' };
+      }
+      const d = data as Record<string, any>;
+      if (!d.ok) return { ...empty, message: String(d.code || 'FORBIDDEN') };
+      const mapC = (o: any): QueueCountSummary => ({
+        pending: Number(o?.pending || 0),
+        processing: Number(o?.processing || 0),
+        succeeded: Number(o?.succeeded || 0),
+        failedRetryable: Number(o?.failedRetryable || 0),
+        deadLetter: Number(o?.deadLetter || 0),
+      });
+      return {
+        ok: true,
+        checkedAt: d.checkedAt ? String(d.checkedAt) : undefined,
+        totalTeams: Number(d.totalTeams || 0),
+        totalDelegates: Number(d.totalDelegates || 0),
+        syncQueue: mapC(d.syncQueue),
+        backgroundJobs: mapC(d.backgroundJobs),
+        emailLast24h: {
+          sent: Number(d.emailLast24h?.sent || 0),
+          failed: Number(d.emailLast24h?.failed || 0),
+        },
+      };
+    } catch (err: any) {
+      return { ...empty, message: err?.message || 'Health snapshot failed.' };
+    }
+  }, forceRefresh);
+}
+
+export async function requeueFailedBackgroundJobs(
+  jobIds?: string[]
+): Promise<{ ok: boolean; requeued: number; message?: string }> {
+  if (!isSupabaseConfigured || !supabase) {
+    return { ok: false, requeued: 0, message: 'Supabase is not configured.' };
+  }
+  try {
+    const { data, error } = await supabase.rpc('requeue_failed_background_jobs', {
+      p_job_ids: jobIds && jobIds.length > 0 ? jobIds : null,
+    });
+    systemHealthCache.clear();
+    if (error || !data || typeof data !== 'object') {
+      return { ok: false, requeued: 0, message: error?.message || 'Could not requeue background jobs.' };
+    }
+    const d = data as Record<string, any>;
+    return { ok: Boolean(d.ok), requeued: Number(d.requeued || 0), message: d.message ? String(d.message) : undefined };
+  } catch (err: any) {
+    return { ok: false, requeued: 0, message: err?.message || 'Requeue failed.' };
+  }
 }

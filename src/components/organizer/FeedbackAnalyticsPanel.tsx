@@ -64,6 +64,7 @@ export const FeedbackAnalyticsPanel: React.FC<FeedbackAnalyticsPanelProps> = ({
   const [viewMode, setViewMode] = useState<'analytics' | 'pending' | 'all_status'>('analytics');
   const [search, setSearch] = useState('');
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [visibleLimit, setVisibleLimit] = useState(75);
 
   const load = async (forceRefresh = false) => {
     setLoading(true);
@@ -457,7 +458,7 @@ export const FeedbackAnalyticsPanel: React.FC<FeedbackAnalyticsPanelProps> = ({
                     </td>
                   </tr>
                 ) : (
-                  filteredStatusTeams.map((t) => {
+                  filteredStatusTeams.slice(0, visibleLimit).map((t) => {
                     const fb = submittedMap.get(String(t?.teamId || '').toUpperCase());
                     return (
                       <tr
@@ -535,6 +536,19 @@ export const FeedbackAnalyticsPanel: React.FC<FeedbackAnalyticsPanelProps> = ({
                       </tr>
                     );
                   })
+                )}
+                {filteredStatusTeams.length > visibleLimit && (
+                  <tr>
+                    <td colSpan={onOpenTeamDetails ? 6 : 5} className="px-4 py-3 text-center bg-slate-950/50">
+                      <button
+                        type="button"
+                        onClick={() => setVisibleLimit((n) => n + 75)}
+                        className="px-4 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-slate-700 text-xs font-semibold cursor-pointer"
+                      >
+                        Show more ({filteredStatusTeams.length - visibleLimit} remaining of {filteredStatusTeams.length})
+                      </button>
+                    </td>
+                  </tr>
                 )}
               </tbody>
             </table>

@@ -49,6 +49,7 @@ export const ProblemStatementTrackerPanel: React.FC<ProblemStatementTrackerPanel
   const [unlockingId, setUnlockingId] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
+  const [visibleLimit, setVisibleLimit] = useState(75);
 
   useEffect(() => {
     void fetchProblemStatements().then(setPsItems);
@@ -536,7 +537,7 @@ export const ProblemStatementTrackerPanel: React.FC<ProblemStatementTrackerPanel
                 </td>
               </tr>
             ) : (
-              filteredTeams.map((t) => {
+              filteredTeams.slice(0, visibleLimit).map((t) => {
                 const locked = Boolean(t.problemStatementLocked);
                 return (
                   <tr
@@ -639,6 +640,19 @@ export const ProblemStatementTrackerPanel: React.FC<ProblemStatementTrackerPanel
                   </tr>
                 );
               })
+            )}
+            {filteredTeams.length > visibleLimit && (
+              <tr>
+                <td colSpan={6} className="px-4 py-3 text-center bg-slate-950/50">
+                  <button
+                    type="button"
+                    onClick={() => setVisibleLimit((n) => n + 75)}
+                    className="px-4 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-slate-700 text-xs font-semibold cursor-pointer"
+                  >
+                    Show more ({filteredTeams.length - visibleLimit} remaining of {filteredTeams.length})
+                  </button>
+                </td>
+              </tr>
             )}
           </tbody>
         </table>

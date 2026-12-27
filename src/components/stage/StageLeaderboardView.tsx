@@ -8,6 +8,7 @@ import {
   fetchPublicLeaderboard,
 } from '../../services/platformService';
 import { getRoundDisplayName, getRoundShortLabel, normalizeEvaluationRounds } from '../../utils/evaluationRounds';
+import { trafficController } from '../../utils/trafficController';
 
 interface StageLeaderboardViewProps {
   onBackHome: () => void;
@@ -20,7 +21,7 @@ export const StageLeaderboardView: React.FC<StageLeaderboardViewProps> = ({ onBa
 
   const loadData = async () => {
     const [cfg, leaderboard] = await Promise.all([
-      fetchEventConfig(true),
+      fetchEventConfig(false),
       fetchPublicLeaderboard(),
     ]);
     setConfig(cfg);
@@ -32,10 +33,12 @@ export const StageLeaderboardView: React.FC<StageLeaderboardViewProps> = ({ onBa
     let disposed = false;
     let timerId: number | undefined;
 
-    // 0 WebSockets for public/projector viewers so 500+ phones never exhaust Supabase Realtime limits
+    // 0 WebSockets for public/projector viewers so 500+ phones never exhaust Supabase Realtime limits.
+    // Adaptive polling relaxes automatically when trafficController detects elevated/heavy backend load.
     const scheduleNext = () => {
       if (disposed) return;
-      const delayMs = 20_000 + Math.floor(Math.random() * 8_000);
+      const mult = trafficController.getPollingMultiplier();
+      const delayMs = Math.round((20_000 + Math.floor(Math.random() * 8_000)) * mult);
       timerId = window.setTimeout(() => {
         if (disposed) return;
         if (!document.hidden) void loadData();

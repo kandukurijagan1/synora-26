@@ -23,12 +23,16 @@ export default defineConfig({
           if (
             id.includes('/qrcode/') ||
             id.includes('\\qrcode\\') ||
-            id.includes('qr-code-styling') ||
+            id.includes('qr-code-styling')
+          ) {
+            return 'qr-gen';
+          }
+          if (
             id.includes('/jsqr/') ||
             id.includes('\\jsqr\\') ||
             id.includes('html5-qrcode')
           ) {
-            return 'qr';
+            return 'qr-scan';
           }
           if (id.includes('/jszip/') || id.includes('\\jszip\\')) return 'zip';
           if (id.includes('lucide-react')) return 'icons';

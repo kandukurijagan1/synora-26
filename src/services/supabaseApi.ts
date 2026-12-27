@@ -1,4 +1,5 @@
 import { supabase, isSupabaseConfigured } from './supabaseClient';
+import { trafficController } from '../utils/trafficController';
 import { TeamTicket, RegistrationFormData, RegistrationResponse } from '../types';
 
 const OFFLINE_QUEUE_KEY = 'synora_supabase_offline_queue_v1';
@@ -159,35 +160,59 @@ export async function registerTeamInSupabase(
     { name: form.member3Name, email: form.member3Email, phone: form.member3Phone, designation: form.member3Year },
   ].filter((m) => Boolean(m.name && m.name.trim()));
 
-  // Upload receipt / ID card to PRIVATE `receipts` bucket when available (SEC-012)
-  // For anonymous registrations under strict RLS, upload via `upload-registration-doc` Edge Function.
+  // Skip guaranteed-failing direct `receipts` bucket upload for non-staff registrants;
+  // staff accounts still upload directly to private Storage when authorized.
   let receiptUrl: string | null = null;
   let idCardUrl: string | null = null;
   const pendingUploads: Array<{ docType: 'receipt' | 'id_card'; name: string; dataUrl: string }> = [];
+  let canDirectUpload = false;
   try {
-    const { uploadDataUrlToStorage } = await import('./storageService');
+    const { data: sessionRes } = await supabase.auth.getSession();
+    const sessionEmail = sessionRes?.session?.user?.email?.trim().toLowerCase() || '';
+    if (sessionEmail) {
+      const access = accessListCacheData || [];
+      canDirectUpload = isPrimaryAdmin(sessionEmail) || access.some((a) => a.email === sessionEmail && (a.role === 'admin' || a.role === 'coordinator'));
+    }
+  } catch {}
+
+  if (canDirectUpload) {
+    try {
+      const { uploadDataUrlToStorage } = await import('./storageService');
+      if (form.paymentScreenshotBase64) {
+        const up = await uploadDataUrlToStorage(
+          'receipts',
+          `receipts/${teamId}`,
+          form.paymentScreenshotName || 'receipt.jpg',
+          form.paymentScreenshotBase64
+        );
+        if (up.ok && up.path) receiptUrl = up.path;
+        else pendingUploads.push({ docType: 'receipt', name: form.paymentScreenshotName || 'receipt.jpg', dataUrl: form.paymentScreenshotBase64 });
+      }
+      if (form.collegeIdCardBase64) {
+        const up = await uploadDataUrlToStorage(
+          'receipts',
+          `id-cards/${teamId}`,
+          form.collegeIdCardName || 'id_card.jpg',
+          form.collegeIdCardBase64
+        );
+        if (up.ok && up.path) idCardUrl = up.path;
+        else pendingUploads.push({ docType: 'id_card', name: form.collegeIdCardName || 'id_card.jpg', dataUrl: form.collegeIdCardBase64 });
+      }
+    } catch {
+      if (form.paymentScreenshotBase64 && !receiptUrl) {
+        pendingUploads.push({ docType: 'receipt', name: form.paymentScreenshotName || 'receipt.jpg', dataUrl: form.paymentScreenshotBase64 });
+      }
+      if (form.collegeIdCardBase64 && !idCardUrl) {
+        pendingUploads.push({ docType: 'id_card', name: form.collegeIdCardName || 'id_card.jpg', dataUrl: form.collegeIdCardBase64 });
+      }
+    }
+  } else {
     if (form.paymentScreenshotBase64) {
-      const up = await uploadDataUrlToStorage(
-        'receipts',
-        `receipts/${teamId}`,
-        form.paymentScreenshotName || 'receipt.jpg',
-        form.paymentScreenshotBase64
-      );
-      if (up.ok && up.path) receiptUrl = up.path;
-      else pendingUploads.push({ docType: 'receipt', name: form.paymentScreenshotName || 'receipt.jpg', dataUrl: form.paymentScreenshotBase64 });
+      pendingUploads.push({ docType: 'receipt', name: form.paymentScreenshotName || 'receipt.jpg', dataUrl: form.paymentScreenshotBase64 });
     }
     if (form.collegeIdCardBase64) {
-      const up = await uploadDataUrlToStorage(
-        'receipts',
-        `id-cards/${teamId}`,
-        form.collegeIdCardName || 'id_card.jpg',
-        form.collegeIdCardBase64
-      );
-      if (up.ok && up.path) idCardUrl = up.path;
-      else pendingUploads.push({ docType: 'id_card', name: form.collegeIdCardName || 'id_card.jpg', dataUrl: form.collegeIdCardBase64 });
+      pendingUploads.push({ docType: 'id_card', name: form.collegeIdCardName || 'id_card.jpg', dataUrl: form.collegeIdCardBase64 });
     }
-  } catch {
-    // fallback silently to Edge Function / Base64 columns
   }
 
   const baseRow = {
@@ -219,9 +244,15 @@ export async function registerTeamInSupabase(
     team_password: generatedPwd,
     payment_screenshot_url: receiptUrl,
     college_id_card_url: idCardUrl,
+    ...(form.idempotencyKey ? { idempotency_key: form.idempotencyKey } : {}),
   };
 
   let { error } = await supabase.from('teams').insert(extendedRow);
+  if (error && (error.code === '42703' || error.message.toLowerCase().includes('idempotency_key'))) {
+    const { idempotency_key: _omit, ...withoutIdem } = extendedRow as Record<string, unknown>;
+    const retryIdem = await supabase.from('teams').insert(withoutIdem);
+    error = retryIdem.error;
+  }
   if (error && (error.message.toLowerCase().includes('team_password') || error.message.toLowerCase().includes('_url'))) {
     const retry = await supabase.from('teams').insert(baseRow);
     error = retry.error;
@@ -274,43 +305,58 @@ export async function registerTeamInSupabase(
     return { success: false, message: rawMsg };
   }
 
-  // If direct private-bucket upload was blocked by strict RLS, finish securely via Edge Function.
-  // Only store Base64 inline on `teams` as a rare last-resort fallback when Storage fails.
-  for (const pending of pendingUploads) {
-    let uploadedOk = false;
-    try {
-      const mimeMatch = pending.dataUrl.match(/^data:(.*?);/);
-      const mimeType = mimeMatch?.[1] || 'image/jpeg';
-      const upRes = await supabase.functions.invoke('upload-registration-doc', {
-        body: {
-          teamId,
-          teamPassword: generatedPwd,
-          docType: pending.docType,
-          fileName: pending.name,
-          mimeType,
-          base64Data: pending.dataUrl,
-        },
-      });
-      uploadedOk = !upRes.error && Boolean((upRes.data as { ok?: boolean } | null)?.ok);
-    } catch {
-      uploadedOk = false;
-    }
-    if (!uploadedOk) {
-      try {
-        const fallbackPayload =
-          pending.docType === 'receipt'
-            ? { payment_screenshot_base64: pending.dataUrl }
-            : { college_id_card_base64: pending.dataUrl };
-        await supabase.from('teams').update(fallbackPayload).eq('team_id', teamId);
-      } catch {
-        // Apps Script Drive backup still holds the uploaded document
+  // Upload pending documents in parallel via Edge Function with 1 jittered transient retry.
+  // Avoid dead non-staff `teams.update()` Base64 fallback (blocked by RLS) and report failures honestly.
+  let receiptUploadFailed = false;
+  let idCardUploadFailed = false;
+  if (pendingUploads.length > 0) {
+    const uploadResults = await Promise.allSettled(
+      pendingUploads.map(async (pending) => {
+        const mimeMatch = pending.dataUrl.match(/^data:(.*?);/);
+        const mimeType = mimeMatch?.[1] || 'image/jpeg';
+        for (let attempt = 0; attempt < 2; attempt++) {
+          try {
+            const upRes = await supabase!.functions.invoke('upload-registration-doc', {
+              body: {
+                teamId,
+                teamPassword: generatedPwd,
+                docType: pending.docType,
+                fileName: pending.name,
+                mimeType,
+                base64Data: pending.dataUrl,
+              },
+            });
+            if (!upRes.error && Boolean((upRes.data as { ok?: boolean } | null)?.ok)) {
+              return { docType: pending.docType, ok: true };
+            }
+          } catch {}
+          if (attempt === 0) {
+            await new Promise((r) => setTimeout(r, 350 + Math.floor(Math.random() * 400)));
+          }
+        }
+        return { docType: pending.docType, ok: false };
+      })
+    );
+    uploadResults.forEach((res, idx) => {
+      const docType = pendingUploads[idx].docType;
+      const ok = res.status === 'fulfilled' && res.value.ok;
+      if (!ok) {
+        if (docType === 'receipt') receiptUploadFailed = true;
+        if (docType === 'id_card') idCardUploadFailed = true;
       }
-    }
+    });
   }
 
   invalidateTeamsCache();
   invalidateMyRegisteredTeamCache();
-  return { success: true, teamId, teamPassword: generatedPwd, message: 'Registered in Supabase.' };
+  return {
+    success: true,
+    teamId,
+    teamPassword: generatedPwd,
+    message: 'Registered in Supabase.',
+    receiptUploadFailed,
+    idCardUploadFailed,
+  };
 }
 
 /**
@@ -753,40 +799,64 @@ export async function listTeamsFromSupabase(limit = 1000, forceRefresh = false):
   }
 
   const run = async (): Promise<TeamTicket[]> => {
-    let res = await supabase!
-      .from('teams')
-      .select(TEAM_LIST_COLUMNS_WITH_ADDON)
-      .order('registered_at', { ascending: false })
-      .limit(limit);
+    const PAGE_SIZE = 500;
+    const maxRows = Math.max(1, limit);
+    const selectOrder = [
+      TEAM_LIST_COLUMNS_WITH_ADDON,
+      TEAM_LIST_COLUMNS_FULL,
+      TEAM_LIST_COLUMNS_WITH_PWD,
+      TEAM_LIST_COLUMNS,
+    ];
+    let activeSelect = selectOrder[0];
+    const allRows: any[] = [];
 
-    // Fallback gracefully if migration 019 addon columns aren't applied yet
-    if (res.error && (res.error.code === '42703' || res.error.message.toLowerCase().includes('addon_') || res.error.message.toLowerCase().includes('payment_history'))) {
-      res = await supabase!
+    const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    for (let offset = 0; offset < maxRows; offset += PAGE_SIZE) {
+      const end = Math.min(maxRows - 1, offset + PAGE_SIZE - 1);
+      let res = await supabase!
         .from('teams')
-        .select(TEAM_LIST_COLUMNS_FULL)
+        .select(activeSelect)
         .order('registered_at', { ascending: false })
-        .limit(limit);
+        .range(offset, end);
+
+      if (offset === 0 && res.error) {
+        for (let i = 1; i < selectOrder.length; i++) {
+          const msg = res.error.message.toLowerCase();
+          if (res.error.code === '42703' || msg.includes('does not exist') || msg.includes('addon_') || msg.includes('payment_history') || msg.includes('team_password')) {
+            activeSelect = selectOrder[i];
+            res = await supabase!
+              .from('teams')
+              .select(activeSelect)
+              .order('registered_at', { ascending: false })
+              .range(offset, end);
+            if (!res.error) break;
+          } else {
+            break;
+          }
+        }
+      }
+
+      if (res.error || !res.data) {
+        trafficController.recordSample({
+          op: 'teams_list_page',
+          priority: 2,
+          durationMs: (typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0,
+          ok: false,
+        });
+        if (offset === 0) return [];
+        break;
+      }
+      allRows.push(...res.data);
+      if (res.data.length < end - offset + 1) break;
     }
 
-    // Only retry legacy column subsets if Postgres explicitly reports a missing column (42703)
-    if (res.error && (res.error.code === '42703' || res.error.message.toLowerCase().includes('does not exist'))) {
-      res = await supabase!
-        .from('teams')
-        .select(TEAM_LIST_COLUMNS_WITH_PWD)
-        .order('registered_at', { ascending: false })
-        .limit(limit);
-    }
-
-    if (res.error && res.error.message.toLowerCase().includes('team_password')) {
-      res = await supabase!
-        .from('teams')
-        .select(TEAM_LIST_COLUMNS)
-        .order('registered_at', { ascending: false })
-        .limit(limit);
-    }
-
-    if (res.error || !res.data) return [];
-    const mapped = res.data.map(mapRowToTeamTicket);
+    trafficController.recordSample({
+      op: 'teams_list_page',
+      priority: 2,
+      durationMs: (typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0,
+      ok: true,
+    });
+    const mapped = allRows.map(mapRowToTeamTicket);
     teamsCacheData = mapped;
     teamsCacheTs = Date.now();
     return mapped;
@@ -945,31 +1015,94 @@ export async function flushOfflineCheckinQueue(): Promise<{ synced: number; rema
   return { synced, remaining: failed.length, conflicts };
 }
 
-/**
- * Subscribes to real-time INSERT/UPDATE events on the `teams` table.
- * Returns an unsubscribe function.
- */
-export function subscribeToTeamsRealtime(
-  onTeamChange: (ticket: TeamTicket, eventType: 'INSERT' | 'UPDATE') => void
+let realtimeChannelSeq = 0;
+
+function createResilientChannel(
+  channelName: string,
+  table: string,
+  onPayload: (payload: any) => void,
+  onStatusChange?: (status: 'SUBSCRIBED' | 'DISCONNECTED') => void,
+  filter?: string
 ): () => void {
   if (!isSupabaseConfigured || !supabase) return () => {};
 
-  const channel = supabase
-    .channel('teams-realtime-sync')
-    .on(
-      'postgres_changes',
-      { event: '*', schema: 'public', table: 'teams' },
-      (payload) => {
-        if ((payload.eventType === 'INSERT' || payload.eventType === 'UPDATE') && payload.new) {
-          onTeamChange(mapRowToTeamTicket(payload.new), payload.eventType);
+  const uniqueName = `${channelName}-${++realtimeChannelSeq}`;
+  let disposed = false;
+  let retryAttempt = 0;
+  let retryTimer: ReturnType<typeof setTimeout> | undefined;
+  let activeChannel: ReturnType<typeof supabase.channel> | null = null;
+
+  const attach = () => {
+    if (disposed || !supabase) return;
+    if (activeChannel) {
+      supabase.removeChannel(activeChannel);
+      activeChannel = null;
+    }
+    const cfg: { event: '*'; schema: 'public'; table: string; filter?: string } = {
+      event: '*',
+      schema: 'public',
+      table,
+    };
+    if (filter) cfg.filter = filter;
+
+    activeChannel = supabase
+      .channel(uniqueName)
+      .on('postgres_changes', cfg, (payload) => {
+        if (!disposed) onPayload(payload);
+      })
+      .subscribe((status) => {
+        if (disposed) return;
+        if (status === 'SUBSCRIBED') {
+          retryAttempt = 0;
+          trafficController.setRealtimeHealth('SUBSCRIBED');
+          onStatusChange?.('SUBSCRIBED');
+        } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
+          trafficController.setRealtimeHealth('DISCONNECTED');
+          onStatusChange?.('DISCONNECTED');
+          if (retryTimer) clearTimeout(retryTimer);
+          const backoffMs = Math.min(30_000, 1_500 * Math.pow(2, retryAttempt)) + Math.floor(Math.random() * 1_000);
+          retryAttempt = Math.min(retryAttempt + 1, 5);
+          retryTimer = setTimeout(() => {
+            if (!disposed) attach();
+          }, backoffMs);
         }
-      }
-    )
-    .subscribe();
+      });
+  };
+
+  attach();
 
   return () => {
-    supabase?.removeChannel(channel);
+    disposed = true;
+    if (retryTimer) clearTimeout(retryTimer);
+    if (activeChannel && supabase) {
+      supabase.removeChannel(activeChannel);
+      activeChannel = null;
+    }
+    if (channelName === 'teams-realtime-sync') {
+      trafficController.setRealtimeHealth('UNUSED');
+    }
   };
+}
+
+/**
+ * Subscribes to real-time INSERT/UPDATE events on the `teams` table with
+ * exponential reconnect backoff and status reporting.
+ */
+export function subscribeToTeamsRealtime(
+  onTeamChange: (ticket: TeamTicket, eventType: 'INSERT' | 'UPDATE') => void,
+  onStatusChange?: (status: 'SUBSCRIBED' | 'DISCONNECTED') => void
+): () => void {
+  return createResilientChannel(
+    'teams-realtime-sync',
+    'teams',
+    (payload) => {
+      if ((payload.eventType === 'INSERT' || payload.eventType === 'UPDATE') && payload.new) {
+        invalidateTeamsCache();
+        onTeamChange(mapRowToTeamTicket(payload.new), payload.eventType);
+      }
+    },
+    onStatusChange
+  );
 }
 
 
@@ -1306,26 +1439,19 @@ export async function unlockJudgeScore(
 }
 
 export function subscribeToScoresRealtime(
-  onScoreChange: (score: JudgeScore) => void
+  onScoreChange: (score: JudgeScore) => void,
+  onStatusChange?: (status: 'SUBSCRIBED' | 'DISCONNECTED') => void
 ): () => void {
-  if (!isSupabaseConfigured || !supabase) return () => {};
-
-  const channel = supabase
-    .channel('judge-scores-realtime')
-    .on(
-      'postgres_changes',
-      { event: '*', schema: 'public', table: 'judge_scores' },
-      (payload) => {
-        if ((payload.eventType === 'INSERT' || payload.eventType === 'UPDATE') && payload.new) {
-          onScoreChange(mapRowToJudgeScore(payload.new));
-        }
+  return createResilientChannel(
+    'judge-scores-realtime',
+    'judge_scores',
+    (payload) => {
+      if ((payload.eventType === 'INSERT' || payload.eventType === 'UPDATE') && payload.new) {
+        onScoreChange(mapRowToJudgeScore(payload.new));
       }
-    )
-    .subscribe();
-
-  return () => {
-    supabase?.removeChannel(channel);
-  };
+    },
+    onStatusChange
+  );
 }
 
 
@@ -1547,6 +1673,11 @@ export async function fetchMyLeaderTeamFromSupabase(): Promise<{
   if (!isSupabaseConfigured || !supabase) {
     return { ok: false, message: 'Supabase is not configured.' };
   }
+  const { data: sessData } = await supabase.auth.getSession();
+  const sessionEmail = sessData?.session?.user?.email?.trim().toLowerCase() || '';
+  if (!sessionEmail) {
+    return { ok: false, code: 'UNAUTHENTICATED', message: 'Please sign in with Google first.' };
+  }
   const { data, error } = await supabase.rpc('get_my_leader_team');
   if (error) {
     return { ok: false, message: error.message };
@@ -1556,6 +1687,16 @@ export async function fetchMyLeaderTeamFromSupabase(): Promise<{
       ok: false,
       code: data?.code,
       message: data?.message || 'Could not locate a team for this Google account.',
+    };
+  }
+  // Defense-in-depth: reject if returned leader_email ever differs from active session
+  const returnedLeader = String(data.team.leader_email || '').trim().toLowerCase();
+  if (!returnedLeader || returnedLeader !== sessionEmail) {
+    invalidateMyRegisteredTeamCache();
+    return {
+      ok: false,
+      code: 'IDENTITY_MISMATCH',
+      message: 'Session identity mismatch detected. Please sign in again.',
     };
   }
   return {
@@ -1575,14 +1716,17 @@ type MyRegisteredTeamResult = {
   message?: string;
 };
 
-let myRegisteredTeamCache: MyRegisteredTeamResult | null = null;
-let myRegisteredTeamCacheTs = 0;
-let myRegisteredTeamInFlight: Promise<MyRegisteredTeamResult> | null = null;
+// Strictly key cache & in-flight promises by immutable Supabase user.id + email + generation epoch
+// so Team A's cached or delayed response can NEVER leak to Team B on logout/account switch or email reuse!
+const myRegisteredTeamCacheByKey = new Map<string, { result: MyRegisteredTeamResult; ts: number }>();
+const myRegisteredTeamInFlightByKey = new Map<string, Promise<MyRegisteredTeamResult>>();
+let myRegisteredTeamEpoch = 0;
 const MY_REGISTERED_TEAM_TTL_MS = 4_000;
 
 export function invalidateMyRegisteredTeamCache(): void {
-  myRegisteredTeamCache = null;
-  myRegisteredTeamCacheTs = 0;
+  myRegisteredTeamEpoch++;
+  myRegisteredTeamCacheByKey.clear();
+  myRegisteredTeamInFlightByKey.clear();
 }
 
 export async function fetchMyRegisteredTeamFromSupabase(
@@ -1591,18 +1735,40 @@ export async function fetchMyRegisteredTeamFromSupabase(
   if (!isSupabaseConfigured || !supabase) {
     return { ok: false, message: 'Supabase is not configured.' };
   }
-  const now = Date.now();
-  if (!forceRefresh && myRegisteredTeamCache && now - myRegisteredTeamCacheTs < MY_REGISTERED_TEAM_TTL_MS) {
-    return myRegisteredTeamCache;
+  const { data: sessData } = await supabase.auth.getSession();
+  const sessionUserId = sessData?.session?.user?.id?.trim() || '';
+  const sessionEmail = sessData?.session?.user?.email?.trim().toLowerCase() || '';
+  if (!sessionUserId || !sessionEmail) {
+    return { ok: false, code: 'UNAUTHENTICATED', message: 'Google sign-in required.' };
   }
-  if (!forceRefresh && myRegisteredTeamInFlight) {
-    return myRegisteredTeamInFlight;
+  const cacheKey = `${sessionUserId}:${sessionEmail}`;
+
+  const now = Date.now();
+  const cached = myRegisteredTeamCacheByKey.get(cacheKey);
+  if (!forceRefresh && cached && now - cached.ts < MY_REGISTERED_TEAM_TTL_MS) {
+    return cached.result;
+  }
+  const existingFlight = myRegisteredTeamInFlightByKey.get(cacheKey);
+  if (!forceRefresh && existingFlight) {
+    return existingFlight;
   }
 
+  const epoch = myRegisteredTeamEpoch;
   const run = async (): Promise<MyRegisteredTeamResult> => {
     const { data, error } = await supabase!.rpc('get_my_registered_team');
     if (error) {
       return { ok: false, message: error.message };
+    }
+    if (data?.ok && data?.team) {
+      const returnedLeader = String(data.team.leader_email || '').trim().toLowerCase();
+      if (!returnedLeader || returnedLeader !== sessionEmail) {
+        invalidateMyRegisteredTeamCache();
+        return {
+          ok: false,
+          code: 'IDENTITY_MISMATCH',
+          message: 'Session identity mismatch detected. Please sign in again.',
+        };
+      }
     }
     const result: MyRegisteredTeamResult =
       !data?.ok || !data?.team
@@ -1615,15 +1781,20 @@ export async function fetchMyRegisteredTeamFromSupabase(
             message: data?.message,
           }
         : { ok: true, ticket: mapRowToTeamTicket(data.team) };
-    myRegisteredTeamCache = result;
-    myRegisteredTeamCacheTs = Date.now();
+    // Never write back into cache if logout/account-switch happened while request was in flight
+    if (epoch === myRegisteredTeamEpoch) {
+      myRegisteredTeamCacheByKey.set(cacheKey, { result, ts: Date.now() });
+    }
     return result;
   };
 
-  myRegisteredTeamInFlight = run().finally(() => {
-    myRegisteredTeamInFlight = null;
+  const flight = run().finally(() => {
+    if (myRegisteredTeamInFlightByKey.get(cacheKey) === flight) {
+      myRegisteredTeamInFlightByKey.delete(cacheKey);
+    }
   });
-  return myRegisteredTeamInFlight;
+  myRegisteredTeamInFlightByKey.set(cacheKey, flight);
+  return flight;
 }
 
 export async function uploadEditModeDocViaEdge(params: {
@@ -1777,8 +1948,16 @@ export async function fetchMyLeaderTeamStatusFromSupabase(): Promise<{
 }> {
   if (!isSupabaseConfigured || !supabase) return { ok: false };
   try {
+    const { data: sessData } = await supabase.auth.getSession();
+    const sessionEmail = sessData?.session?.user?.email?.trim().toLowerCase() || '';
+    if (!sessionEmail) return { ok: false };
     const { data, error } = await supabase.rpc('get_my_leader_team_status');
     if (error || !data?.ok || !data?.team) return { ok: false };
+    const returnedLeader = String(data.team.leader_email || '').trim().toLowerCase();
+    if (!returnedLeader || returnedLeader !== sessionEmail) {
+      invalidateMyRegisteredTeamCache();
+      return { ok: false };
+    }
     const mentorRequests = Array.isArray(data.mentorRequests)
       ? data.mentorRequests.map((row: any) => ({
           id: String(row.id || ''),
@@ -1828,7 +2007,12 @@ export async function lockProblemStatement(
         p_ps_code: cleanCode,
         p_ps_label: cleanPS,
       });
-      if (!gRes.error && gRes.data) {
+      if (gRes.error) {
+        const msg = gRes.error.message.toLowerCase();
+        if (!msg.includes('could not find the function') && !msg.includes('lock_team_problem_statement_google')) {
+          return { ok: false, message: gRes.error.message };
+        }
+      } else if (gRes.data) {
         if (!gRes.data.ok) {
           return { ok: false, message: gRes.data.message || 'Could not lock problem statement.' };
         }
@@ -2195,22 +2379,15 @@ export async function dismissAnnouncement(id: string): Promise<{ ok: boolean }> 
 }
 
 export function subscribeToAnnouncementsRealtime(
-  onUpdate: () => void
+  onUpdate: () => void,
+  onStatusChange?: (status: 'SUBSCRIBED' | 'DISCONNECTED') => void
 ): () => void {
-  if (!isSupabaseConfigured || !supabase) return () => {};
-
-  const channel = supabase
-    .channel('announcements-realtime')
-    .on(
-      'postgres_changes',
-      { event: '*', schema: 'public', table: 'announcements' },
-      () => onUpdate()
-    )
-    .subscribe();
-
-  return () => {
-    supabase?.removeChannel(channel);
-  };
+  return createResilientChannel(
+    'announcements-realtime',
+    'announcements',
+    () => onUpdate(),
+    onStatusChange
+  );
 }
 
 
@@ -2529,22 +2706,18 @@ export async function unlockSingleJudgeScore(
 }
 
 export function subscribeToMultiJudgeRealtime(
-  onUpdate: () => void
+  onUpdate: () => void,
+  options?: { judgeEmail?: string; onStatusChange?: (status: 'SUBSCRIBED' | 'DISCONNECTED') => void }
 ): () => void {
-  if (!isSupabaseConfigured || !supabase) return () => {};
-
-  const channel = supabase
-    .channel('multi-judge-realtime')
-    .on(
-      'postgres_changes',
-      { event: '*', schema: 'public', table: 'multi_judge_scores' },
-      () => onUpdate()
-    )
-    .subscribe();
-
-  return () => {
-    supabase?.removeChannel(channel);
-  };
+  const cleanEmail = options?.judgeEmail?.trim().toLowerCase();
+  const filter = cleanEmail ? `judge_email=eq.${cleanEmail}` : undefined;
+  return createResilientChannel(
+    cleanEmail ? `multi-judge-realtime-${cleanEmail}` : 'multi-judge-realtime',
+    'multi_judge_scores',
+    () => onUpdate(),
+    options?.onStatusChange,
+    filter
+  );
 }
 
 

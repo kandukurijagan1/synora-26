@@ -52,14 +52,44 @@ export const OrganizerAnalyticsHub: React.FC<OrganizerAnalyticsHubProps> = ({
   };
 
   const loadJudgeMatrixData = () => {
-    void fetchJudgeScores().then((scores) => {
-      const map: Record<string, JudgeScore> = {};
-      scores.forEach((s) => {
-        map[s.teamId] = s;
+    void fetchAllMultiJudgeScores()
+      .then((multi) => {
+        setMultiScores(multi);
+        const grouped: Record<string, JudgeScoreEntry[]> = {};
+        multi.forEach((entry) => {
+          if (!grouped[entry.teamId]) grouped[entry.teamId] = [];
+          grouped[entry.teamId].push(entry);
+        });
+        const derived: Record<string, JudgeScore> = {};
+        Object.entries(grouped).forEach(([teamId, rows]) => {
+          const avg = (k: 'innovation' | 'execution' | 'presentation' | 'impact') =>
+            Math.round((rows.reduce((s, r) => s + r[k], 0) / rows.length) * 10) / 10;
+          const innov = avg('innovation');
+          const exec = avg('execution');
+          const pitch = avg('presentation');
+          const impact = avg('impact');
+          derived[teamId] = {
+            teamId,
+            innovation: innov,
+            execution: exec,
+            presentation: pitch,
+            impact,
+            totalScore: Math.round((innov + exec + pitch + impact) * 10) / 10,
+            judgeEmail: `${rows.length} Judge(s)`,
+            locked: rows.every((r) => r.locked),
+          };
+        });
+        setScoresMap(derived);
+      })
+      .catch(() => {
+        void fetchJudgeScores().then((scores) => {
+          const map: Record<string, JudgeScore> = {};
+          scores.forEach((s) => {
+            map[s.teamId] = s;
+          });
+          setScoresMap(map);
+        });
       });
-      setScoresMap(map);
-    });
-    void fetchAllMultiJudgeScores().then(setMultiScores).catch(() => {});
     void fetchAccessList()
       .then((entries) => {
         setRegisteredJudges(
@@ -74,15 +104,20 @@ export const OrganizerAnalyticsHub: React.FC<OrganizerAnalyticsHubProps> = ({
   useEffect(() => {
     loadJudgeMatrixData();
     loadAnnouncements();
+    let scoreTimer: number | undefined;
     const unsubAnn = subscribeToAnnouncementsRealtime(() => {
       loadAnnouncements();
     });
     const unsubScores = subscribeToScoresRealtime(() => {
-      loadJudgeMatrixData();
+      if (scoreTimer !== undefined) window.clearTimeout(scoreTimer);
+      scoreTimer = window.setTimeout(() => {
+        if (!document.hidden) loadJudgeMatrixData();
+      }, 1500);
     });
     return () => {
       unsubAnn();
       unsubScores();
+      if (scoreTimer !== undefined) window.clearTimeout(scoreTimer);
     };
   }, []);
 
