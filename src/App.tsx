@@ -37,6 +37,8 @@ import { supabase, isSupabaseConfigured } from './services/supabaseClient';
 import { LiveStageMeta, UserPing } from './types';
 import { LIVE_STAGE_EVENT, LiveStageUpdate, detectDeviceType } from './utils/liveStage';
 import { registerNativeAuthListener } from './utils/nativeApp';
+import { recordLoginMetric } from './utils/loginBurstManager';
+import { trafficController } from './utils/trafficController';
 import { UpdateBanner } from './components/common/UpdateBanner';
 import { PullToRefresh } from './components/common/PullToRefresh';
 
@@ -78,6 +80,7 @@ export const App: React.FC = () => {
   const [contactOpen, setContactOpen] = useState(false);
   const [contactPrefill, setContactPrefill] = useState<ContactAdminPrefill | undefined>(undefined);
   const [idleLogoutNotice, setIdleLogoutNotice] = useState<string | null>(null);
+  const [idleWarning, setIdleWarning] = useState<{ minutesLeft: number; policyMinutes: number } | null>(null);
   const stageSectionRef = React.useRef<string | null>(null);
   const stageMetaRef = React.useRef<LiveStageMeta>({ device: detectDeviceType() });
   const stageBeatTimerRef = React.useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -100,6 +103,8 @@ export const App: React.FC = () => {
       const email = String(session?.user?.email || '').trim().toLowerCase();
       signedInEmailRef.current = email;
       if (!email) return;
+      // Do not amplify 500-user Team Portal login bursts with non-essential admin notifications
+      if (activeViewRef.current === 'team' || trafficController.shouldPauseBackground()) return;
       const fullName = String(session?.user?.user_metadata?.full_name || '').trim();
       notifyAdminEventOnce(`login:${email}:${activeViewRef.current}`, {
         eventType: 'user_logged_in',
@@ -116,6 +121,7 @@ export const App: React.FC = () => {
           localStorage.setItem('synora_last_activity_at', String(Date.now()));
         } catch {}
         setIdleLogoutNotice(null);
+        setIdleWarning(null);
         reportLogin(session);
       } else if (event === 'INITIAL_SESSION' || event === 'TOKEN_REFRESHED') {
         if (event === 'TOKEN_REFRESHED') setCachedAuthBearerToken(session?.access_token || '');
@@ -156,13 +162,25 @@ export const App: React.FC = () => {
     };
   }, []);
 
-  // Global cross-tab, sleep-safe 10-minute inactivity auto-logout (zero extra DB calls)
+  // Role-aware cross-tab, sleep-safe inactivity policy (zero extra DB calls, zero fake heartbeats):
+  //   - Organizer Desk / staff sessions: 10 minutes idle (warning at 8 min)
+  //   - Team Portal / participant sessions: 60 minutes idle (warning at 55 min)
   useEffect(() => {
-    const IDLE_LOGOUT_MS = 10 * 60 * 1000;
+    const ORGANIZER_IDLE_MS = 10 * 60 * 1000;
+    const ORGANIZER_WARN_MS = 2 * 60 * 1000;
+    const PARTICIPANT_IDLE_MS = 60 * 60 * 1000;
+    const PARTICIPANT_WARN_MS = 5 * 60 * 1000;
     const IDLE_STORAGE_KEY = 'synora_last_activity_at';
     const WRITE_THROTTLE_MS = 15_000;
     let lastWriteAt = 0;
     let loggingOut = false;
+
+    const getIdlePolicy = (): { timeoutMs: number; warnBeforeMs: number; minutes: number } => {
+      const isOrganizer = Boolean(getOrganizerSessionSync()) || activeViewRef.current === 'organizer';
+      return isOrganizer
+        ? { timeoutMs: ORGANIZER_IDLE_MS, warnBeforeMs: ORGANIZER_WARN_MS, minutes: 10 }
+        : { timeoutMs: PARTICIPANT_IDLE_MS, warnBeforeMs: PARTICIPANT_WARN_MS, minutes: 60 };
+    };
 
     const readLastActivity = (): number => {
       try {
@@ -181,6 +199,7 @@ export const App: React.FC = () => {
       try {
         localStorage.setItem(IDLE_STORAGE_KEY, String(now));
       } catch {}
+      setIdleWarning(null);
     };
 
     const hasSignedInSessionSync = (): boolean => {
@@ -189,21 +208,23 @@ export const App: React.FC = () => {
       return false;
     };
 
-    const forceIdleLogout = async () => {
+    const forceIdleLogout = async (policyMinutes = getIdlePolicy().minutes) => {
       if (loggingOut) return;
       loggingOut = true;
-      const msg = 'You were automatically logged out after 10 minutes of inactivity for security. Please sign in again.';
+      const msg = `You were automatically logged out after ${policyMinutes} minutes of inactivity for security. Please sign in again.`;
       try {
         localStorage.removeItem(IDLE_STORAGE_KEY);
       } catch {}
       signedInEmailRef.current = '';
+      setIdleWarning(null);
+      recordLoginMetric('idle_logout');
       try {
-        terminateSession('Inactivity timeout (10 minutes)');
+        terminateSession(`Inactivity timeout (${policyMinutes} minutes)`);
       } catch {}
       try {
         await signOutSupabaseAuth('local');
       } catch {}
-      window.dispatchEvent(new CustomEvent('synora-idle-logout', { detail: { message: msg } }));
+      window.dispatchEvent(new CustomEvent('synora-idle-logout', { detail: { message: msg, policyMinutes } }));
       setIdleLogoutNotice(msg);
       loggingOut = false;
     };
@@ -225,34 +246,60 @@ export const App: React.FC = () => {
     const checkIdleExpiry = async (): Promise<boolean> => {
       if (loggingOut) return true;
       const active = await hasSignedInSession();
-      if (!active) return false;
+      if (!active) {
+        setIdleWarning(null);
+        return false;
+      }
 
       const lastAt = readLastActivity();
       if (!lastAt) {
         writeActivity(true);
         return false;
       }
-      if (Date.now() - lastAt < IDLE_LOGOUT_MS) return false;
-
-      await forceIdleLogout();
-      return true;
+      const policy = getIdlePolicy();
+      const elapsed = Date.now() - lastAt;
+      if (elapsed >= policy.timeoutMs) {
+        await forceIdleLogout(policy.minutes);
+        return true;
+      }
+      const remainingMs = policy.timeoutMs - elapsed;
+      if (remainingMs <= policy.warnBeforeMs) {
+        setIdleWarning({
+          minutesLeft: Math.max(1, Math.ceil(remainingMs / 60_000)),
+          policyMinutes: policy.minutes,
+        });
+      } else {
+        setIdleWarning(null);
+      }
+      return false;
     };
 
     const onActivity = () => {
       if (loggingOut || !hasSignedInSessionSync()) return;
+      const policy = getIdlePolicy();
       const lastAt = readLastActivity();
-      if (lastAt && Date.now() - lastAt >= IDLE_LOGOUT_MS) {
-        void forceIdleLogout();
+      if (lastAt && Date.now() - lastAt >= policy.timeoutMs) {
+        void forceIdleLogout(policy.minutes);
         return;
       }
       writeActivity(false);
+    };
+    const onStayActive = () => {
+      writeActivity(true);
+      setIdleLogoutNotice(null);
+    };
+    const onManualIdleLogout = () => {
+      void forceIdleLogout(getIdlePolicy().minutes);
     };
     const onWakeCheck = () => {
       if (!document.hidden) void checkIdleExpiry();
     };
     const onStorage = (e: StorageEvent) => {
       if (e.key === IDLE_STORAGE_KEY && !e.newValue && hasSignedInSessionSync()) {
-        void forceIdleLogout();
+        void forceIdleLogout(getIdlePolicy().minutes);
+      }
+      if (e.key === IDLE_STORAGE_KEY && e.newValue) {
+        setIdleWarning(null);
       }
     };
 
@@ -264,6 +311,8 @@ export const App: React.FC = () => {
     document.addEventListener('visibilitychange', onWakeCheck);
     window.addEventListener('focus', onWakeCheck);
     window.addEventListener('storage', onStorage);
+    window.addEventListener('synora-stay-signed-in', onStayActive);
+    window.addEventListener('synora-force-logout', onManualIdleLogout);
     const interval = window.setInterval(() => {
       void checkIdleExpiry();
     }, 30_000);
@@ -274,6 +323,8 @@ export const App: React.FC = () => {
       document.removeEventListener('visibilitychange', onWakeCheck);
       window.removeEventListener('focus', onWakeCheck);
       window.removeEventListener('storage', onStorage);
+      window.removeEventListener('synora-stay-signed-in', onStayActive);
+      window.removeEventListener('synora-force-logout', onManualIdleLogout);
     };
   }, []);
 
@@ -374,7 +425,7 @@ export const App: React.FC = () => {
         if (active) setTeamPortalEnabled(Boolean(cfg.teamPortalEnabled));
       });
     };
-    syncPortalFlag(true);
+    syncPortalFlag(false);
 
     const onConfigUpdated = (e: Event) => {
       const detail = (e as CustomEvent<{ teamPortalEnabled?: boolean }>).detail;
@@ -512,6 +563,29 @@ export const App: React.FC = () => {
       )}
 
       <main>
+        {idleWarning && !idleLogoutNotice && (
+          <div className="fixed top-20 left-1/2 -translate-x-1/2 z-50 w-[calc(100%-1.5rem)] max-w-xl rounded-xl bg-cyan-950/95 border border-cyan-400/50 px-4 py-3 text-xs sm:text-sm text-cyan-100 shadow-2xl flex flex-wrap items-center justify-between gap-3">
+            <span>
+              Your session will log out in <strong>{idleWarning.minutesLeft} min</strong> due to inactivity ({idleWarning.policyMinutes}-minute policy).
+            </span>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => window.dispatchEvent(new Event('synora-stay-signed-in'))}
+                className="px-3 py-1 rounded-lg bg-cyan-400 hover:bg-cyan-300 text-slate-950 text-xs font-bold cursor-pointer"
+              >
+                Stay Signed In
+              </button>
+              <button
+                type="button"
+                onClick={() => window.dispatchEvent(new Event('synora-force-logout'))}
+                className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold cursor-pointer"
+              >
+                Logout
+              </button>
+            </div>
+          </div>
+        )}
         {idleLogoutNotice && (
           <div className="fixed top-20 left-1/2 -translate-x-1/2 z-50 w-[calc(100%-1.5rem)] max-w-xl rounded-xl bg-amber-950/95 border border-amber-500/50 px-4 py-3 text-xs sm:text-sm text-amber-100 shadow-2xl flex items-center justify-between gap-3">
             <span>{idleLogoutNotice}</span>

@@ -1723,10 +1723,176 @@ const myRegisteredTeamInFlightByKey = new Map<string, Promise<MyRegisteredTeamRe
 let myRegisteredTeamEpoch = 0;
 const MY_REGISTERED_TEAM_TTL_MS = 4_000;
 
+export type TeamPortalBootstrapResult = {
+  ok: boolean;
+  code?: string;
+  status?: number;
+  message?: string;
+  identity?: { uid: string; email: string };
+  eventConfig?: {
+    teamPortalEnabled: boolean;
+    projectSubmissionEnabled: boolean;
+    submissionDeadline: string;
+    certificateTemplateUrl: string;
+    feedbackRequiredForCertificates: boolean;
+  };
+  ticket?: TeamTicket;
+  evaluated?: boolean;
+  feedback?: {
+    required: boolean;
+    submitted: boolean;
+    record: Record<string, any> | null;
+  };
+  problemStatements?: Array<{
+    code: string;
+    title: string;
+    description: string;
+    track: string;
+    maxTeams: number;
+    active: boolean;
+    sortOrder: number;
+  }>;
+  psUsage?: Record<string, number>;
+};
+
+const teamPortalBootstrapCacheByKey = new Map<string, { result: TeamPortalBootstrapResult; ts: number }>();
+const teamPortalBootstrapInFlightByKey = new Map<string, Promise<TeamPortalBootstrapResult>>();
+const TEAM_PORTAL_BOOTSTRAP_TTL_MS = 4_000;
+
 export function invalidateMyRegisteredTeamCache(): void {
   myRegisteredTeamEpoch++;
   myRegisteredTeamCacheByKey.clear();
   myRegisteredTeamInFlightByKey.clear();
+  teamPortalBootstrapCacheByKey.clear();
+  teamPortalBootstrapInFlightByKey.clear();
+}
+
+/**
+ * Single-RPC Team Portal bootstrap (`get_team_portal_bootstrap`, Migration 033).
+ * Replaces 5-6 post-login round-trips with 1 read-only SECURITY DEFINER RPC.
+ * Strictly keyed by immutable user.id + email + epoch; refuses mismatched identities.
+ */
+export async function fetchTeamPortalBootstrapFromSupabase(
+  forceRefresh = false
+): Promise<TeamPortalBootstrapResult> {
+  if (!isSupabaseConfigured || !supabase) {
+    return { ok: false, code: 'UNAUTHENTICATED', message: 'Supabase is not configured.' };
+  }
+  const { data: sessData } = await supabase.auth.getSession();
+  const sessionUserId = sessData?.session?.user?.id?.trim() || '';
+  const sessionEmail = sessData?.session?.user?.email?.trim().toLowerCase() || '';
+  if (!sessionUserId || !sessionEmail) {
+    return { ok: false, code: 'UNAUTHENTICATED', message: 'Please sign in with Google first.' };
+  }
+  const cacheKey = `${sessionUserId}:${sessionEmail}`;
+  const now = Date.now();
+  const cached = teamPortalBootstrapCacheByKey.get(cacheKey);
+  if (!forceRefresh && cached && now - cached.ts < TEAM_PORTAL_BOOTSTRAP_TTL_MS) {
+    return cached.result;
+  }
+  const existingFlight = teamPortalBootstrapInFlightByKey.get(cacheKey);
+  if (!forceRefresh && existingFlight) {
+    return existingFlight;
+  }
+
+  const epoch = myRegisteredTeamEpoch;
+  const run = async (): Promise<TeamPortalBootstrapResult> => {
+    const { data, error } = await supabase!.rpc('get_team_portal_bootstrap');
+    if (error) {
+      const msg = String(error.message || '');
+      const lower = msg.toLowerCase();
+      const errAny = error as { status?: number; code?: string };
+      const errCode = String(errAny.code || '').toUpperCase();
+      const errStatus = Number(errAny.status || 0);
+      const isAuthOrPermError =
+        errStatus === 401 ||
+        errStatus === 403 ||
+        errCode === '42501' ||
+        errCode.startsWith('PGRST3') ||
+        lower.includes('permission denied') ||
+        lower.includes('jwt') ||
+        lower.includes('unauthorized') ||
+        lower.includes('forbidden') ||
+        lower.includes('not allowed');
+      const isMissingRpc =
+        !isAuthOrPermError &&
+        (errCode === 'PGRST202' ||
+          errCode === '42883' ||
+          lower.includes('could not find the function public.get_team_portal_bootstrap') ||
+          lower.includes('function public.get_team_portal_bootstrap() does not exist'));
+      if (isMissingRpc) {
+        return { ok: false, code: 'RPC_MISSING', message: msg };
+      }
+      return { ok: false, code: errCode || undefined, status: errStatus || undefined, message: msg };
+    }
+    if (!data || typeof data !== 'object') {
+      return { ok: false, message: 'Unexpected bootstrap response.' };
+    }
+    const d = data as Record<string, any>;
+    if (d.identity) {
+      const retUid = String(d.identity.uid || '').trim();
+      const retEmail = String(d.identity.email || '').trim().toLowerCase();
+      if ((retUid && retUid !== sessionUserId) || (retEmail && retEmail !== sessionEmail)) {
+        invalidateMyRegisteredTeamCache();
+        return {
+          ok: false,
+          code: 'IDENTITY_MISMATCH',
+          message: 'Session identity mismatch detected. Please sign in again.',
+        };
+      }
+    }
+    if (d.ok && d.team) {
+      const returnedLeader = String(d.team.leader_email || '').trim().toLowerCase();
+      if (!returnedLeader || returnedLeader !== sessionEmail) {
+        invalidateMyRegisteredTeamCache();
+        return {
+          ok: false,
+          code: 'IDENTITY_MISMATCH',
+          message: 'Session identity mismatch detected. Please sign in again.',
+        };
+      }
+    }
+
+    const result: TeamPortalBootstrapResult = {
+      ok: Boolean(d.ok),
+      code: d.code ? String(d.code) : undefined,
+      message: d.message ? String(d.message) : undefined,
+      identity: d.identity ? { uid: String(d.identity.uid || ''), email: String(d.identity.email || '').toLowerCase() } : undefined,
+      eventConfig: d.eventConfig
+        ? {
+            teamPortalEnabled: Boolean(d.eventConfig.teamPortalEnabled),
+            projectSubmissionEnabled: Boolean(d.eventConfig.projectSubmissionEnabled),
+            submissionDeadline: String(d.eventConfig.submissionDeadline || ''),
+            certificateTemplateUrl: String(d.eventConfig.certificateTemplateUrl || './certificate-template.png'),
+            feedbackRequiredForCertificates: Boolean(d.eventConfig.feedbackRequiredForCertificates),
+          }
+        : undefined,
+      ticket: d.ok && d.team ? mapRowToTeamTicket(d.team) : undefined,
+      evaluated: Boolean(d.evaluated),
+      feedback: d.feedback
+        ? {
+            required: Boolean(d.feedback.required),
+            submitted: Boolean(d.feedback.submitted),
+            record: d.feedback.record && typeof d.feedback.record === 'object' ? d.feedback.record : null,
+          }
+        : undefined,
+      problemStatements: Array.isArray(d.problemStatements) ? d.problemStatements : undefined,
+      psUsage: d.psUsage && typeof d.psUsage === 'object' ? d.psUsage : undefined,
+    };
+
+    if (epoch === myRegisteredTeamEpoch) {
+      teamPortalBootstrapCacheByKey.set(cacheKey, { result, ts: Date.now() });
+    }
+    return result;
+  };
+
+  const flight = run().finally(() => {
+    if (teamPortalBootstrapInFlightByKey.get(cacheKey) === flight) {
+      teamPortalBootstrapInFlightByKey.delete(cacheKey);
+    }
+  });
+  teamPortalBootstrapInFlightByKey.set(cacheKey, flight);
+  return flight;
 }
 
 export async function fetchMyRegisteredTeamFromSupabase(
@@ -2016,10 +2182,17 @@ export async function lockProblemStatement(
         if (!gRes.data.ok) {
           return { ok: false, message: gRes.data.message || 'Could not lock problem statement.' };
         }
-        const refreshed = await fetchMyLeaderTeamFromSupabase();
-        const nextTicket = refreshed.ok && refreshed.ticket
-          ? refreshed.ticket
-          : { ...ticket, problemStatement: cleanPS, problemStatementCode: cleanCode, problemStatementLocked: true };
+        // Migration 033 returns sanitized `team` inline (zero extra post-lock refetch RPC)
+        let nextTicket: TeamTicket;
+        if (gRes.data.team && typeof gRes.data.team === 'object') {
+          nextTicket = mapRowToTeamTicket(gRes.data.team);
+          invalidateMyRegisteredTeamCache();
+        } else {
+          const refreshed = await fetchMyLeaderTeamFromSupabase();
+          nextTicket = refreshed.ok && refreshed.ticket
+            ? refreshed.ticket
+            : { ...ticket, problemStatement: cleanPS, problemStatementCode: cleanCode, problemStatementLocked: true };
+        }
         try {
           const { SynoraApi } = await import('./api');
           SynoraApi.saveTicketToCache(nextTicket);
@@ -2410,6 +2583,8 @@ export async function unlockProblemStatement(
     .update({
       problem_statement_locked: false,
       problem_statement_locked_at: null,
+      problem_statement: null,
+      problem_statement_code: null,
     })
     .eq('team_id', teamId);
 
@@ -2419,7 +2594,12 @@ export async function unlockProblemStatement(
     const { SynoraApi } = await import('./api');
     const cached = SynoraApi.getAllTeams().find((t) => t.teamId === teamId);
     if (cached) {
-      SynoraApi.saveTicketToCache({ ...cached, problemStatementLocked: false });
+      SynoraApi.saveTicketToCache({
+        ...cached,
+        problemStatementLocked: false,
+        problemStatement: undefined,
+        problemStatementCode: undefined,
+      });
     }
   } catch {
     // ignore cache errors

@@ -44,6 +44,7 @@ export const ProblemStatementTrackerPanel: React.FC<ProblemStatementTrackerPanel
   const [psItems, setPsItems] = useState<ProblemStatementItem[]>([]);
   const [selectedPsCode, setSelectedPsCode] = useState<string>('all');
   const [filterMode, setFilterMode] = useState<PsFilterMode>('pending_lock');
+  const [showDuplicatesOnly, setShowDuplicatesOnly] = useState(false);
   const [search, setSearch] = useState('');
   const [refreshing, setRefreshing] = useState(false);
   const [unlockingId, setUnlockingId] = useState<string | null>(null);
@@ -52,7 +53,13 @@ export const ProblemStatementTrackerPanel: React.FC<ProblemStatementTrackerPanel
   const [visibleLimit, setVisibleLimit] = useState(75);
 
   useEffect(() => {
-    void fetchProblemStatements().then(setPsItems);
+    const loadPs = (force = false) => {
+      void fetchProblemStatements(force).then(setPsItems);
+    };
+    loadPs(true);
+    const onPsUpdated = () => loadPs(true);
+    window.addEventListener('synora-ps-updated', onPsUpdated);
+    return () => window.removeEventListener('synora-ps-updated', onPsUpdated);
   }, []);
 
   const stats = useMemo(() => {
@@ -90,13 +97,37 @@ export const ProblemStatementTrackerPanel: React.FC<ProblemStatementTrackerPanel
     }
   }, [stats.checkedInCount, stats.pendingLockCount, filterMode]);
 
-  // Count how many teams selected each Problem Statement
+  // Detect duplicate leader emails (e.g., legacy test rows) that cause Team Portal vs Organizer confusion
+  const duplicateEmailStats = useMemo(() => {
+    const counts = new Map<string, number>();
+    teams.forEach((t) => {
+      const email = String(t.leaderEmail || '').trim().toLowerCase();
+      if (!email) return;
+      counts.set(email, (counts.get(email) || 0) + 1);
+    });
+    const dupEmails = new Set<string>();
+    let extraRows = 0;
+    counts.forEach((cnt, email) => {
+      if (cnt > 1) {
+        dupEmails.add(email);
+        extraRows += cnt - 1;
+      }
+    });
+    return {
+      counts,
+      dupEmails,
+      duplicateGroupCount: dupEmails.size,
+      extraRows,
+    };
+  }, [teams]);
+
+  // Count strictly LOCKED teams per Problem Statement so card sums ALWAYS equal Locked (N)
   const psDistribution = useMemo(() => {
     const countsByCode = new Map<string, number>();
     const extras = new Map<string, { code: string; title: string; count: number }>();
 
     teams.forEach((t) => {
-      if (!t.problemStatementLocked && !t.problemStatement) return;
+      if (!t.problemStatementLocked) return;
       const code = (
         t.problemStatementCode ||
         (t.problemStatement || '').split(':')[0] ||
@@ -140,14 +171,30 @@ export const ProblemStatementTrackerPanel: React.FC<ProblemStatementTrackerPanel
     return [...configured, ...extraRows];
   }, [teams, psItems]);
 
+  const matchesSearch = (t: TeamTicket, q: string) =>
+    !q ||
+    t.teamName.toLowerCase().includes(q) ||
+    t.teamId.toLowerCase().includes(q) ||
+    t.leaderName.toLowerCase().includes(q) ||
+    t.leaderEmail.toLowerCase().includes(q) ||
+    (t.leaderPhone || '').toLowerCase().includes(q) ||
+    t.college.toLowerCase().includes(q) ||
+    (t.problemStatement || '').toLowerCase().includes(q);
+
   const filteredTeams = useMemo(() => {
     const q = search.trim().toLowerCase();
     return [...teams]
       .filter((t) => {
         const att = Boolean(t.checkedIn);
         const locked = Boolean(t.problemStatementLocked);
+        const emailNorm = String(t.leaderEmail || '').trim().toLowerCase();
+
+        if (showDuplicatesOnly && !duplicateEmailStats.dupEmails.has(emailNorm)) {
+          return false;
+        }
 
         if (selectedPsCode !== 'all') {
+          if (!locked) return false;
           const teamCode = (
             t.problemStatementCode ||
             (t.problemStatement || '').split(':')[0] ||
@@ -163,16 +210,7 @@ export const ProblemStatementTrackerPanel: React.FC<ProblemStatementTrackerPanel
           if (filterMode === 'not_checked_in' && att) return false;
         }
 
-        if (!q) return true;
-        return (
-          t.teamName.toLowerCase().includes(q) ||
-          t.teamId.toLowerCase().includes(q) ||
-          t.leaderName.toLowerCase().includes(q) ||
-          t.leaderEmail.toLowerCase().includes(q) ||
-          (t.leaderPhone || '').toLowerCase().includes(q) ||
-          t.college.toLowerCase().includes(q) ||
-          (t.problemStatement || '').toLowerCase().includes(q)
-        );
+        return matchesSearch(t, q);
       })
       .sort((a, b) => {
         const aLock = a.problemStatementLocked ? 1 : 0;
@@ -180,7 +218,14 @@ export const ProblemStatementTrackerPanel: React.FC<ProblemStatementTrackerPanel
         if (aLock !== bLock) return aLock - bLock; // Pending first
         return a.teamName.localeCompare(b.teamName);
       });
-  }, [teams, filterMode, selectedPsCode, search]);
+  }, [teams, filterMode, selectedPsCode, showDuplicatesOnly, duplicateEmailStats.dupEmails, search]);
+
+  const hiddenSearchMatches = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q || (selectedPsCode === 'all' && filterMode === 'all' && !showDuplicatesOnly)) return 0;
+    const totalMatches = teams.filter((t) => matchesSearch(t, q)).length;
+    return Math.max(0, totalMatches - filteredTeams.length);
+  }, [teams, filteredTeams.length, search, selectedPsCode, filterMode, showDuplicatesOnly]);
 
   const copyText = async (key: string, text: string) => {
     if (!text) return;
@@ -453,10 +498,11 @@ export const ProblemStatementTrackerPanel: React.FC<ProblemStatementTrackerPanel
               type="button"
               onClick={() => {
                 setSelectedPsCode('all');
+                setShowDuplicatesOnly(false);
                 setFilterMode(key);
               }}
               className={`px-3 py-1.5 rounded-lg text-xs font-semibold border cursor-pointer ${
-                selectedPsCode === 'all' && filterMode === key
+                selectedPsCode === 'all' && !showDuplicatesOnly && filterMode === key
                   ? activeCls
                   : 'bg-slate-900 text-slate-400 border-slate-800 hover:text-white'
               }`}
@@ -508,6 +554,45 @@ export const ProblemStatementTrackerPanel: React.FC<ProblemStatementTrackerPanel
         </div>
       </div>
 
+      {duplicateEmailStats.extraRows > 0 && (
+        <div className="rounded-xl bg-amber-950/35 border border-amber-500/40 px-3.5 py-2.5 text-xs text-amber-100 flex flex-wrap items-center justify-between gap-2">
+          <span>
+            <strong className="text-amber-200">Duplicate leader email detected:</strong>{' '}
+            {duplicateEmailStats.duplicateGroupCount} email(s) appear on multiple rows ({duplicateEmailStats.extraRows} extra row(s)). Team Portal opens only the newest checked-in team per email, so duplicates can look inconsistent across tabs.
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              setSelectedPsCode('all');
+              setFilterMode('all');
+              setShowDuplicatesOnly((v) => !v);
+            }}
+            className="px-2.5 py-1 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold text-[11px] shrink-0 cursor-pointer"
+          >
+            {showDuplicatesOnly ? 'Show All Teams' : 'Review Duplicates'}
+          </button>
+        </div>
+      )}
+
+      {hiddenSearchMatches > 0 && (
+        <div className="rounded-xl bg-cyan-950/35 border border-cyan-500/40 px-3.5 py-2 text-xs text-cyan-100 flex flex-wrap items-center justify-between gap-2">
+          <span>
+            <strong>{hiddenSearchMatches}</strong> other team(s) also match &ldquo;{search.trim()}&rdquo; outside the current filter (e.g. already locked).
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              setSelectedPsCode('all');
+              setShowDuplicatesOnly(false);
+              setFilterMode('all');
+            }}
+            className="px-2.5 py-1 rounded-lg bg-cyan-400 hover:bg-cyan-300 text-slate-950 font-bold text-[11px] shrink-0 cursor-pointer"
+          >
+            Show All Matches
+          </button>
+        </div>
+      )}
+
       {statusMsg && (
         <div className="text-xs text-cyan-200 bg-cyan-500/10 border border-cyan-500/30 rounded-lg px-3 py-2">
           {statusMsg}
@@ -551,7 +636,17 @@ export const ProblemStatementTrackerPanel: React.FC<ProblemStatementTrackerPanel
                     }
                   >
                     <td className="px-4 py-3">
-                      <div className="font-bold text-white">{t.teamName}</div>
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span className="font-bold text-white">{t.teamName}</span>
+                        {(duplicateEmailStats.counts.get(String(t.leaderEmail || '').trim().toLowerCase()) || 0) > 1 && (
+                          <span
+                            className="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-200 border border-amber-400/40 text-[9px] font-bold"
+                            title="Multiple team rows share this leader email"
+                          >
+                            DUP ×{duplicateEmailStats.counts.get(String(t.leaderEmail || '').trim().toLowerCase())}
+                          </span>
+                        )}
+                      </div>
                       <div className="font-mono text-[10px] text-orange-300">{t.teamId}</div>
                       <div className="text-[10px] text-slate-500 truncate max-w-[180px]">{t.college}</div>
                     </td>
@@ -604,8 +699,12 @@ export const ProblemStatementTrackerPanel: React.FC<ProblemStatementTrackerPanel
                       )}
                     </td>
                     <td className="px-4 py-3 max-w-[260px]">
-                      {t.problemStatement ? (
+                      {locked && t.problemStatement ? (
                         <div className="text-cyan-200 font-medium break-words">{t.problemStatement}</div>
+                      ) : !locked && t.problemStatement ? (
+                        <div className="text-amber-200/85 italic break-words">
+                          Unlocked (old draft: {t.problemStatement}) — waiting to re-lock
+                        </div>
                       ) : (
                         <span className="text-amber-200/75 italic">
                           {t.checkedIn ? 'Waiting for leader to lock in #team' : 'Check-in required first'}

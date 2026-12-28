@@ -20,11 +20,18 @@ import { trafficController } from '../../utils/trafficController';
 import {
   fetchMyLeaderTeamFromSupabase,
   fetchMyLeaderTeamStatusFromSupabase,
+  fetchTeamPortalBootstrapFromSupabase,
   invalidateMyRegisteredTeamCache,
   lockProblemStatement,
 } from '../../services/supabaseApi';
 import {
-  DEFAULT_PROBLEM_STATEMENTS,
+  HIGH_TRAFFIC_LOGIN_MESSAGE,
+  LoginBurstUiState,
+  classifyLoginError,
+  executeWithBoundedRetry,
+  recordLoginMetric,
+} from '../../utils/loginBurstManager';
+import {
   fetchEventConfig,
   fetchMyFeedbackStatus,
   fetchProblemStatements,
@@ -39,7 +46,7 @@ import {
 import { supabase, isSupabaseConfigured } from '../../services/supabaseClient';
 import { uploadFileToStorage } from '../../services/storageService';
 import { buildTeamCertificatesZip } from '../../utils/certificateGenerator';
-import { downloadBlobCrossPlatform } from '../../utils/nativeApp';
+import { downloadBlobCrossPlatform, isNativeAndroidApp } from '../../utils/nativeApp';
 import { LiveAnnouncementBanner } from '../home/LiveAnnouncementBanner';
 import { openContactAdminModal } from '../common/ContactAdminModal';
 import { TeamFeedbackCard } from './TeamFeedbackCard';
@@ -72,8 +79,8 @@ export const TeamPortalView: React.FC<TeamPortalViewProps> = ({ onBackHome }) =>
   const [ticket, setTicket] = useState<TeamTicket | null>(null);
   const deckFileRef = useRef<HTMLInputElement>(null);
 
-  // Dynamic Problem Statements & Quotas
-  const [psOptions, setPsOptions] = useState<ProblemStatementItem[]>(DEFAULT_PROBLEM_STATEMENTS);
+  // Dynamic Problem Statements & Quotas (always server-authoritative — never seed deleted defaults)
+  const [psOptions, setPsOptions] = useState<ProblemStatementItem[]>([]);
   const [psUsage, setPsUsage] = useState<Record<string, number>>({});
   const [selectedPS, setSelectedPS] = useState('');
   const [locking, setLocking] = useState(false);
@@ -105,6 +112,17 @@ export const TeamPortalView: React.FC<TeamPortalViewProps> = ({ onBackHome }) =>
 
   const feedbackHydratedForRef = useRef<string>('');
   const restoreInFlightRef = useRef(false);
+  const inFlightRestoreKeyRef = useRef<string>('');
+  const loginInFlightRef = useRef(false);
+  const retryAbortRef = useRef<AbortController | null>(null);
+  const [loginBurstUi, setLoginBurstUi] = useState<LoginBurstUiState>({
+    phase: 'idle',
+    attempt: 0,
+    maxAttempts: 4,
+    retryInSec: 0,
+    message: '',
+    isRateLimited: false,
+  });
   // Monotonic auth generation & active identity refs (immutable user.id + email + teamId)
   // prevent stale async responses from overwriting state after logout or rapid account switch.
   const authGenRef = useRef(0);
@@ -114,9 +132,15 @@ export const TeamPortalView: React.FC<TeamPortalViewProps> = ({ onBackHome }) =>
 
   const clearPortalIdentityState = (errorMessage: string | null = null) => {
     authGenRef.current++;
+    if (retryAbortRef.current) {
+      retryAbortRef.current.abort();
+      retryAbortRef.current = null;
+    }
     activeUserIdRef.current = null;
     activeLeaderEmailRef.current = null;
     activeTeamIdRef.current = null;
+    inFlightRestoreKeyRef.current = '';
+    loginInFlightRef.current = false;
     feedbackHydratedForRef.current = '';
     waitingForReleaseRef.current = false;
     syncInFlightRef.current = false;
@@ -141,14 +165,17 @@ export const TeamPortalView: React.FC<TeamPortalViewProps> = ({ onBackHome }) =>
     setUploadingDeck(false);
     setLocking(false);
     setSubmittingProject(false);
+    setLoading(false);
+    setLoginBurstUi({ phase: 'idle', attempt: 0, maxAttempts: 4, retryInSec: 0, message: '', isRateLimited: false });
     setError(errorMessage);
   };
 
   useEffect(() => {
     // Auto-sign in ONLY when a verified Team Leader Google OAuth session is active.
-    // Every async response checks authGenRef + activeLeaderEmailRef so stale Team A
-    // responses can NEVER overwrite Team B's portal after logout/account switch.
-    const tryRestoreGoogleLeader = async () => {
+    // Collapses 5-6 post-login round-trips into ONE `get_team_portal_bootstrap` RPC
+    // with bounded exponential backoff + jitter on 429/transient errors.
+    // Deduplicates mount restore vs onAuthStateChange('SIGNED_IN') for the same user.
+    const tryRestoreGoogleLeader = async (force = false) => {
       if (!isSupabaseConfigured || !supabase) return;
       const gen = ++authGenRef.current;
       restoreInFlightRef.current = true;
@@ -161,6 +188,10 @@ export const TeamPortalView: React.FC<TeamPortalViewProps> = ({ onBackHome }) =>
           clearPortalIdentityState(null);
           return;
         }
+        const sessionKey = `${userId}:${email}`;
+        if (!force && inFlightRestoreKeyRef.current === sessionKey) {
+          return;
+        }
         if (
           (activeUserIdRef.current && activeUserIdRef.current !== userId) ||
           (activeLeaderEmailRef.current && activeLeaderEmailRef.current !== email)
@@ -168,6 +199,7 @@ export const TeamPortalView: React.FC<TeamPortalViewProps> = ({ onBackHome }) =>
           clearPortalIdentityState(null);
         }
         const activeGen = authGenRef.current;
+        inFlightRestoreKeyRef.current = sessionKey;
         activeUserIdRef.current = userId;
         activeLeaderEmailRef.current = email;
         setGoogleEmailSignedIn(email);
@@ -176,18 +208,99 @@ export const TeamPortalView: React.FC<TeamPortalViewProps> = ({ onBackHome }) =>
           window.history.replaceState({}, '', `${window.location.pathname}#team`);
         }
 
+        if (retryAbortRef.current) retryAbortRef.current.abort();
+        const abortCtrl = new AbortController();
+        retryAbortRef.current = abortCtrl;
+        setLoginBurstUi({ phase: 'bootstrapping', attempt: 1, maxAttempts: 4, retryInSec: 0, message: 'Loading your team workspace...', isRateLimited: false });
         setFeedbackLoading(true);
+        const startedAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
+
+        const bootRun = await executeWithBoundedRetry(
+          () => fetchTeamPortalBootstrapFromSupabase(force),
+          {
+            maxAttempts: 4,
+            signal: abortCtrl.signal,
+            onWait: (ui) => {
+              if (authGenRef.current === activeGen) setLoginBurstUi(ui);
+            },
+            isRetryableResult: (r) => {
+              if (r.ok || r.code === 'RPC_MISSING') return { retry: false };
+              const kind = classifyLoginError({ code: r.code, status: r.status, message: r.message });
+              return { retry: kind !== 'permanent', kind, message: r.message };
+            },
+          }
+        );
+
+        if (bootRun.cancelled || authGenRef.current !== activeGen || activeUserIdRef.current !== userId || activeLeaderEmailRef.current !== email) {
+          return;
+        }
+
+        const bootRes = bootRun.result;
+        if (bootRes && bootRes.code !== 'RPC_MISSING') {
+          setFeedbackLoading(false);
+          setLoginBurstUi({ phase: 'idle', attempt: 0, maxAttempts: 4, retryInSec: 0, message: '', isRateLimited: false });
+          if (bootRes.eventConfig) {
+            if (bootRes.eventConfig.certificateTemplateUrl) setTemplateUrl(bootRes.eventConfig.certificateTemplateUrl);
+            setSubmissionDeadline(bootRes.eventConfig.submissionDeadline || '');
+            setProjectSubmissionEnabled(Boolean(bootRes.eventConfig.projectSubmissionEnabled));
+            setTeamPortalEnabled(Boolean(bootRes.eventConfig.teamPortalEnabled));
+            setFeedbackRequired(Boolean(bootRes.eventConfig.feedbackRequiredForCertificates));
+            setPortalConfigLoaded(true);
+          }
+          if (bootRes.ok && bootRes.ticket) {
+            const returnedLeader = (bootRes.ticket.leaderEmail || '').trim().toLowerCase();
+            if (returnedLeader && returnedLeader !== email) {
+              recordLoginMetric('identity_mismatch');
+              clearPortalIdentityState('Identity verification mismatch detected. Please sign in again.');
+              return;
+            }
+            activeTeamIdRef.current = bootRes.ticket.teamId;
+            setTicket(bootRes.ticket);
+            hydrateTeamFields(bootRes.ticket);
+            setIsEvaluated(Boolean(bootRes.evaluated));
+            if (Array.isArray(bootRes.problemStatements)) {
+              const activePs = bootRes.problemStatements.filter((p) => p.active);
+              setPsOptions(activePs);
+              setSelectedPS((prev) =>
+                activePs.some((p) => formatProblemStatementLabel(p) === prev) ? prev : ''
+              );
+            }
+            if (bootRes.psUsage) {
+              setPsUsage(bootRes.psUsage);
+            }
+            if (bootRes.feedback) {
+              setFeedbackRequired(Boolean(bootRes.feedback.required));
+              setFeedbackSubmitted(Boolean(bootRes.feedback.submitted));
+              setFeedbackRecord((bootRes.feedback.record as TeamFeedbackRecord | null) ?? null);
+              feedbackHydratedForRef.current = bootRes.ticket.teamId;
+            }
+            setError(null);
+            recordLoginMetric('success', (typeof performance !== 'undefined' ? performance.now() : Date.now()) - startedAt);
+            return;
+          }
+          if (bootRes.code === 'IDENTITY_MISMATCH') {
+            recordLoginMetric('identity_mismatch');
+          } else {
+            recordLoginMetric('failure');
+          }
+          clearPortalIdentityState(bootRes.message || 'Could not load Team Portal.');
+          setGoogleEmailSignedIn(email);
+          return;
+        }
+
+        // Fallback strictly for environments where Migration 033 RPC is not yet deployed
         const [res, fbStatus] = await Promise.all([
           fetchMyLeaderTeamFromSupabase(),
           fetchMyFeedbackStatus(),
         ]);
         if (authGenRef.current !== activeGen || activeUserIdRef.current !== userId || activeLeaderEmailRef.current !== email) return;
         setFeedbackLoading(false);
+        setLoginBurstUi({ phase: 'idle', attempt: 0, maxAttempts: 4, retryInSec: 0, message: '', isRateLimited: false });
 
         if (res.ok && res.ticket) {
-          // Verify returned ticket strictly matches the signed-in Google account
           const returnedLeader = (res.ticket.leaderEmail || '').trim().toLowerCase();
           if (returnedLeader && returnedLeader !== email) {
+            recordLoginMetric('identity_mismatch');
             clearPortalIdentityState('Identity verification mismatch detected. Please sign in again.');
             return;
           }
@@ -195,10 +308,24 @@ export const TeamPortalView: React.FC<TeamPortalViewProps> = ({ onBackHome }) =>
           setTicket(res.ticket);
           hydrateTeamFields(res.ticket);
           setError(null);
+          recordLoginMetric('success', (typeof performance !== 'undefined' ? performance.now() : Date.now()) - startedAt);
           void fetchMyLeaderTeamStatusFromSupabase().then((st) => {
             if (authGenRef.current !== activeGen || activeTeamIdRef.current !== res.ticket!.teamId) return;
             if (st.ok && typeof st.evaluated === 'boolean') setIsEvaluated(st.evaluated);
           });
+          if (!res.ticket.problemStatementLocked) {
+            void Promise.all([fetchProblemStatements(true), fetchProblemStatementUsage(true)]).then(
+              ([freshPs, freshUsage]) => {
+                if (authGenRef.current !== activeGen || activeTeamIdRef.current !== res.ticket!.teamId) return;
+                const activePs = freshPs.filter((p) => p.active);
+                setPsOptions(activePs);
+                setPsUsage(freshUsage);
+                setSelectedPS((prev) =>
+                  activePs.some((p) => formatProblemStatementLabel(p) === prev) ? prev : ''
+                );
+              }
+            );
+          }
           if (fbStatus.ok && (!fbStatus.teamId || fbStatus.teamId.toUpperCase() === res.ticket.teamId.toUpperCase())) {
             setFeedbackRequired(fbStatus.required);
             setFeedbackSubmitted(fbStatus.submitted);
@@ -206,27 +333,33 @@ export const TeamPortalView: React.FC<TeamPortalViewProps> = ({ onBackHome }) =>
             feedbackHydratedForRef.current = res.ticket.teamId;
           }
         } else {
+          recordLoginMetric('failure');
           clearPortalIdentityState(res.message);
           setGoogleEmailSignedIn(email);
         }
       } catch {
-        if (authGenRef.current === gen) setFeedbackLoading(false);
+        if (authGenRef.current === gen) {
+          setFeedbackLoading(false);
+          setLoginBurstUi({ phase: 'idle', attempt: 0, maxAttempts: 4, retryInSec: 0, message: '', isRateLimited: false });
+        }
       } finally {
         restoreInFlightRef.current = false;
+        inFlightRestoreKeyRef.current = '';
       }
     };
-    void tryRestoreGoogleLeader();
+    void tryRestoreGoogleLeader(false);
 
     let authSub: { unsubscribe: () => void } | undefined;
     if (isSupabaseConfigured && supabase) {
       const { data } = supabase.auth.onAuthStateChange((event, session) => {
-        if (event === 'INITIAL_SESSION') return;
+        if (event === 'INITIAL_SESSION' || event === 'TOKEN_REFRESHED') return;
         if (event === 'SIGNED_OUT' || !session?.user?.email) {
           clearPortalIdentityState(null);
           return;
         }
         const nextUserId = session.user.id?.trim() || null;
         const nextEmail = session.user.email.trim().toLowerCase();
+        const nextKey = nextUserId ? `${nextUserId}:${nextEmail}` : '';
         if (
           (activeUserIdRef.current && nextUserId && activeUserIdRef.current !== nextUserId) ||
           (activeLeaderEmailRef.current && activeLeaderEmailRef.current !== nextEmail)
@@ -234,26 +367,74 @@ export const TeamPortalView: React.FC<TeamPortalViewProps> = ({ onBackHome }) =>
           clearPortalIdentityState(null);
         }
         setGoogleEmailSignedIn(nextEmail);
+        // Skip duplicate restore when mount restore already handles the exact same session
+        if (nextKey && (inFlightRestoreKeyRef.current === nextKey || (activeUserIdRef.current === nextUserId && activeTeamIdRef.current))) {
+          return;
+        }
         if (event === 'SIGNED_IN' || activeUserIdRef.current !== nextUserId || activeLeaderEmailRef.current !== nextEmail) {
-          void tryRestoreGoogleLeader();
+          void tryRestoreGoogleLeader(false);
         }
       });
       authSub = data?.subscription;
     }
 
-    const onGlobalIdle = () => {
-      clearPortalIdentityState('You were automatically logged out after 10 minutes of inactivity. Please sign in again.');
+    const onGlobalIdle = (evt: Event) => {
+      const detail = (evt as CustomEvent<{ message?: string }>).detail;
+      clearPortalIdentityState(
+        detail?.message || 'You were automatically logged out due to inactivity. Please sign in again.'
+      );
+    };
+    const onOAuthError = (evt: Event) => {
+      const detail = (evt as CustomEvent<{ message?: string }>).detail;
+      loginInFlightRef.current = false;
+      setLoading(false);
+      setLoginBurstUi({ phase: 'idle', attempt: 0, maxAttempts: 4, retryInSec: 0, message: '', isRateLimited: false });
+      setError(
+        detail?.message ||
+          'Sign-in link expired or was already used. Please tap Continue with Google to start a new sign-in.'
+      );
     };
     window.addEventListener('synora-idle-logout', onGlobalIdle);
+    window.addEventListener('synora-oauth-error', onOAuthError);
 
-    // Use SWR cache on mount (instant on tab switch, still refreshes in background)
-    void Promise.all([
-      fetchProblemStatements(false),
-      fetchProblemStatementUsage(false),
-      fetchEventConfig(false),
-    ]).then(([ps, use, cfg]) => {
-      setPsOptions(ps.filter((p) => p.active));
-      setPsUsage(use);
+    const onPsUpdated = () => {
+      void Promise.all([fetchProblemStatements(true), fetchProblemStatementUsage(true)]).then(
+        ([freshPs, freshUsage]) => {
+          const activePs = freshPs.filter((p) => p.active);
+          setPsOptions(activePs);
+          setPsUsage(freshUsage);
+          setSelectedPS((prev) =>
+            activePs.some((p) => formatProblemStatementLabel(p) === prev) ? prev : ''
+          );
+        }
+      );
+    };
+    const onStorage = (evt: StorageEvent) => {
+      if (evt.key === 'synora_problem_statements_v1') onPsUpdated();
+    };
+    const onRefreshNeeded = (evt: Event) => {
+      const detail = (evt as CustomEvent<{ reason?: string }>).detail;
+      setLoginBurstUi({ phase: 'idle', attempt: 0, maxAttempts: 4, retryInSec: 0, message: '', isRateLimited: false });
+      clearPortalIdentityState(
+        detail?.reason || 'Your session was interrupted or expired. Please sign in again to continue.'
+      );
+    };
+    const onOnline = () => {
+      // Recover portal state cleanly after network reconnect without ever replaying consumed OAuth codes
+      if (!activeTeamIdRef.current && !restoreInFlightRef.current && !window.location.search.includes('code=')) {
+        void tryRestoreGoogleLeader(false);
+      } else if (activeTeamIdRef.current) {
+        void syncTeamStatus(activeTeamIdRef.current, false);
+      }
+    };
+    window.addEventListener('synora-ps-updated', onPsUpdated);
+    window.addEventListener('storage', onStorage);
+    window.addEventListener('synora-session-refresh-needed', onRefreshNeeded);
+    window.addEventListener('online', onOnline);
+
+    // Fetch public config (cached via SWR) so logged-out visitors immediately see portal gate status.
+    // Problem statements & usage load inside get_team_portal_bootstrap() after sign-in (saves 2 calls/login).
+    void fetchEventConfig(false).then((cfg) => {
       if (cfg.certificateTemplateUrl) setTemplateUrl(cfg.certificateTemplateUrl);
       setSubmissionDeadline(cfg.submissionDeadline || '');
       setProjectSubmissionEnabled(Boolean(cfg.projectSubmissionEnabled));
@@ -263,8 +444,14 @@ export const TeamPortalView: React.FC<TeamPortalViewProps> = ({ onBackHome }) =>
     });
 
     return () => {
+      if (retryAbortRef.current) retryAbortRef.current.abort();
       authSub?.unsubscribe();
       window.removeEventListener('synora-idle-logout', onGlobalIdle);
+      window.removeEventListener('synora-oauth-error', onOAuthError);
+      window.removeEventListener('synora-ps-updated', onPsUpdated);
+      window.removeEventListener('storage', onStorage);
+      window.removeEventListener('synora-session-refresh-needed', onRefreshNeeded);
+      window.removeEventListener('online', onOnline);
     };
   }, []);
 
@@ -310,7 +497,7 @@ export const TeamPortalView: React.FC<TeamPortalViewProps> = ({ onBackHome }) =>
   }, [ticket?.teamId, ticket?.checkedIn]);
 
   const hydrateTeamFields = (t: TeamTicket) => {
-    setSelectedPS(t.problemStatement || '');
+    setSelectedPS(t.problemStatementLocked ? t.problemStatement || '' : '');
     setRepoUrl(t.submissionRepoUrl || '');
     setDemoUrl(t.submissionDemoUrl || '');
     setDeckUrl(t.submissionDeckUrl || '');
@@ -318,13 +505,71 @@ export const TeamPortalView: React.FC<TeamPortalViewProps> = ({ onBackHome }) =>
     setSummary(t.submissionSummary || '');
   };
 
+  const handleCancelLoginRetry = () => {
+    if (retryAbortRef.current) {
+      retryAbortRef.current.abort();
+      retryAbortRef.current = null;
+    }
+    loginInFlightRef.current = false;
+    setLoading(false);
+    setLoginBurstUi({ phase: 'idle', attempt: 0, maxAttempts: 4, retryInSec: 0, message: '', isRateLimited: false });
+  };
+
   const handleGoogleLeaderLogin = async () => {
+    // Prevent duplicate OAuth initiation from rapid taps/double-clicks
+    if (loginInFlightRef.current) return;
+    loginInFlightRef.current = true;
+    recordLoginMetric('attempt');
+    if (retryAbortRef.current) retryAbortRef.current.abort();
+    const abortCtrl = new AbortController();
+    retryAbortRef.current = abortCtrl;
     setLoading(true);
     setError(null);
-    const res = await signInTeamLeaderWithGoogleOAuth();
-    if (!res.ok) {
+    setLoginBurstUi({ phase: 'starting', attempt: 1, maxAttempts: 4, retryInSec: 0, message: 'Opening Google Sign-In...', isRateLimited: false });
+    let keepWebNavLock = false;
+    try {
+      const run = await executeWithBoundedRetry(
+        () => signInTeamLeaderWithGoogleOAuth(),
+        {
+          maxAttempts: 4,
+          signal: abortCtrl.signal,
+          onWait: (ui) => setLoginBurstUi(ui),
+          isRetryableResult: (r) => {
+            if (r.ok) return { retry: false };
+            const kind = classifyLoginError({ code: r.code, status: r.status, message: r.message });
+            return { retry: kind !== 'permanent', kind, message: r.message };
+          },
+        }
+      );
+      if (run.cancelled) return;
+      if (run.result?.ok) {
+        if (!isNativeAndroidApp()) {
+          // Hold lock briefly on web while browser navigates away to Google OAuth
+          keepWebNavLock = true;
+          window.setTimeout(() => {
+            loginInFlightRef.current = false;
+          }, 3000);
+        }
+        return;
+      }
+      recordLoginMetric('failure');
       setLoading(false);
-      setError(res.message || 'Could not start Google Sign-In.');
+      setLoginBurstUi({ phase: 'idle', attempt: 0, maxAttempts: 4, retryInSec: 0, message: '', isRateLimited: false });
+      const thrownMsg = run.error instanceof Error ? run.error.message : '';
+      const msg = run.result?.message || thrownMsg || 'Could not start Google Sign-In.';
+      const thrownAny = run.error as { code?: string; status?: number } | undefined;
+      const kind = classifyLoginError({
+        code: run.result?.code || thrownAny?.code,
+        status: run.result?.status || thrownAny?.status,
+        message: msg,
+      });
+      setError(
+        kind === 'rate_limited'
+          ? `${HIGH_TRAFFIC_LOGIN_MESSAGE} (Automatic retries paused — tap Retry when ready.)`
+          : msg
+      );
+    } finally {
+      if (!keepWebNavLock) loginInFlightRef.current = false;
     }
   };
 
@@ -473,11 +718,26 @@ export const TeamPortalView: React.FC<TeamPortalViewProps> = ({ onBackHome }) =>
                 ...prev,
                 ...latest,
                 checkedIn: Boolean(latest.checkedIn),
-                problemStatement: latest.problemStatement,
+                problemStatement: latest.problemStatementLocked ? latest.problemStatement : undefined,
+                problemStatementCode: latest.problemStatementLocked ? latest.problemStatementCode : undefined,
                 problemStatementLocked: Boolean(latest.problemStatementLocked),
               }
             : latest
         );
+        if (!latest.problemStatementLocked || showSpinner) {
+          const [freshPs, freshUsage] = await Promise.all([
+            fetchProblemStatements(showSpinner),
+            fetchProblemStatementUsage(showSpinner),
+          ]);
+          if (authGenRef.current === expectedGen && activeLeaderEmailRef.current === expectedEmail) {
+            const activePs = freshPs.filter((p) => p.active);
+            setPsOptions(activePs);
+            setPsUsage(freshUsage);
+            setSelectedPS((prev) =>
+              activePs.some((p) => formatProblemStatementLabel(p) === prev) ? prev : ''
+            );
+          }
+        }
       }
       setStorageTick((n) => n + 1);
     } finally {
@@ -657,7 +917,42 @@ export const TeamPortalView: React.FC<TeamPortalViewProps> = ({ onBackHome }) =>
               </p>
             </div>
 
-            {error && (
+            {loginBurstUi.phase === 'waiting_retry' && (
+              <div
+                className="text-xs sm:text-sm text-amber-100 bg-amber-500/15 border border-amber-400/40 rounded-xl px-4 py-3 space-y-2.5"
+                role="status"
+                aria-live="polite"
+              >
+                <p className="font-semibold text-amber-200">{loginBurstUi.message}</p>
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-amber-100/90">
+                  <span>
+                    Attempt <strong>{loginBurstUi.attempt}</strong> of <strong>{loginBurstUi.maxAttempts}</strong>
+                    {' · '}Retrying automatically in <strong>{loginBurstUi.retryInSec}s</strong>
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={handleCancelLoginRetry}
+                      className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        handleCancelLoginRetry();
+                        void handleGoogleLeaderLogin();
+                      }}
+                      className="px-2.5 py-1 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold"
+                    >
+                      Retry Now
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {error && loginBurstUi.phase !== 'waiting_retry' && (
               <div className="text-sm text-rose-300 bg-rose-500/10 border border-rose-500/30 rounded-lg px-3 py-2">
                 {error}
               </div>
@@ -689,7 +984,7 @@ export const TeamPortalView: React.FC<TeamPortalViewProps> = ({ onBackHome }) =>
               <button
                 type="button"
                 onClick={() => void handleGoogleLeaderLogin()}
-                disabled={loading}
+                disabled={loading || loginBurstUi.phase === 'waiting_retry' || loginBurstUi.phase === 'bootstrapping'}
                 className="w-full py-3 rounded-xl bg-white hover:bg-slate-100 text-slate-900 font-bold text-sm flex items-center justify-center gap-2.5 shadow-lg transition disabled:opacity-50"
               >
                 <svg className="w-4 h-4" viewBox="0 0 24 24" aria-hidden="true">
@@ -698,7 +993,15 @@ export const TeamPortalView: React.FC<TeamPortalViewProps> = ({ onBackHome }) =>
                   <path fill="#FBBC05" d="M5.525 14.29c-.25-.72-.38-1.49-.38-2.29s.14-1.57.38-2.29V6.62h-3.98a11.86 11.86 0 000 10.76l3.98-3.09z"/>
                   <path fill="#EA4335" d="M12.255 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C18.205 1.19 15.495 0 12.255 0c-4.69 0-8.74 2.7-10.71 6.62l3.98 3.09c.95-2.85 3.6-4.96 6.73-4.96z"/>
                 </svg>
-                <span>{loading ? 'Opening Google...' : 'Continue with Google (Team Leader)'}</span>
+                <span>
+                  {loginBurstUi.phase === 'waiting_retry'
+                    ? `Waiting to retry (${loginBurstUi.retryInSec}s)...`
+                    : loginBurstUi.phase === 'bootstrapping'
+                      ? 'Loading your team...'
+                      : loading
+                        ? 'Opening Google...'
+                        : 'Continue with Google (Team Leader)'}
+                </span>
               </button>
             </div>
           </div>
@@ -804,9 +1107,14 @@ export const TeamPortalView: React.FC<TeamPortalViewProps> = ({ onBackHome }) =>
                     required
                     value={selectedPS}
                     onChange={(e) => setSelectedPS(e.target.value)}
-                    className="w-full px-3.5 py-2.5 bg-slate-950 border border-slate-700 rounded-lg text-white text-sm"
+                    disabled={psOptions.length === 0}
+                    className="w-full px-3.5 py-2.5 bg-slate-950 border border-slate-700 rounded-lg text-white text-sm disabled:opacity-60"
                   >
-                    <option value="">-- Select a Problem Statement --</option>
+                    <option value="">
+                      {psOptions.length === 0
+                        ? '-- No Problem Statements Published Yet --'
+                        : '-- Select a Problem Statement --'}
+                    </option>
                     {psOptions.map((ps) => {
                       const label = formatProblemStatementLabel(ps);
                       const used = psUsage[ps.code.toUpperCase()] || psUsage[label] || 0;
@@ -818,6 +1126,11 @@ export const TeamPortalView: React.FC<TeamPortalViewProps> = ({ onBackHome }) =>
                       );
                     })}
                   </select>
+                  {psOptions.length === 0 && (
+                    <p className="text-xs text-slate-400">
+                      Organizers have not published active problem statements right now. Click Refresh after they are added.
+                    </p>
+                  )}
                   <button
                     type="submit"
                     disabled={locking || !selectedPS}

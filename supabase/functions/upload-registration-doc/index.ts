@@ -14,6 +14,7 @@
 //   supabase functions deploy upload-registration-doc --no-verify-jwt
 
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.49.1';
+import { verifyBearerJwt } from '../_shared/verifyAuthJwt.ts';
 
 const DEFAULT_ALLOWED_ORIGINS = new Set([
   'https://synorahackathon.netlify.app',
@@ -261,9 +262,12 @@ Deno.serve(async (req: Request) => {
       if (!jwt) {
         return respond({ ok: false, message: 'Google sign-in session required to upload edit-mode proof.' }, 401);
       }
-      const { data: userData, error: userErr } = await adminClient.auth.getUser(jwt);
-      const userEmail = String(userData?.user?.email || '').trim().toLowerCase();
-      if (userErr || !userEmail) {
+      const verifiedUser = await verifyBearerJwt(jwt, adminClient, {
+        cognitoIssuerUrl: Deno.env.get('COGNITO_ISSUER_URL') || '',
+        cognitoClientId: Deno.env.get('COGNITO_CLIENT_ID') || '',
+      });
+      const userEmail = verifiedUser?.email || '';
+      if (!userEmail) {
         return respond({ ok: false, message: 'Invalid or expired sign-in session.' }, 401);
       }
 

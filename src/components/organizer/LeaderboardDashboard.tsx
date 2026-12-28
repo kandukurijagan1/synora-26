@@ -184,7 +184,7 @@ export const LeaderboardDashboard: React.FC<LeaderboardDashboardProps> = ({
   const problemStatements = useMemo(() => {
     const set = new Set<string>();
     teams.forEach((t) => {
-      if (t.problemStatement) set.add(t.problemStatement);
+      if (t.problemStatementLocked && t.problemStatement) set.add(t.problemStatement);
     });
     return Array.from(set).sort();
   }, [teams]);

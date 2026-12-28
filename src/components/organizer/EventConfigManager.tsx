@@ -152,8 +152,8 @@ export const EventConfigManager: React.FC<EventConfigManagerProps> = ({
     const [cfg, gate, ps, psUse, rub] = await Promise.all([
       fetchEventConfig(true),
       fetchRegistrationGateStatus(true),
-      fetchProblemStatements(),
-      fetchProblemStatementUsage(),
+      fetchProblemStatements(true),
+      fetchProblemStatementUsage(true),
       fetchJudgingRubrics(),
     ]);
     setConfig(cfg);
@@ -926,6 +926,11 @@ export const EventConfigManager: React.FC<EventConfigManagerProps> = ({
               </div>
             );
           })}
+          {psList.length === 0 && (
+            <div className="px-4 py-6 text-center text-xs text-slate-400">
+              No problem statements are configured in Supabase right now. Add one using the form above.
+            </div>
+          )}
         </div>
       </div>
 

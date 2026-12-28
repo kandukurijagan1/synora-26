@@ -138,7 +138,7 @@ export const OrganizerAnalyticsHub: React.FC<OrganizerAnalyticsHubProps> = ({
 
     const trackCounts: Record<string, { total: number; present: number }> = {};
     teams.forEach((t) => {
-      const key = t.problemStatement || t.track || 'Unassigned';
+      const key = (t.problemStatementLocked && t.problemStatement) ? t.problemStatement : t.track || 'Unassigned';
       if (!trackCounts[key]) trackCounts[key] = { total: 0, present: 0 };
       trackCounts[key].total += 1;
       if (t.checkedIn) trackCounts[key].present += 1;

@@ -17,6 +17,10 @@ Keep this guide open alongside the **Supabase Dashboard** and **Organizer Desk**
 | **Background Sync Queue** | Organizer Desk amber `Retry Sync (N)` button OR SQL below | `pending < 20`, `dead_letter = 0` | `dead_letter > 0` or oldest pending > 10 min |
 | **Email Quota Left** | Organizer Desk → Certificates Hub (live counter) | > 100 emails left | `0` left → pause batch & switch to backup key |
 | **Apps Script Executions** | Apps Script → Executions | Green completions < 15s | Repeated `"Exceeded maximum execution time"` / lock busy |
+| **Auth `/auth/v1/token` 429s** | Supabase → Logs → Auth | `0`–`5` transient 429s/min | Sustained 429 spikes → instruct leaders to switch to mobile data or stagger 5–10 min |
+| **PS Counter Sanity (`034`)** | SQL below (`locked_count` vs `teams`) | `0` drift on all rows | Any mismatch → backfill immediately before opening PS window |
+
+> **Pre-event 500-team check-in tip (₹0/mo Supabase Free):** Have Team Leaders sign into `#team` over a **10–15 minute arrival window** (or on mobile data instead of 1 shared campus Wi-Fi IP). Because Team Portal idle timeout is **60 minutes** (warning at **55 minutes**), leaders stay logged in cleanly until Problem Statement locking opens — avoiding synchronized login bursts!
 
 ---
 
@@ -68,6 +72,33 @@ select
 from public.registration_counters rc
 where rc.id = 'default';
 ```
+
+### C2. Migration `034` O(1) Problem Statement Counter Sanity Check
+```sql
+select
+  ps.code,
+  ps.max_teams,
+  ps.locked_count,
+  (select count(*)::int from public.teams t
+   where t.problem_statement_locked = true
+     and upper(btrim(coalesce(t.problem_statement_code, ''))) = upper(btrim(ps.code))) as actual_locked
+from public.problem_statements ps
+order by ps.code;
+```
+If any row drifts, backfill immediately:
+```sql
+update public.problem_statements ps
+set locked_count = (
+  select count(*)::int from public.teams t
+  where t.problem_statement_locked = true
+    and upper(btrim(coalesce(t.problem_statement_code, ''))) = upper(btrim(ps.code))
+);
+```
+
+### C3. Auth HTTP 429 & Rollback Triggers
+- **Watch:** Supabase → Logs → Auth for `over_request_rate_limit` (`429`). On Supabase Free Tier default (`150/5m`, burst `30` per IP), one campus Wi-Fi IP allows ~`44` logins in `30s` and ~`180` logins in `5m`.
+- **Event-day action:** Keep leaders signed in early (`60-min` Team Portal idle timeout, warning at `55 min`). If shared Wi-Fi triggers `429`, tell waiting leaders to keep the page open (bounded `4s→8s→16s→30s` backoff banner) or switch to mobile data.
+- **Immediate rollback triggers:** Any `5xx` spike > `1%`, any `IDENTITY_MISMATCH` report, or `get_team_portal_bootstrap()` errors after deploy → execute `supabase/rollbacks/034_rollback.sql` followed immediately by `supabase/migrations/033_team_portal_bootstrap_and_burst_hardening.sql` (or `033_rollback.sql` to return to `032`).
 
 ### D. Duplicate Registration / UTR / Email Integrity Check
 ```sql

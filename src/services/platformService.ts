@@ -606,7 +606,9 @@ export async function fetchProblemStatements(
           .from('problem_statements')
           .select('code, title, description, track, max_teams, active, sort_order')
           .order('sort_order', { ascending: true });
-        if (!error && data && data.length > 0) {
+        // Authoritative: even an EMPTY array ([]) from Supabase means zero problem
+        // statements exist — NEVER resurrect stale localStorage or hardcoded defaults!
+        if (!error && Array.isArray(data)) {
           const mapped = data.map((r: any) => ({
             code: r.code,
             title: r.title,
@@ -622,22 +624,41 @@ export async function fetchProblemStatements(
           return mapped;
         }
       } catch {}
+      // On transient Supabase error, do NOT resurrect hardcoded defaults.
+      try {
+        const raw = localStorage.getItem(LOCAL_PS_KEY);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (Array.isArray(parsed)) {
+            return parsed.filter(
+              (p): p is ProblemStatementItem =>
+                Boolean(p && typeof p.code === 'string' && p.code.trim())
+            );
+          }
+        }
+      } catch {}
+      return [];
     }
     try {
       const raw = localStorage.getItem(LOCAL_PS_KEY);
       if (raw) {
         const parsed = JSON.parse(raw);
         if (Array.isArray(parsed)) {
-          const valid = parsed.filter(
+          return parsed.filter(
             (p): p is ProblemStatementItem =>
               Boolean(p && typeof p.code === 'string' && p.code.trim())
           );
-          if (valid.length > 0) return valid;
         }
       }
     } catch {}
     return DEFAULT_PROBLEM_STATEMENTS;
   }, forceRefresh);
+}
+
+function broadcastProblemStatementsUpdated(): void {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('synora-ps-updated'));
+  }
 }
 
 export async function saveProblemStatement(
@@ -647,32 +668,50 @@ export async function saveProblemStatement(
   if (!isPrimaryAdmin(actorEmail)) {
     return { ok: false, message: `Only ${PRIMARY_ADMIN_EMAIL} can manage problem statements.` };
   }
+  const cleanCode = item.code.trim().toUpperCase();
+  const normalized: ProblemStatementItem = {
+    ...item,
+    code: cleanCode,
+    title: item.title.trim(),
+    description: item.description.trim(),
+    track: item.track.trim() || 'General',
+    maxTeams: Math.max(1, Number(item.maxTeams) || 20),
+    sortOrder: Number(item.sortOrder) || 0,
+  };
+
+  if (isSupabaseConfigured && supabase) {
+    const { error } = await supabase.from('problem_statements').upsert({
+      code: normalized.code,
+      title: normalized.title,
+      description: normalized.description,
+      track: normalized.track,
+      max_teams: normalized.maxTeams,
+      active: normalized.active,
+      sort_order: normalized.sortOrder,
+    });
+    if (error) {
+      return { ok: false, message: `Failed to save ${normalized.code} to Supabase (${error.message})` };
+    }
+    problemStatementsCache.clear();
+    psUsageCache.clear();
+    const fresh = await fetchProblemStatements(true);
+    try {
+      localStorage.setItem(LOCAL_PS_KEY, JSON.stringify(fresh));
+    } catch {}
+    broadcastProblemStatementsUpdated();
+    return { ok: true, message: `Saved ${normalized.code} to Supabase!` };
+  }
+
   const current = await fetchProblemStatements();
-  const next = [...current.filter((p) => p.code !== item.code), item].sort(
+  const next = [...current.filter((p) => p.code !== cleanCode), normalized].sort(
     (a, b) => a.sortOrder - b.sortOrder
   );
   problemStatementsCache.clear();
   try {
     localStorage.setItem(LOCAL_PS_KEY, JSON.stringify(next));
   } catch {}
-
-  if (!isSupabaseConfigured || !supabase) {
-    return { ok: true, message: `Saved ${item.code} locally.` };
-  }
-  const { error } = await supabase.from('problem_statements').upsert({
-    code: item.code.trim().toUpperCase(),
-    title: item.title.trim(),
-    description: item.description.trim(),
-    track: item.track.trim() || 'General',
-    max_teams: Math.max(1, Number(item.maxTeams) || 20),
-    active: item.active,
-    sort_order: Number(item.sortOrder) || 0,
-  });
-
-  if (error) {
-    return { ok: false, message: `Failed to save ${item.code} to Supabase (${error.message})` };
-  }
-  return { ok: true, message: `Saved ${item.code} to Supabase!` };
+  broadcastProblemStatementsUpdated();
+  return { ok: true, message: `Saved ${cleanCode} locally.` };
 }
 
 export async function deleteProblemStatement(
@@ -682,16 +721,30 @@ export async function deleteProblemStatement(
   if (!isPrimaryAdmin(actorEmail)) {
     return { ok: false, message: `Only ${PRIMARY_ADMIN_EMAIL} can delete problem statements.` };
   }
+  const cleanCode = code.trim().toUpperCase();
+  if (isSupabaseConfigured && supabase) {
+    const { error } = await supabase.from('problem_statements').delete().eq('code', cleanCode);
+    if (error) {
+      return { ok: false, message: `Failed to delete ${cleanCode} from Supabase (${error.message})` };
+    }
+    problemStatementsCache.clear();
+    psUsageCache.clear();
+    const fresh = await fetchProblemStatements(true);
+    try {
+      localStorage.setItem(LOCAL_PS_KEY, JSON.stringify(fresh));
+    } catch {}
+    broadcastProblemStatementsUpdated();
+    return { ok: true, message: `Removed ${cleanCode} from Supabase.` };
+  }
+
   const current = await fetchProblemStatements();
   try {
-    localStorage.setItem(LOCAL_PS_KEY, JSON.stringify(current.filter((p) => p.code !== code)));
+    localStorage.setItem(LOCAL_PS_KEY, JSON.stringify(current.filter((p) => p.code !== cleanCode)));
   } catch {}
   problemStatementsCache.clear();
   psUsageCache.clear();
-  if (isSupabaseConfigured && supabase) {
-    await supabase.from('problem_statements').delete().eq('code', code);
-  }
-  return { ok: true, message: `Removed ${code}.` };
+  broadcastProblemStatementsUpdated();
+  return { ok: true, message: `Removed ${cleanCode}.` };
 }
 
 export async function fetchProblemStatementUsage(
@@ -1269,9 +1322,14 @@ export async function signInWithSupabaseGoogleOAuth(): Promise<{ ok: boolean; me
   return { ok: true };
 }
 
-export async function signInTeamLeaderWithGoogleOAuth(): Promise<{ ok: boolean; message?: string }> {
+export async function signInTeamLeaderWithGoogleOAuth(): Promise<{
+  ok: boolean;
+  code?: string;
+  status?: number;
+  message?: string;
+}> {
   if (!isSupabaseConfigured || !supabase) {
-    return { ok: false, message: 'Supabase is not configured.' };
+    return { ok: false, code: 'UNAUTHENTICATED', message: 'Supabase is not configured.' };
   }
   try {
     sessionStorage.setItem('synora_oauth_return_view', 'team');
@@ -1285,7 +1343,15 @@ export async function signInTeamLeaderWithGoogleOAuth(): Promise<{ ok: boolean; 
       skipBrowserRedirect: native,
     },
   });
-  if (error) return { ok: false, message: error.message };
+  if (error) {
+    const errAny = error as { status?: number; code?: string; message?: string };
+    return {
+      ok: false,
+      code: errAny.code,
+      status: errAny.status,
+      message: error.message,
+    };
+  }
   await launchNativeOAuthIfNeeded(data?.url);
   return { ok: true };
 }

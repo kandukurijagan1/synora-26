@@ -16,6 +16,7 @@
 //   supabase functions deploy sync-worker --no-verify-jwt
 
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.49.1';
+import { verifyBearerJwt } from '../_shared/verifyAuthJwt.ts';
 
 const DEFAULT_ALLOWED_ORIGINS = new Set([
   'https://kandukurijagan1.github.io',
@@ -188,9 +189,12 @@ Deno.serve(async (req: Request) => {
       return respond({ ok: false, message: 'Unauthorized.' }, 401);
     }
     const token = authHeader.slice(7).trim();
-    const { data: userData, error: userErr } = await adminClient.auth.getUser(token);
-    const email = userData?.user?.email?.trim().toLowerCase() || '';
-    if (userErr || !email) {
+    const verifiedUser = await verifyBearerJwt(token, adminClient, {
+      cognitoIssuerUrl: Deno.env.get('COGNITO_ISSUER_URL') || '',
+      cognitoClientId: Deno.env.get('COGNITO_CLIENT_ID') || '',
+    });
+    const email = verifiedUser?.email || '';
+    if (!email) {
       return respond({ ok: false, message: 'Invalid session token.' }, 401);
     }
     const { data: accessRow } = await adminClient

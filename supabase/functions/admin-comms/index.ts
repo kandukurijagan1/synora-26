@@ -18,6 +18,7 @@
 //   (Enforces strict JWT + DB RBAC inside the function for reply_ticket and privileged actions.)
 
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.49.1';
+import { verifyBearerJwt } from '../_shared/verifyAuthJwt.ts';
 
 const DEFAULT_ALLOWED_ORIGINS = new Set([
   'https://synorahackathon.netlify.app',
@@ -454,17 +455,16 @@ Deno.serve(async (req: Request) => {
     const jwt = authHeader.toLowerCase().startsWith('bearer ') ? authHeader.slice(7).trim() : '';
     let authUser: { id: string; email: string; name: string } | null = null;
     if (jwt && jwt !== anonKey) {
-      const { data: userData, error: authErr } = await adminClient.auth.getUser(jwt);
-      if (!authErr && userData?.user?.email) {
+      const verifiedUser = await verifyBearerJwt(jwt, adminClient, {
+        cognitoIssuerUrl: Deno.env.get('COGNITO_ISSUER_URL') || '',
+        cognitoClientId: Deno.env.get('COGNITO_CLIENT_ID') || '',
+      });
+      if (verifiedUser?.email) {
         authUser = {
-          id: userData.user.id,
-          email: userData.user.email.trim().toLowerCase(),
+          id: verifiedUser.id,
+          email: verifiedUser.email,
           name: stripHeaderBreaks(
-            String(
-              userData.user.user_metadata?.full_name ||
-                userData.user.user_metadata?.name ||
-                userData.user.email.split('@')[0]
-            )
+            String(verifiedUser.name || verifiedUser.email.split('@')[0])
           ).slice(0, 80),
         };
       }

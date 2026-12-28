@@ -33,6 +33,7 @@ export const AccessManager: React.FC<AccessManagerProps> = ({
   const [teamSearch, setTeamSearch] = useState('');
   const [feedback, setFeedback] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const [updatingEmail, setUpdatingEmail] = useState<string | null>(null);
 
   const isOwner = isPrimaryAdmin(currentUserEmail);
 
@@ -105,6 +106,20 @@ export const AccessManager: React.FC<AccessManagerProps> = ({
     }
   };
 
+  const handleChangeRole = async (targetEmail: string, nextRole: AccessRole) => {
+    if (targetEmail.toLowerCase() === PRIMARY_ADMIN_EMAIL.toLowerCase()) return;
+    setUpdatingEmail(targetEmail);
+    setFeedback(null);
+    const res = await grantAccess(currentUserEmail, targetEmail, nextRole);
+    setUpdatingEmail(null);
+    setFeedback(
+      res.ok ? `Updated access role for ${targetEmail} to ${nextRole.toUpperCase()}.` : res.message
+    );
+    if (res.ok) {
+      await loadList();
+    }
+  };
+
   const handleUnlockPS = async (teamId: string) => {
     setLoading(true);
     const res = await unlockProblemStatement(currentUserEmail, teamId);
@@ -172,7 +187,7 @@ export const AccessManager: React.FC<AccessManagerProps> = ({
 
         <div className="bg-slate-900/60 border border-slate-800 rounded-xl divide-y divide-slate-800">
           {entries.map((entry) => (
-            <div key={entry.email} className="flex items-center justify-between px-4 py-3 text-sm">
+            <div key={entry.email} className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 px-4 py-3 text-sm">
               <div>
                 <div className="text-white font-medium">{entry.email}</div>
                 <div className="text-xs text-slate-400">
@@ -180,14 +195,30 @@ export const AccessManager: React.FC<AccessManagerProps> = ({
                 </div>
               </div>
               {entry.email !== PRIMARY_ADMIN_EMAIL && (
-                <button
-                  type="button"
-                  onClick={() => handleRevoke(entry.email)}
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 text-xs"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                  Revoke
-                </button>
+                <div className="flex items-center gap-2 shrink-0">
+                  <select
+                    aria-label={`Change role for ${entry.email}`}
+                    value={entry.role}
+                    disabled={updatingEmail === entry.email || loading}
+                    onChange={(e) => void handleChangeRole(entry.email, e.target.value as AccessRole)}
+                    className="px-2.5 py-1.5 bg-slate-950 border border-slate-700 hover:border-cyan-500/50 rounded-lg text-cyan-200 text-xs disabled:opacity-50"
+                  >
+                    <option value="judge">Event Jury / Judge</option>
+                    <option value="verifier">Certificate Verifier</option>
+                    <option value="coordinator">Student Event Coordinator</option>
+                    <option value="reception">Reception &amp; QR Desk</option>
+                    <option value="admin">Faculty Admin</option>
+                  </select>
+                  <button
+                    type="button"
+                    disabled={updatingEmail === entry.email || loading}
+                    onClick={() => handleRevoke(entry.email)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 text-xs disabled:opacity-50"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    Revoke
+                  </button>
+                </div>
               )}
             </div>
           ))}

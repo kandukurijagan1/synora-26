@@ -7,6 +7,7 @@
 //   supabase functions deploy send-certificate-email
 
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.49.1';
+import { verifyBearerJwt } from '../_shared/verifyAuthJwt.ts';
 
 const DEFAULT_ALLOWED_ORIGINS = new Set([
   'https://synorahackathon.netlify.app',
@@ -162,12 +163,15 @@ Deno.serve(async (req: Request) => {
       auth: { persistSession: false, autoRefreshToken: false },
     });
 
-    const { data: userData, error: authErr } = await adminClient.auth.getUser(jwt);
-    if (authErr || !userData?.user?.email) {
+    const verifiedUser = await verifyBearerJwt(jwt, adminClient, {
+      cognitoIssuerUrl: Deno.env.get('COGNITO_ISSUER_URL') || '',
+      cognitoClientId: Deno.env.get('COGNITO_CLIENT_ID') || '',
+    });
+    if (!verifiedUser?.email) {
       return respond({ success: false, message: 'Session expired or invalid.' }, 401);
     }
 
-    const actorEmail = userData.user.email.trim().toLowerCase();
+    const actorEmail = verifiedUser.email;
 
     // 2. Verify organizer role from database (server-side RBAC, null-safe check before reading role)
     const { data: accessRow, error: accessErr } = await adminClient

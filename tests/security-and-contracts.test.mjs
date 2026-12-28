@@ -108,7 +108,8 @@ test('src/data/appsScriptSource.ts exports GOOGLE_APPS_SCRIPT_SOURCE matching Co
 test('send-certificate-email Edge Function enforces JWT auth, DB lookup, escaping, and MIME checks', () => {
   const fnCode = readText('supabase/functions/send-certificate-email/index.ts');
   assert.doesNotMatch(fnCode, /--no-verify-jwt/);
-  assert.match(fnCode, /adminClient\.auth\.getUser\(jwt\)/);
+  assert.match(fnCode, /verifyBearerJwt\(jwt, adminClient/);
+  assert.match(readText('supabase/functions/_shared/verifyAuthJwt.ts'), /adminClient\.auth\.getUser\(jwt\)/);
   assert.match(fnCode, /from\('organizer_access'\)/);
   assert.match(fnCode, /escapeHtml\(/);
   assert.match(fnCode, /ALLOWED_MIME_TYPES/);
@@ -667,7 +668,7 @@ test('Migration 019 and edit-mode upload enforce server-side fee recomputation, 
   assert.match(uploadFn, /'addon_receipt'/);
   assert.match(uploadFn, /'id_card_update'/);
   assert.match(uploadFn, /teamRow\.registration_edit_unlocked !== true/);
-  assert.match(uploadFn, /adminClient\.auth\.getUser\(jwt\)/);
+  assert.match(uploadFn, /verifyBearerJwt\(jwt, adminClient/);
 
   const regSrc = readText('src/components/home/RegistrationSection.tsx');
   assert.match(regSrc, /uploadEditModeDocViaEdge/);
@@ -1143,7 +1144,8 @@ test('Migration 023, compact public assets, zero-blob teams insert, and campus-W
 
 test('Global 10-minute cross-tab inactivity auto-logout protects Supabase and Organizer sessions', () => {
   const appSrc = readText('src/App.tsx');
-  assert.match(appSrc, /const IDLE_LOGOUT_MS = 10 \* 60 \* 1000;/);
+  assert.match(appSrc, /const ORGANIZER_IDLE_MS = 10 \* 60 \* 1000;/);
+  assert.match(appSrc, /const PARTICIPANT_IDLE_MS = 60 \* 60 \* 1000;/);
   assert.match(appSrc, /synora_last_activity_at/);
   assert.match(appSrc, /synora-idle-logout/);
   assert.match(appSrc, /await signOutSupabaseAuth\('local'\)/);

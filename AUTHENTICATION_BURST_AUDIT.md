@@ -1,0 +1,23 @@
+# SYNORA-26 — Authentication Burst Audit
+
+- **Scope:** 500 distinct authorized Team Portal users attempting login within 30 seconds (`~16.7 logins/sec`), across shared campus Wi-Fi, CGNAT mobile data, and mixed networks.
+- **Database Inspected (read-only):** Live Supabase project `kkxhnsqtigeqgcbljniu` (Postgres 17, Free Tier). No production data or settings were altered.
+
+## Confirmed Findings
+
+| # | Severity | Affected File(s) | Root Cause | Fix Implemented |
+|---|---|---|---|---|
+| 1 | **Critical** | `src/components/team/TeamPortalView.tsx`, `src/services/supabaseApi.ts` | Single Team Portal login fired **7–11+ sequential/parallel API & RPC calls** (`getSession`, `fetchProblemStatements`, `fetchProblemStatementUsage`, `fetchEventConfig` ×2, `get_my_leader_team`, `get_my_feedback_status`, `get_my_leader_team_status` incl. unused `mentor_requests`, plus `SIGNED_IN` double-restore). | Added single read-only `public.get_team_portal_bootstrap()` RPC (Migration `033`), omitted `problemStatements`/`psUsage` after PS lock, and deduplicated mount restore vs `onAuthStateChange('SIGNED_IN')` via `inFlightRestoreKeyRef`. **7–11+ → 1 RPC** after auth. |
+| 2 | **High** | `src/App.tsx`, `src/components/team/TeamPortalView.tsx` | Global **10-minute inactivity auto-logout** applied equally to Organizer Desk and Team Portal with no pre-logout warning, causing synchronized re-login stampedes if teams signed in early before PS lock. | Dual policy: **60 min** idle / **55 min** warning for Team Portal & participants; **10 min** idle / **8 min** warning preserved for Organizer Desk/staff. Added **"Stay Signed In"** & **"Logout"** warning banner (real user interaction only; zero fake heartbeats). |
+| 3 | **High** | Supabase Auth default `/auth/v1/token` limit (published docs) | Default limit is **`150 req / 5 min per IP`** (burst `30`) shared across PKCE OAuth exchanges, password grants, and token refreshes. Shared campus Wi-Fi NAT triggers HTTP `429` after 30–150 logins. | Documented safe Auth rate-limit tuning in `AUTH_RATE_LIMIT_CONFIGURATION.md` (requires organizer approval before modifying production) and added bounded client retry/waiting UX honoring `Retry-After` with randomized jitter. |
+| 4 | **High** | `src/App.tsx` (`reportLogin` → `notifyAdminEventOnce`) | Every Team Portal Google login fired a non-essential `user_logged_in` admin notification (`admin-comms` / RPC), amplifying 500 logins by **+500 extra backend calls**. | Skipped non-essential `user_logged_in` telemetry on `activeView === 'team'` and when `trafficController.shouldPauseBackground()` is true. |
+| 5 | **Medium** | `src/components/team/TeamPortalView.tsx` | No double-click guard on `handleGoogleLeaderLogin()`, no bounded retry on `429`/transient `5xx`, and no user-facing waiting state with cancel/retry controls. | Added `src/utils/loginBurstManager.ts` (per-browser coordination only, **not** a global limiter), `loginInFlightRef`, `AbortController` cancel, live attempt/countdown waiting UI, and zero-PII counters. |
+| 6 | **Medium** | `public.lock_team_problem_statement_google` (`supabase/migrations/033_*.sql`) | Missing explicit `auth.uid()` guard and returned only `{ ok, message }`, forcing a **second** `get_my_leader_team()` RPC after every PS lock (**+500 RPCs** in a burst). | Added explicit `v_uid := auth.uid()`, idempotent `code: 'ALREADY_LOCKED'`, and inline sanitized `team` payload return. |
+| 7 | **Low** | `public.teams` live indexes (`pg_indexes`) | `idx_teams_leader_email` (`lower(leader_email)`) duplicates `idx_teams_leader_email_norm` (`lower(btrim(coalesce(leader_email,'')))`), adding slight write overhead. | Documented only; **not** auto-dropped without explicit maintenance approval. Zero new redundant indexes added. |
+| 8 | **Low** | `src/App.tsx` (`syncPortalFlag`) | Mount called `fetchEventConfig(true)` forcing cache bypass even when `eventConfigCache` was warm. | Switched mount check to `fetchEventConfig(false)` while keeping `syncPortalFlag(true)` on live `synora-event-config-updated` events. |
+
+## Existing Controls Preserved
+- Single Supabase client (`src/services/supabaseClient.ts`) with `flowType: 'pkce'`, `persistSession: true`, `autoRefreshToken: true`.
+- Migration `032` RPC hardening, `auth.uid()` ownership checks, and `for update` locks.
+- Immutable UID-scoped cache keys (`${sessionUserId}:${sessionEmail}`) + monotonic epoch guard (`myRegisteredTeamEpoch`) + `IDENTITY_MISMATCH` checks (now **4** guards in `src/services/supabaseApi.ts`).
+- `src/utils/nativeApp.ts` exact bare `com.simats.crispr26://auth/callback` redirect URI + single-use PKCE `code` dedupe.

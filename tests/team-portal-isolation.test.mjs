@@ -38,7 +38,7 @@ test('supabaseApi keys registered-team cache by immutable user.id + email + epoc
   assert.match(api, /const cacheKey = `\$\{sessionUserId\}:\$\{sessionEmail\}`;/);
   assert.match(api, /let myRegisteredTeamEpoch = 0;/);
   assert.match(api, /if \(epoch === myRegisteredTeamEpoch\)/);
-  assert.equal((api.match(/code: 'IDENTITY_MISMATCH'/g) || []).length, 2);
+  assert.ok((api.match(/code: 'IDENTITY_MISMATCH'/g) || []).length >= 4);
   assert.doesNotMatch(api, /let myRegisteredTeamCache:/);
   assert.doesNotMatch(api, /let myRegisteredTeamInFlight:/);
   // lockProblemStatement must not swallow real Google RPC errors and fall through to password RPCs

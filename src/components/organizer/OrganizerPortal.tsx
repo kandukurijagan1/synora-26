@@ -1006,11 +1006,25 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
     if (res.ok) {
       setTeams((prev) =>
         prev.map((item) =>
-          item.teamId === teamId ? { ...item, problemStatementLocked: false } : item
+          item.teamId === teamId
+            ? {
+                ...item,
+                problemStatementLocked: false,
+                problemStatement: undefined,
+                problemStatementCode: undefined,
+              }
+            : item
         )
       );
       setSelectedTeam((prev) =>
-        prev && prev.teamId === teamId ? { ...prev, problemStatementLocked: false } : prev
+        prev && prev.teamId === teamId
+          ? {
+              ...prev,
+              problemStatementLocked: false,
+              problemStatement: undefined,
+              problemStatementCode: undefined,
+            }
+          : prev
       );
     }
   };
@@ -3150,7 +3164,12 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
                       setTeams((prev) =>
                         prev.map((t) =>
                           t.teamId === teamId
-                            ? { ...t, problemStatementLocked: false }
+                            ? {
+                                ...t,
+                                problemStatementLocked: false,
+                                problemStatement: undefined,
+                                problemStatementCode: undefined,
+                              }
                             : t
                         )
                       );
