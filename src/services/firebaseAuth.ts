@@ -63,8 +63,12 @@ export async function signInWithFirebaseGoogle(): Promise<User | null> {
     return result.user;
   } catch (err: unknown) {
     const code = (err as { code?: string })?.code || '';
-    // Fallback to redirect if popup is blocked or unsupported (e.g. mobile WebView)
-    if (code === 'auth/popup-blocked' || code === 'auth/operation-not-supported-in-this-environment') {
+    // Fallback to redirect if popup is blocked, unsupported, or blocked by CSP/COOP (auth/internal-error)
+    if (
+      code === 'auth/popup-blocked' ||
+      code === 'auth/operation-not-supported-in-this-environment' ||
+      code === 'auth/internal-error'
+    ) {
       await signInWithRedirect(auth, provider);
       return null;
     }
