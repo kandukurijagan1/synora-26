@@ -167,6 +167,14 @@ test('firebaseAuth, supabaseClient, public/_headers, netlify.toml, and sw.js are
   assert.match(sw, /firebaseapp\.com/);
   assert.match(sw, /accounts\.google\.com/);
   assert.match(sw, /gstatic\.com/);
+
+  assert.match(headers, /Cross-Origin-Opener-Policy:\s*same-origin-allow-popups/);
+  assert.match(toml, /Cross-Origin-Opener-Policy\s*=\s*"same-origin-allow-popups"/);
+
+  const m040 = readText('supabase/migrations/040_bootstrap_raw_sub_identity.sql');
+  assert.match(m040, /'rawSub',\s*v_raw_sub/);
+  assert.match(m040, /revoke execute on function public\.get_team_portal_bootstrap\(\) from public, anon;/);
+  assert.match(readText('supabase/rollbacks/040_rollback.sql'), /create or replace function public\.get_team_portal_bootstrap/);
 });
 
 test('loginBurstManager classifies Firebase popup cancel/errors as permanent (no 4x retry storm)', async () => {

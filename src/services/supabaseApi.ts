@@ -1830,9 +1830,12 @@ export async function fetchTeamPortalBootstrapFromSupabase(
     }
     const d = data as Record<string, any>;
     if (d.identity) {
+      const retRawSub = String(d.identity.rawSub || '').trim();
       const retUid = String(d.identity.uid || '').trim();
       const retEmail = String(d.identity.email || '').trim().toLowerCase();
-      if ((retUid && retUid !== sessionUserId) || (retEmail && retEmail !== sessionEmail)) {
+      // Compare against immutable raw JWT `sub` when provided (handles non-UUID Firebase UIDs cleanly)
+      const expectedUid = retRawSub || retUid;
+      if ((expectedUid && expectedUid !== sessionUserId) || (retEmail && retEmail !== sessionEmail)) {
         invalidateMyRegisteredTeamCache();
         return {
           ok: false,

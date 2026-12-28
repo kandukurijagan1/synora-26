@@ -201,7 +201,8 @@ test('supabaseApi keys bootstrap cache by immutable user.id + email + epoch and 
   assert.match(api, /teamPortalBootstrapCacheByKey/);
   assert.match(api, /teamPortalBootstrapInFlightByKey/);
   assert.match(api, /const cacheKey = `\$\{sessionUserId\}:\$\{sessionEmail\}`;/);
-  assert.match(api, /retUid && retUid !== sessionUserId/);
+  assert.match(api, /const expectedUid = retRawSub \|\| retUid;/);
+  assert.match(api, /expectedUid && expectedUid !== sessionUserId/);
   assert.match(api, /gRes\.data\.team && typeof gRes\.data\.team === 'object'/);
   assert.match(api, /code: 'RPC_MISSING'/);
 });

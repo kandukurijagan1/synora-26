@@ -367,7 +367,13 @@ export const TeamPortalView: React.FC<TeamPortalViewProps> = ({ onBackHome }) =>
           clearPortalIdentityState(null);
         }
         setGoogleEmailSignedIn(nextEmail);
-        // Skip duplicate restore when mount restore already handles the exact same session
+        // Skip duplicate restore when mount restore or an active session already handles the exact same identity
+        if (
+          restoreInFlightRef.current &&
+          (!activeUserIdRef.current || (activeUserIdRef.current === nextUserId && activeLeaderEmailRef.current === nextEmail))
+        ) {
+          return;
+        }
         if (nextKey && (inFlightRestoreKeyRef.current === nextKey || (activeUserIdRef.current === nextUserId && activeTeamIdRef.current))) {
           return;
         }
