@@ -9,28 +9,44 @@ const isCognitoProvider =
   Boolean(import.meta.env.VITE_COGNITO_DOMAIN) &&
   Boolean(import.meta.env.VITE_COGNITO_CLIENT_ID) &&
   Boolean(import.meta.env.VITE_COGNITO_ISSUER);
+const isFirebaseProvider =
+  authProvider === 'firebase' &&
+  Boolean(import.meta.env.VITE_FIREBASE_API_KEY) &&
+  Boolean(import.meta.env.VITE_FIREBASE_AUTH_DOMAIN) &&
+  Boolean(import.meta.env.VITE_FIREBASE_PROJECT_ID) &&
+  Boolean(import.meta.env.VITE_FIREBASE_APP_ID);
 
 export const isSupabaseConfigured = Boolean(supabaseUrl && supabasePublishableKey);
-export const activeAuthProvider: 'supabase' | 'cognito' = isCognitoProvider ? 'cognito' : 'supabase';
+export const activeAuthProvider: 'supabase' | 'cognito' | 'firebase' = isFirebaseProvider
+  ? 'firebase'
+  : isCognitoProvider
+    ? 'cognito'
+    : 'supabase';
 
-// Default mode ('supabase') is 100% unchanged; optional 'cognito' mode routes JWTs
-// through Supabase Third-Party Auth via lazy-loaded `cognitoAuth.ts` (zero bundle bloat
-// on default production builds, instant 1-env-var rollback to native Supabase Auth).
+// Default mode ('supabase') is 100% unchanged; optional 'firebase' / 'cognito' modes route JWTs
+// through Supabase Third-Party Auth via lazy-loaded adapters (zero bundle bloat on default builds).
 export const supabase: SupabaseClient | null = isSupabaseConfigured
-  ? isCognitoProvider
+  ? isFirebaseProvider
     ? createClient(supabaseUrl!, supabasePublishableKey!, {
         accessToken: async () => {
-          const { getValidCognitoAccessToken } = await import('./cognitoAuth');
-          return (await getValidCognitoAccessToken()) ?? null;
+          const { getValidFirebaseIdToken } = await import('./firebaseAuth');
+          return (await getValidFirebaseIdToken()) ?? null;
         },
       })
-    : createClient(supabaseUrl!, supabasePublishableKey!, {
-        auth: {
-          // PKCE prevents access tokens from ever appearing in the browser URL hash
-          flowType: 'pkce',
-          detectSessionInUrl: true,
-          persistSession: true,
-          autoRefreshToken: true,
-        },
-      })
+    : isCognitoProvider
+      ? createClient(supabaseUrl!, supabasePublishableKey!, {
+          accessToken: async () => {
+            const { getValidCognitoAccessToken } = await import('./cognitoAuth');
+            return (await getValidCognitoAccessToken()) ?? null;
+          },
+        })
+      : createClient(supabaseUrl!, supabasePublishableKey!, {
+          auth: {
+            // PKCE prevents access tokens from ever appearing in the browser URL hash
+            flowType: 'pkce',
+            detectSessionInUrl: true,
+            persistSession: true,
+            autoRefreshToken: true,
+          },
+        })
   : null;

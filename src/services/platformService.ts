@@ -1,4 +1,4 @@
-import { supabase, isSupabaseConfigured } from './supabaseClient';
+import { supabase, isSupabaseConfigured, activeAuthProvider } from './supabaseClient';
 import { EVENT_DETAILS } from '../data/hackathonData';
 import {
   ActiveSessionsSnapshot,
@@ -1334,6 +1334,20 @@ export async function signInTeamLeaderWithGoogleOAuth(): Promise<{
   try {
     sessionStorage.setItem('synora_oauth_return_view', 'team');
   } catch {}
+  if (activeAuthProvider === 'firebase') {
+    try {
+      const { signInWithFirebaseGoogle } = await import('./firebaseAuth');
+      await signInWithFirebaseGoogle();
+      return { ok: true };
+    } catch (err: unknown) {
+      const errAny = err as { code?: string; message?: string };
+      return {
+        ok: false,
+        code: errAny?.code,
+        message: errAny?.message || 'Firebase Google sign-in failed.',
+      };
+    }
+  }
   const native = isNativeAndroidApp();
   const { data, error } = await supabase.auth.signInWithOAuth({
     provider: 'google',
@@ -1411,6 +1425,13 @@ export async function signOutSupabaseAuth(scope: 'local' | 'global' = 'local'): 
   try {
     await clearMyActiveSession();
   } catch {}
+  if (activeAuthProvider === 'firebase') {
+    try {
+      const { signOutFirebase } = await import('./firebaseAuth');
+      await signOutFirebase();
+    } catch {}
+    return;
+  }
   try {
     await supabase.auth.signOut({ scope });
   } catch {}

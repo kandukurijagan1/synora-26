@@ -43,7 +43,7 @@ import {
   signInTeamLeaderWithGoogleOAuth,
   signOutSupabaseAuth,
 } from '../../services/platformService';
-import { supabase, isSupabaseConfigured } from '../../services/supabaseClient';
+import { supabase, isSupabaseConfigured, activeAuthProvider } from '../../services/supabaseClient';
 import { uploadFileToStorage } from '../../services/storageService';
 import { buildTeamCertificatesZip } from '../../utils/certificateGenerator';
 import { downloadBlobCrossPlatform, isNativeAndroidApp } from '../../utils/nativeApp';
@@ -180,10 +180,20 @@ export const TeamPortalView: React.FC<TeamPortalViewProps> = ({ onBackHome }) =>
       const gen = ++authGenRef.current;
       restoreInFlightRef.current = true;
       try {
-        const { data: sessData } = await supabase.auth.getSession();
-        if (authGenRef.current !== gen) return;
-        const userId = sessData?.session?.user?.id?.trim() || null;
-        const email = sessData?.session?.user?.email?.trim().toLowerCase() || null;
+        let userId: string | null = null;
+        let email: string | null = null;
+        if (activeAuthProvider === 'firebase') {
+          const { getCurrentFirebaseUser, checkFirebaseRedirectResult } = await import('../../services/firebaseAuth');
+          const fbUser = getCurrentFirebaseUser() ?? (await checkFirebaseRedirectResult());
+          if (authGenRef.current !== gen) return;
+          userId = fbUser?.uid?.trim() || null;
+          email = fbUser?.email?.trim().toLowerCase() || null;
+        } else {
+          const { data: sessData } = await supabase.auth.getSession();
+          if (authGenRef.current !== gen) return;
+          userId = sessData?.session?.user?.id?.trim() || null;
+          email = sessData?.session?.user?.email?.trim().toLowerCase() || null;
+        }
         if (!userId || !email) {
           clearPortalIdentityState(null);
           return;
@@ -351,31 +361,67 @@ export const TeamPortalView: React.FC<TeamPortalViewProps> = ({ onBackHome }) =>
 
     let authSub: { unsubscribe: () => void } | undefined;
     if (isSupabaseConfigured && supabase) {
-      const { data } = supabase.auth.onAuthStateChange((event, session) => {
-        if (event === 'INITIAL_SESSION' || event === 'TOKEN_REFRESHED') return;
-        if (event === 'SIGNED_OUT' || !session?.user?.email) {
-          clearPortalIdentityState(null);
-          return;
-        }
-        const nextUserId = session.user.id?.trim() || null;
-        const nextEmail = session.user.email.trim().toLowerCase();
-        const nextKey = nextUserId ? `${nextUserId}:${nextEmail}` : '';
-        if (
-          (activeUserIdRef.current && nextUserId && activeUserIdRef.current !== nextUserId) ||
-          (activeLeaderEmailRef.current && activeLeaderEmailRef.current !== nextEmail)
-        ) {
-          clearPortalIdentityState(null);
-        }
-        setGoogleEmailSignedIn(nextEmail);
-        // Skip duplicate restore when mount restore already handles the exact same session
-        if (nextKey && (inFlightRestoreKeyRef.current === nextKey || (activeUserIdRef.current === nextUserId && activeTeamIdRef.current))) {
-          return;
-        }
-        if (event === 'SIGNED_IN' || activeUserIdRef.current !== nextUserId || activeLeaderEmailRef.current !== nextEmail) {
-          void tryRestoreGoogleLeader(false);
-        }
-      });
-      authSub = data?.subscription;
+      if (activeAuthProvider === 'firebase') {
+        let unsub: (() => void) | null = null;
+        let cancelled = false;
+        void import('../../services/firebaseAuth').then(({ subscribeFirebaseAuthState }) => {
+          if (cancelled) return;
+          unsub = subscribeFirebaseAuthState((fbUser) => {
+            if (!fbUser?.email) {
+              clearPortalIdentityState(null);
+              return;
+            }
+            const nextUserId = fbUser.uid?.trim() || null;
+            const nextEmail = fbUser.email.trim().toLowerCase();
+            const nextKey = nextUserId ? `${nextUserId}:${nextEmail}` : '';
+            if (
+              (activeUserIdRef.current && nextUserId && activeUserIdRef.current !== nextUserId) ||
+              (activeLeaderEmailRef.current && activeLeaderEmailRef.current !== nextEmail)
+            ) {
+              clearPortalIdentityState(null);
+            }
+            setGoogleEmailSignedIn(nextEmail);
+            if (nextKey && (inFlightRestoreKeyRef.current === nextKey || (activeUserIdRef.current === nextUserId && activeTeamIdRef.current))) {
+              return;
+            }
+            if (activeUserIdRef.current !== nextUserId || activeLeaderEmailRef.current !== nextEmail) {
+              void tryRestoreGoogleLeader(false);
+            }
+          });
+        });
+        authSub = {
+          unsubscribe: () => {
+            cancelled = true;
+            unsub?.();
+          },
+        };
+      } else {
+        const { data } = supabase.auth.onAuthStateChange((event, session) => {
+          if (event === 'INITIAL_SESSION' || event === 'TOKEN_REFRESHED') return;
+          if (event === 'SIGNED_OUT' || !session?.user?.email) {
+            clearPortalIdentityState(null);
+            return;
+          }
+          const nextUserId = session.user.id?.trim() || null;
+          const nextEmail = session.user.email.trim().toLowerCase();
+          const nextKey = nextUserId ? `${nextUserId}:${nextEmail}` : '';
+          if (
+            (activeUserIdRef.current && nextUserId && activeUserIdRef.current !== nextUserId) ||
+            (activeLeaderEmailRef.current && activeLeaderEmailRef.current !== nextEmail)
+          ) {
+            clearPortalIdentityState(null);
+          }
+          setGoogleEmailSignedIn(nextEmail);
+          // Skip duplicate restore when mount restore already handles the exact same session
+          if (nextKey && (inFlightRestoreKeyRef.current === nextKey || (activeUserIdRef.current === nextUserId && activeTeamIdRef.current))) {
+            return;
+          }
+          if (event === 'SIGNED_IN' || activeUserIdRef.current !== nextUserId || activeLeaderEmailRef.current !== nextEmail) {
+            void tryRestoreGoogleLeader(false);
+          }
+        });
+        authSub = data?.subscription;
+      }
     }
 
     const onGlobalIdle = (evt: Event) => {
