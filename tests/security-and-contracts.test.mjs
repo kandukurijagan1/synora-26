@@ -1419,12 +1419,12 @@ test('Audit hardening: safeExternalUrl, CSV formula neutralization, tel sanitiza
   // Pass-4 audit: CSP allows Supabase private PDF iframe previews + blocks object plugins + SW never caches sw.js
   for (const cfgFile of ['index.html', 'netlify.toml', 'public/_headers']) {
     const content = readText(cfgFile);
-    assert.match(content, /frame-src 'self' https:\/\/\*\.supabase\.co blob:/);
+    assert.match(content, /frame-src 'self' https:\/\/\*\.supabase\.co https:\/\/\*\.firebaseapp\.com https:\/\/accounts\.google\.com blob:/);
     assert.match(content, /object-src 'none'/);
   }
   const swSrc = readText('public/sw.js');
   assert.match(swSrc, /url\.pathname\.endsWith\('\/sw\.js'\)/);
-  assert.match(swSrc, /crispr26-pwa-v5/);
+  assert.match(swSrc, /crispr26-pwa-v6/);
   assert.match(readText('public/_headers'), /\/sw\.js[\s\S]{0,60}no-store/);
   assert.match(readText('netlify.toml'), /for = "\/sw\.js"[\s\S]{0,80}no-store/);
 });
@@ -1571,7 +1571,7 @@ test('Migration 029 & comprehensive audit fixes lock down RLS, fee bypass, data 
   assert.match(adminFn, /Authentication required for event alerts/);
 
   const sw = readText('public/sw.js');
-  assert.match(sw, /crispr26-pwa-v5/);
+  assert.match(sw, /crispr26-pwa-v6/);
   assert.match(sw, /!ct\.includes\('text\/html'\)/);
 
   const passHtml = readText('public/pass.html');

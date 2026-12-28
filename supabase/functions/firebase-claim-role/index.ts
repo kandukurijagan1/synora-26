@@ -1,30 +1,40 @@
 import { serve } from 'https://deno.land/std@0.224.0/http/server.ts';
+import { verifyFirebaseRs256 } from '../_shared/verifyAuthJwt.ts';
 
-const CORS_HEADERS = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
-  'Access-Control-Allow-Methods': 'POST, OPTIONS',
-};
-
-const FIREBASE_JWKS_URL =
-  'https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com';
-
-interface JwkEntry {
-  kid: string;
-  kty: string;
-  n: string;
-  e: string;
+function buildAllowedOrigins(): Set<string> {
+  const set = new Set<string>([
+    'https://synorahackathon.netlify.app',
+    'https://kandukurijagan1.github.io',
+    'https://localhost',
+    'capacitor://localhost',
+  ]);
+  const configured = String(Deno.env.get('ALLOWED_ORIGIN') || '');
+  for (const raw of configured.split(',')) {
+    const clean = raw.trim().replace(/\/+$/, '');
+    if (clean && clean !== '*') set.add(clean);
+  }
+  return set;
 }
 
-let cachedJwks: { keys: JwkEntry[]; fetchedAt: number } | null = null;
+const ALLOWED_ORIGINS = buildAllowedOrigins();
 
-function b64UrlToBytes(input: string): Uint8Array {
-  const pad = '='.repeat((4 - (input.length % 4)) % 4);
-  const b64 = (input + pad).replace(/-/g, '+').replace(/_/g, '/');
-  const raw = atob(b64);
-  const out = new Uint8Array(raw.length);
-  for (let i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i);
-  return out;
+function isOriginAllowed(origin: string): boolean {
+  if (!origin) return false;
+  const clean = origin.replace(/\/+$/, '');
+  if (ALLOWED_ORIGINS.has(clean)) return true;
+  if (/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(clean)) return true;
+  return false;
+}
+
+function getCorsHeaders(req: Request): Record<string, string> {
+  const origin = (req.headers.get('origin') || '').trim();
+  const allowed = isOriginAllowed(origin) ? origin : 'https://synorahackathon.netlify.app';
+  return {
+    'Access-Control-Allow-Origin': allowed,
+    'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
+    'Access-Control-Allow-Methods': 'POST, OPTIONS',
+    Vary: 'Origin',
+  };
 }
 
 function bytesToB64Url(bytes: Uint8Array): string {
@@ -33,64 +43,18 @@ function bytesToB64Url(bytes: Uint8Array): string {
   return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
 
-function decodeJwtPart(part: string): Record<string, unknown> | null {
-  try {
-    return JSON.parse(new TextDecoder().decode(b64UrlToBytes(part))) as Record<string, unknown>;
-  } catch {
-    return null;
-  }
-}
-
-async function getFirebaseJwks(): Promise<JwkEntry[]> {
-  if (cachedJwks && Date.now() - cachedJwks.fetchedAt < 3600_000) {
-    return cachedJwks.keys;
-  }
-  const res = await fetch(FIREBASE_JWKS_URL);
-  if (!res.ok) throw new Error(`Failed to fetch Firebase JWKS: ${res.status}`);
-  const data = (await res.json()) as { keys?: JwkEntry[] };
-  const keys = Array.isArray(data.keys) ? data.keys : [];
-  cachedJwks = { keys, fetchedAt: Date.now() };
-  return keys;
-}
-
-async function verifyFirebaseIdToken(jwt: string, projectId: string): Promise<Record<string, unknown> | null> {
-  const parts = jwt.split('.');
-  if (parts.length !== 3) return null;
-  const header = decodeJwtPart(parts[0]);
-  const payload = decodeJwtPart(parts[1]);
-  if (!header || !payload) return null;
-  if (header.alg !== 'RS256' || typeof header.kid !== 'string') return null;
-
-  const expectedIssuer = `https://securetoken.google.com/${projectId}`;
-  if (payload.iss !== expectedIssuer || payload.aud !== projectId) return null;
-
-  const nowSec = Math.floor(Date.now() / 1000);
-  if (typeof payload.exp !== 'number' || payload.exp <= nowSec) return null;
-  if (typeof payload.sub !== 'string' || !payload.sub.trim()) return null;
-  if (payload.email_verified !== true) return null;
-
-  const keys = await getFirebaseJwks();
-  const jwk = keys.find((k) => k.kid === header.kid && k.kty === 'RSA');
-  if (!jwk) return null;
-
-  const key = await crypto.subtle.importKey(
-    'jwk',
-    { kty: 'RSA', n: jwk.n, e: jwk.e, alg: 'RS256', ext: true },
-    { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' },
-    false,
-    ['verify']
-  );
-
-  const ok = await crypto.subtle.verify(
-    'RSASSA-PKCS1-v1_5',
-    key,
-    b64UrlToBytes(parts[2]),
-    new TextEncoder().encode(`${parts[0]}.${parts[1]}`)
-  );
-  return ok ? payload : null;
-}
+// Per-isolate cache for Google OAuth2 access token (~50 min TTL)
+let cachedGoogleToken: { token: string; clientEmail: string; expiresAtMs: number } | null = null;
 
 async function getGoogleAccessToken(sa: { client_email: string; private_key: string }): Promise<string> {
+  if (
+    cachedGoogleToken &&
+    cachedGoogleToken.clientEmail === sa.client_email &&
+    Date.now() < cachedGoogleToken.expiresAtMs - 60_000
+  ) {
+    return cachedGoogleToken.token;
+  }
+
   const now = Math.floor(Date.now() / 1000);
   const header = bytesToB64Url(new TextEncoder().encode(JSON.stringify({ alg: 'RS256', typ: 'JWT' })));
   const claim = bytesToB64Url(
@@ -125,58 +89,51 @@ async function getGoogleAccessToken(sa: { client_email: string; private_key: str
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     body: `grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer&assertion=${encodeURIComponent(assertion)}`,
   });
-  const data = (await res.json()) as { access_token?: string };
+  const data = (await res.json()) as { access_token?: string; expires_in?: number };
   if (!res.ok || !data.access_token) throw new Error(`Google OAuth token error: ${res.status}`);
+  const ttlMs = Math.max(60, Math.min(3000, Number(data.expires_in || 3600) - 600)) * 1000;
+  cachedGoogleToken = { token: data.access_token, clientEmail: sa.client_email, expiresAtMs: Date.now() + ttlMs };
   return data.access_token;
 }
 
 serve(async (req) => {
-  if (req.method === 'OPTIONS') return new Response('ok', { headers: CORS_HEADERS });
-  if (req.method !== 'POST') {
-    return new Response(JSON.stringify({ ok: false, error: 'Method not allowed' }), {
-      status: 405,
-      headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' },
+  const cors = getCorsHeaders(req);
+  const respond = (payload: Record<string, unknown>, status = 200) =>
+    new Response(JSON.stringify(payload), {
+      status,
+      headers: { ...cors, 'Content-Type': 'application/json' },
     });
-  }
+
+  if (req.method === 'OPTIONS') return new Response('ok', { headers: cors });
+  if (req.method !== 'POST') return respond({ ok: false, error: 'Method not allowed' }, 405);
 
   try {
     const saRaw = Deno.env.get('FIREBASE_SERVICE_ACCOUNT_JSON');
-    if (!saRaw) {
-      return new Response(JSON.stringify({ ok: false, error: 'FIREBASE_SERVICE_ACCOUNT_JSON not configured' }), {
-        status: 500,
-        headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' },
-      });
-    }
+    if (!saRaw) return respond({ ok: false, error: 'FIREBASE_SERVICE_ACCOUNT_JSON not configured' }, 500);
     const sa = JSON.parse(saRaw) as { project_id: string; client_email: string; private_key: string };
+    if (!sa.project_id || !sa.client_email || !sa.private_key) {
+      return respond({ ok: false, error: 'Invalid service account configuration' }, 500);
+    }
 
     const authHeader = req.headers.get('authorization') || '';
     const token = authHeader.replace(/^Bearer\s+/i, '').trim();
-    if (!token) {
-      return new Response(JSON.stringify({ ok: false, error: 'Missing Authorization Bearer token' }), {
-        status: 401,
-        headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' },
-      });
+    if (!token) return respond({ ok: false, error: 'Missing Authorization Bearer token' }, 401);
+
+    const verified = await verifyFirebaseRs256(token, sa.project_id);
+    if (!verified) {
+      return respond({ ok: false, error: 'Invalid, expired, or unverified Firebase ID token' }, 401);
     }
 
-    const payload = await verifyFirebaseIdToken(token, sa.project_id);
-    if (!payload) {
-      return new Response(JSON.stringify({ ok: false, error: 'Invalid or unverified Firebase ID token' }), {
-        status: 401,
-        headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' },
-      });
+    // Idempotent fast path: bypass Google Identity Toolkit entirely if claim is already set
+    if (verified.claims?.role === 'authenticated') {
+      return respond({ ok: true, alreadyAssigned: true }, 200);
     }
 
-    if (payload.role === 'authenticated') {
-      return new Response(JSON.stringify({ ok: true, alreadyAssigned: true }), {
-        status: 200,
-        headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' },
-      });
-    }
-
-    const uid = String(payload.sub);
+    // Target UID comes EXCLUSIVELY from verified JWT `sub` (never from client body)
+    const uid = verified.id;
     const accessToken = await getGoogleAccessToken(sa);
 
-    // Lookup existing customAttributes so we never overwrite existing claims
+    // Lookup account status + existing customAttributes; FAIL CLOSED on lookup errors
     const lookupRes = await fetch(
       `https://identitytoolkit.googleapis.com/v1/projects/${sa.project_id}/accounts:lookup`,
       {
@@ -185,14 +142,44 @@ serve(async (req) => {
         body: JSON.stringify({ localId: [uid] }),
       }
     );
-    const lookupData = (await lookupRes.json()) as { users?: Array<{ customAttributes?: string }> };
-    let existingClaims: Record<string, unknown> = {};
-    const rawAttrs = lookupData.users?.[0]?.customAttributes;
-    if (rawAttrs) {
-      try { existingClaims = JSON.parse(rawAttrs) as Record<string, unknown>; } catch {}
+    if (!lookupRes.ok) {
+      return respond({ ok: false, error: `Identity Toolkit lookup failed: ${lookupRes.status}` }, 502);
+    }
+    const lookupData = (await lookupRes.json()) as {
+      users?: Array<{ localId?: string; disabled?: boolean; emailVerified?: boolean; customAttributes?: string }>;
+    };
+    const userRecord = lookupData.users?.[0];
+    if (!userRecord || userRecord.localId !== uid) {
+      return respond({ ok: false, error: 'Account not found' }, 404);
+    }
+    if (userRecord.disabled === true) {
+      return respond({ ok: false, error: 'Account is disabled' }, 403);
+    }
+    if (userRecord.emailVerified !== true) {
+      return respond({ ok: false, error: 'Email address is not verified' }, 403);
     }
 
-    const nextClaims = { ...existingClaims, role: 'authenticated' };
+    let existingClaims: Record<string, unknown> = {};
+    if (userRecord.customAttributes) {
+      try {
+        const parsed = JSON.parse(userRecord.customAttributes);
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          return respond({ ok: false, error: 'Malformed existing custom attributes' }, 502);
+        }
+        existingClaims = parsed as Record<string, unknown>;
+      } catch {
+        // Fail closed instead of wiping existing custom claims
+        return respond({ ok: false, error: 'Unable to parse existing custom attributes' }, 502);
+      }
+    }
+
+    if (existingClaims.role === 'authenticated') {
+      return respond({ ok: true, alreadyAssigned: true }, 200);
+    }
+
+    // Preserve any existing claims and set ONLY `role: 'authenticated'`
+    // (never grants admin/organizer/judge/coordinator/service_role).
+    const nextClaims: Record<string, unknown> = { ...existingClaims, role: 'authenticated' };
     const updateRes = await fetch(
       `https://identitytoolkit.googleapis.com/v1/projects/${sa.project_id}/accounts:update`,
       {
@@ -202,20 +189,12 @@ serve(async (req) => {
       }
     );
     if (!updateRes.ok) {
-      return new Response(JSON.stringify({ ok: false, error: `Identity Toolkit update failed: ${updateRes.status}` }), {
-        status: 502,
-        headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' },
-      });
+      return respond({ ok: false, error: `Identity Toolkit update failed: ${updateRes.status}` }, 502);
     }
 
-    return new Response(JSON.stringify({ ok: true, assigned: true }), {
-      status: 200,
-      headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' },
-    });
+    return respond({ ok: true, assigned: true }, 200);
   } catch (err) {
-    return new Response(JSON.stringify({ ok: false, error: err instanceof Error ? err.message : 'Internal error' }), {
-      status: 500,
-      headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' },
-    });
+    console.error('firebase-claim-role error:', err instanceof Error ? err.message : 'unknown');
+    return respond({ ok: false, error: 'Internal claim assignment error' }, 500);
   }
 });

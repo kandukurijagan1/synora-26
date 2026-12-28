@@ -1301,13 +1301,23 @@ export async function recordCertificateEmailed(
 // ============================================================================
 // 7. SUPABASE NATIVE AUTH HELPER (FOR STRICT RLS)
 // ============================================================================
-export async function signInWithSupabaseGoogleOAuth(): Promise<{ ok: boolean; message?: string }> {
+export async function signInWithSupabaseGoogleOAuth(): Promise<{
+  ok: boolean;
+  cancelled?: boolean;
+  code?: string;
+  message?: string;
+}> {
   if (!isSupabaseConfigured || !supabase) {
     return { ok: false, message: 'Supabase is not configured.' };
   }
   try {
     sessionStorage.setItem('synora_oauth_return_view', 'organizer');
   } catch {}
+  if (activeAuthProvider === 'firebase') {
+    const { signInWithFirebaseGoogle } = await import('./firebaseAuth');
+    const res = await signInWithFirebaseGoogle();
+    return { ok: res.ok, cancelled: res.cancelled, code: res.code, message: res.message };
+  }
   const native = isNativeAndroidApp();
   const { data, error } = await supabase.auth.signInWithOAuth({
     provider: 'google',
@@ -1324,6 +1334,7 @@ export async function signInWithSupabaseGoogleOAuth(): Promise<{ ok: boolean; me
 
 export async function signInTeamLeaderWithGoogleOAuth(): Promise<{
   ok: boolean;
+  cancelled?: boolean;
   code?: string;
   status?: number;
   message?: string;
@@ -1335,18 +1346,15 @@ export async function signInTeamLeaderWithGoogleOAuth(): Promise<{
     sessionStorage.setItem('synora_oauth_return_view', 'team');
   } catch {}
   if (activeAuthProvider === 'firebase') {
-    try {
-      const { signInWithFirebaseGoogle } = await import('./firebaseAuth');
-      await signInWithFirebaseGoogle();
-      return { ok: true };
-    } catch (err: unknown) {
-      const errAny = err as { code?: string; message?: string };
-      return {
-        ok: false,
-        code: errAny?.code,
-        message: errAny?.message || 'Firebase Google sign-in failed.',
-      };
-    }
+    const { signInWithFirebaseGoogle } = await import('./firebaseAuth');
+    const res = await signInWithFirebaseGoogle();
+    return {
+      ok: res.ok,
+      cancelled: res.cancelled,
+      code: res.code,
+      status: res.status,
+      message: res.message,
+    };
   }
   const native = isNativeAndroidApp();
   const { data, error } = await supabase.auth.signInWithOAuth({
@@ -1370,13 +1378,23 @@ export async function signInTeamLeaderWithGoogleOAuth(): Promise<{
   return { ok: true };
 }
 
-export async function signInForRegistrationWithGoogleOAuth(): Promise<{ ok: boolean; message?: string }> {
+export async function signInForRegistrationWithGoogleOAuth(): Promise<{
+  ok: boolean;
+  cancelled?: boolean;
+  code?: string;
+  message?: string;
+}> {
   if (!isSupabaseConfigured || !supabase) {
     return { ok: false, message: 'Supabase is not configured.' };
   }
   try {
     sessionStorage.setItem('synora_oauth_return_view', 'register');
   } catch {}
+  if (activeAuthProvider === 'firebase') {
+    const { signInWithFirebaseGoogle } = await import('./firebaseAuth');
+    const res = await signInWithFirebaseGoogle();
+    return { ok: res.ok, cancelled: res.cancelled, code: res.code, message: res.message };
+  }
   const native = isNativeAndroidApp();
   const { data, error } = await supabase.auth.signInWithOAuth({
     provider: 'google',
@@ -1391,13 +1409,23 @@ export async function signInForRegistrationWithGoogleOAuth(): Promise<{ ok: bool
   return { ok: true };
 }
 
-export async function signInForPassLookupWithGoogleOAuth(): Promise<{ ok: boolean; message?: string }> {
+export async function signInForPassLookupWithGoogleOAuth(): Promise<{
+  ok: boolean;
+  cancelled?: boolean;
+  code?: string;
+  message?: string;
+}> {
   if (!isSupabaseConfigured || !supabase) {
     return { ok: false, message: 'Supabase is not configured.' };
   }
   try {
     sessionStorage.setItem('synora_oauth_return_view', 'pass');
   } catch {}
+  if (activeAuthProvider === 'firebase') {
+    const { signInWithFirebaseGoogle } = await import('./firebaseAuth');
+    const res = await signInWithFirebaseGoogle();
+    return { ok: res.ok, cancelled: res.cancelled, code: res.code, message: res.message };
+  }
   const native = isNativeAndroidApp();
   const { data, error } = await supabase.auth.signInWithOAuth({
     provider: 'google',

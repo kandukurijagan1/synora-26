@@ -52,7 +52,7 @@ import {
   uploadEditModeDocViaEdge,
 } from '../../services/supabaseApi';
 import { RegistrationGateStatus, TeamTicket, TeamTicketMember } from '../../types';
-import { supabase, isSupabaseConfigured } from '../../services/supabaseClient';
+import { supabase, isSupabaseConfigured, activeAuthProvider } from '../../services/supabaseClient';
 import { soundFX } from '../../utils/audio';
 import { emitLiveStage } from '../../utils/liveStage';
 
@@ -315,7 +315,8 @@ export const RegistrationSection: React.FC<RegistrationSectionProps> = ({
       applySessionUser(data?.session);
     });
 
-    const { data: subData } = supabase.auth.onAuthStateChange((_event, session) => {
+    const { data: subData } = supabase.auth.onAuthStateChange((event, session) => {
+      if (event === 'TOKEN_REFRESHED') return;
       applySessionUser(session);
     });
 
@@ -391,7 +392,11 @@ export const RegistrationSection: React.FC<RegistrationSectionProps> = ({
     const res = await signInForRegistrationWithGoogleOAuth();
     if (!res.ok) {
       setIsStartingGoogleAuth(false);
-      setAuthError(res.message || 'Could not start Google Sign-In. Please try again.');
+      if (!res.cancelled) {
+        setAuthError(res.message || 'Could not start Google Sign-In. Please try again.');
+      }
+    } else if (activeAuthProvider === 'firebase') {
+      setIsStartingGoogleAuth(false);
     }
   };
 

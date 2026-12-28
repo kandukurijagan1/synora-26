@@ -120,8 +120,14 @@ export const DigitalPassView: React.FC<DigitalPassViewProps> = ({
       }
     };
     void checkSignedInPass();
+    const { data: sub } = supabase.auth.onAuthStateChange((event) => {
+      if (event === 'SIGNED_IN' || event === 'SIGNED_OUT') {
+        void checkSignedInPass();
+      }
+    });
     return () => {
       active = false;
+      sub?.subscription?.unsubscribe();
     };
   }, []);
 
@@ -821,7 +827,11 @@ export const DigitalPassView: React.FC<DigitalPassViewProps> = ({
                       const res = await signInForPassLookupWithGoogleOAuth();
                       if (!res.ok) {
                         setSigningInGoogle(false);
-                        setErrorMsg(res.message || 'Could not start Google sign-in.');
+                        if (!res.cancelled) {
+                          setErrorMsg(res.message || 'Could not start Google sign-in.');
+                        }
+                      } else {
+                        window.setTimeout(() => setSigningInGoogle(false), 1200);
                       }
                     }}
                     className="inline-flex items-center gap-1.5 text-emerald-300 hover:text-emerald-200 underline underline-offset-2 font-semibold cursor-pointer disabled:opacity-60"

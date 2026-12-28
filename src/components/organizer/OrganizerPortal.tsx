@@ -101,7 +101,7 @@ import {
   signInWithSupabaseGoogleOAuth,
   signOutSupabaseAuth,
 } from '../../services/platformService';
-import { supabase, isSupabaseConfigured } from '../../services/supabaseClient';
+import { supabase, isSupabaseConfigured, activeAuthProvider } from '../../services/supabaseClient';
 import { getSignedStorageUrl, StorageBucket } from '../../services/storageService';
 import type { Html5Qrcode } from 'html5-qrcode';
 import confetti from 'canvas-confetti';
@@ -445,6 +445,7 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
               setAuthError(null);
               void handleSyncSheet(false);
             } else {
+              setIsAuthenticating(false);
               setAuthError(
                 `Access Denied: Google Account "${authSession.user.email}" is not in the approved organizers list.`
               );
@@ -2009,7 +2010,12 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
                         void signInWithSupabaseGoogleOAuth().then((res) => {
                           if (!res.ok) {
                             setIsAuthenticating(false);
-                            setAuthError(res.message || 'Could not start Google Sign-In.');
+                            if (!res.cancelled) {
+                              setAuthError(res.message || 'Could not start Google Sign-In.');
+                            }
+                          } else if (activeAuthProvider === 'firebase') {
+                            // Firebase signInWithPopup completes inline; release spinner if auth listener doesn't promote
+                            window.setTimeout(() => setIsAuthenticating(false), 1200);
                           }
                         });
                       }}

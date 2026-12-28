@@ -1,4 +1,4 @@
-const CACHE_NAME = 'crispr26-pwa-v5';
+const CACHE_NAME = 'crispr26-pwa-v6';
 const STATIC_ASSETS = [
   './',
   './index.html',
@@ -29,11 +29,15 @@ self.addEventListener('fetch', (event) => {
   if (req.method !== 'GET') return;
 
   const url = new URL(req.url);
-  // Never intercept Supabase, Apps Script, or Google API requests
+  // Never intercept Supabase, Apps Script, Google API, or Firebase Auth requests
   if (
     url.hostname.includes('supabase.co') ||
     url.hostname.includes('script.google.com') ||
-    url.hostname.includes('googleapis.com')
+    url.hostname.includes('googleapis.com') ||
+    url.hostname.includes('firebaseapp.com') ||
+    url.hostname.includes('firebaseio.com') ||
+    url.hostname.includes('accounts.google.com') ||
+    url.hostname.includes('gstatic.com')
   ) {
     return;
   }
