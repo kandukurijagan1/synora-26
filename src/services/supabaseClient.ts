@@ -29,6 +29,14 @@ function wrapThirdPartyAuthProxy(client: SupabaseClient): SupabaseClient {
     getUser: async () => ({ data: { user: null }, error: null }),
     onAuthStateChange: () => ({ data: { subscription: { unsubscribe: () => {} } } }),
     signOut: async () => ({ error: null }),
+    signInWithOAuth: async () => {
+      if (isFirebaseProvider) {
+        const { signInWithFirebaseGoogle } = await import('./firebaseAuth');
+        await signInWithFirebaseGoogle();
+        return { data: { provider: 'google', url: '' }, error: null };
+      }
+      return { data: null, error: { message: 'OAuth not supported in this mode' } };
+    },
   };
   return new Proxy(client, {
     get(target, prop, receiver) {
