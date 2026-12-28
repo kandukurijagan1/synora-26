@@ -518,11 +518,15 @@ Deno.serve(async (req: Request) => {
       if (!emailLim.ok) return respond({ ok: false, message: emailLim.message }, emailLim.status || 429);
 
       const ticketCode = generateTicketCode();
+      const ticketUserId =
+        authUser?.id && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(authUser.id)
+          ? authUser.id
+          : null;
       const { data: inserted, error: insertErr } = await adminClient
         .from('support_tickets')
         .insert({
           ticket_code: ticketCode,
-          user_id: authUser?.id || null,
+          user_id: ticketUserId,
           reporter_email: reporterEmail,
           reporter_name: reporterName || 'Participant',
           team_id: teamId,
