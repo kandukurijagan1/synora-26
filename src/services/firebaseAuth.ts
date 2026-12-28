@@ -79,11 +79,52 @@ export async function checkFirebaseRedirectResult(): Promise<User | null> {
   return result?.user ?? null;
 }
 
+const claimInFlightByUid = new Map<string, Promise<void>>();
+const claimAttemptedUids = new Set<string>();
+
+async function ensureAuthenticatedRoleClaim(user: User): Promise<void> {
+  const tokenResult = await user.getIdTokenResult();
+  if (tokenResult.claims?.role === 'authenticated') return;
+  if (claimAttemptedUids.has(user.uid)) return;
+
+  const existing = claimInFlightByUid.get(user.uid);
+  if (existing) {
+    await existing;
+    return;
+  }
+
+  const supabaseUrl = String(import.meta.env?.VITE_SUPABASE_URL || '').replace(/\/+$/, '');
+  const supabaseKey = String(import.meta.env?.VITE_SUPABASE_PUBLISHABLE_KEY || '');
+  if (!supabaseUrl || !supabaseKey) return;
+
+  const promise = (async () => {
+    claimAttemptedUids.add(user.uid);
+    const idToken = await user.getIdToken();
+    const res = await fetch(`${supabaseUrl}/functions/v1/firebase-claim-role`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        apikey: supabaseKey,
+        Authorization: `Bearer ${idToken}`,
+      },
+    });
+    if (res.ok) {
+      await user.getIdToken(true);
+    }
+  })().finally(() => {
+    claimInFlightByUid.delete(user.uid);
+  });
+
+  claimInFlightByUid.set(user.uid, promise);
+  await promise;
+}
+
 export async function getValidFirebaseIdToken(forceRefresh = false): Promise<string | null> {
   const auth = getFirebaseAuthInstance();
   if (!auth) return null;
   const user = auth.currentUser;
   if (!user) return null;
+  await ensureAuthenticatedRoleClaim(user);
   return await user.getIdToken(forceRefresh);
 }
 
