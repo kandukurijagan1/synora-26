@@ -23,23 +23,43 @@ export const activeAuthProvider: 'supabase' | 'cognito' | 'firebase' = isFirebas
     ? 'cognito'
     : 'supabase';
 
+function wrapThirdPartyAuthProxy(client: SupabaseClient): SupabaseClient {
+  const noopAuth = {
+    getSession: async () => ({ data: { session: null }, error: null }),
+    getUser: async () => ({ data: { user: null }, error: null }),
+    onAuthStateChange: () => ({ data: { subscription: { unsubscribe: () => {} } } }),
+    signOut: async () => ({ error: null }),
+  };
+  return new Proxy(client, {
+    get(target, prop, receiver) {
+      if (prop === 'auth') return noopAuth;
+      const val = Reflect.get(target, prop, receiver);
+      return typeof val === 'function' ? val.bind(target) : val;
+    },
+  });
+}
+
 // Default mode ('supabase') is 100% unchanged; optional 'firebase' / 'cognito' modes route JWTs
 // through Supabase Third-Party Auth via lazy-loaded adapters (zero bundle bloat on default builds).
 export const supabase: SupabaseClient | null = isSupabaseConfigured
   ? isFirebaseProvider
-    ? createClient(supabaseUrl!, supabasePublishableKey!, {
-        accessToken: async () => {
-          const { getValidFirebaseIdToken } = await import('./firebaseAuth');
-          return (await getValidFirebaseIdToken()) ?? null;
-        },
-      })
-    : isCognitoProvider
-      ? createClient(supabaseUrl!, supabasePublishableKey!, {
+    ? wrapThirdPartyAuthProxy(
+        createClient(supabaseUrl!, supabasePublishableKey!, {
           accessToken: async () => {
-            const { getValidCognitoAccessToken } = await import('./cognitoAuth');
-            return (await getValidCognitoAccessToken()) ?? null;
+            const { getValidFirebaseIdToken } = await import('./firebaseAuth');
+            return (await getValidFirebaseIdToken()) ?? null;
           },
         })
+      )
+    : isCognitoProvider
+      ? wrapThirdPartyAuthProxy(
+          createClient(supabaseUrl!, supabasePublishableKey!, {
+            accessToken: async () => {
+              const { getValidCognitoAccessToken } = await import('./cognitoAuth');
+              return (await getValidCognitoAccessToken()) ?? null;
+            },
+          })
+        )
       : createClient(supabaseUrl!, supabasePublishableKey!, {
           auth: {
             // PKCE prevents access tokens from ever appearing in the browser URL hash
