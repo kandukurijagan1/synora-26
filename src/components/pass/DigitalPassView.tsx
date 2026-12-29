@@ -156,42 +156,29 @@ export const DigitalPassView: React.FC<DigitalPassViewProps> = ({
     if (ticket) {
       const payload = generateSelfContainedQrPayload(ticket);
 
-      // Stylized branded QR Code with neon gradients and rounded corners
+      // Simple, high-contrast black-on-white QR code for instant scanning
       const qrStyling = new QRCodeStyling({
         width: 360,
         height: 360,
         type: 'canvas',
-        data: payload,
-        image: './logo.jpg',
-        margin: 8,
+        data: ticket.registrationId || payload,
+        margin: 16,
         qrOptions: {
           typeNumber: 0,
           mode: 'Byte',
-          errorCorrectionLevel: 'Q'
-        },
-        imageOptions: {
-          hideBackgroundDots: true,
-          imageSize: 0.28,
-          margin: 4
+          errorCorrectionLevel: 'M'
         },
         dotsOptions: {
-          type: 'rounded',
-          gradient: {
-            type: 'linear',
-            rotation: 45,
-            colorStops: [
-              { offset: 0, color: '#f97316' }, // Neon Orange
-              { offset: 1, color: '#ef4444' }  // Neon Red
-            ]
-          }
+          type: 'square',
+          color: '#000000'
         },
         cornersSquareOptions: {
-          type: 'extra-rounded',
-          color: '#f59e0b' // Amber/Gold accent
+          type: 'square',
+          color: '#000000'
         },
         cornersDotOptions: {
-          type: 'dot',
-          color: '#fbbf24'
+          type: 'square',
+          color: '#000000'
         },
         backgroundOptions: {
           color: '#ffffff'
@@ -392,7 +379,7 @@ export const DigitalPassView: React.FC<DigitalPassViewProps> = ({
     // Event Title
     ctx.fillStyle = '#ffffff';
     ctx.font = '900 48px sans-serif';
-    ctx.fillText("CRISPR GENE EDITING TECHNOLOGIES '26", 80, 165);
+    ctx.fillText("SYNORA HACKATHON '27", 80, 165);
 
     // IET Sponsor Pill
     ctx.fillStyle = '#fbbf24';
@@ -402,7 +389,7 @@ export const DigitalPassView: React.FC<DigitalPassViewProps> = ({
     // Attending Badge
     ctx.fillStyle = badgeTheme === 'emerald' ? '#059669' : '#7c3aed';
     ctx.beginPath();
-    ctx.roundRect(80, 260, 420, 60, 12);
+    ctx.roundRect(80, 260, 510, 60, 12);
     ctx.fill();
 
     ctx.fillStyle = '#ffffff';
@@ -442,7 +429,7 @@ export const DigitalPassView: React.FC<DigitalPassViewProps> = ({
     ctx.fillText('🔒 Dual-Factor Security Shield Verified', 700, 480);
 
     const linkData = canvas.toDataURL('image/png');
-    void downloadDataUrlCrossPlatform(linkData, `CRISPR_26_Attending_Badge_${ticket.teamId}.png`);
+    void downloadDataUrlCrossPlatform(linkData, `SYNORA_Attending_Badge_${ticket.teamId}.png`);
   };
 
   // Download High-Resolution A4 Advanced PDF Badge & Instructions
