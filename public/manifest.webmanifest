@@ -1,19 +1,27 @@
 {
-  "id": "./",
-  "name": "CRISPR '26 — Event, Judging & Certificate Platform",
+  "id": "/?app=1",
+  "name": "CRISPR '26 — National Workshop & Portal",
   "short_name": "CRISPR '26",
-  "description": "Unified event registration, offline QR check-in, team portal, multi-judge evaluation, live stage leaderboard, and winner-badged certificates.",
-  "start_url": "./",
-  "scope": "./",
+  "description": "National Level Hands-on Workshop on CRISPR Gene Editing Technologies — Registration, Digital Pass, Team Portal, Pre-Event Login Check, and Organizer Desk.",
+  "start_url": "/?app=1",
+  "scope": "/",
   "display": "standalone",
-  "background_color": "#020617",
-  "theme_color": "#0f172a",
+  "orientation": "portrait",
+  "background_color": "#090514",
+  "theme_color": "#090514",
+  "categories": ["education", "productivity"],
   "icons": [
     {
-      "src": "./logo.jpg",
+      "src": "/logo.jpg",
       "sizes": "512x512",
       "type": "image/jpeg",
       "purpose": "any"
+    },
+    {
+      "src": "/logo.jpg",
+      "sizes": "512x512",
+      "type": "image/jpeg",
+      "purpose": "maskable"
     }
   ]
 }

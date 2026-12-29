@@ -5,10 +5,11 @@ import { EVENT_DETAILS } from '../../data/hackathonData';
 interface FooterProps {
   onOpenTerms: () => void;
   onOpenPass: () => void;
+  onOpenOnboard?: () => void;
   onOpenOrganizer?: () => void;
 }
 
-export const Footer: React.FC<FooterProps> = ({ onOpenTerms, onOpenPass, onOpenOrganizer }) => {
+export const Footer: React.FC<FooterProps> = ({ onOpenTerms, onOpenPass, onOpenOnboard, onOpenOrganizer }) => {
   return (
     <footer className="border-t border-white/10 bg-[#060211] text-gray-400 pt-10 pb-[max(5.25rem,calc(env(safe-area-inset-bottom)+4.5rem))] sm:py-12 relative z-10">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 text-center">
@@ -70,6 +71,20 @@ export const Footer: React.FC<FooterProps> = ({ onOpenTerms, onOpenPass, onOpenO
             <ShieldCheck className="w-3.5 h-3.5 text-red-400" />
             <span>Digital Pass Verification</span>
           </button>
+
+          {onOpenOnboard && (
+            <>
+              <span className="text-gray-700 hidden sm:inline">•</span>
+              <button
+                type="button"
+                onClick={onOpenOnboard}
+                className="flex items-center gap-1.5 text-cyan-300 hover:text-cyan-200 transition-colors cursor-pointer font-semibold"
+              >
+                <ShieldCheck className="w-3.5 h-3.5 text-cyan-400" />
+                <span>Pre-Event Login Check</span>
+              </button>
+            </>
+          )}
 
           {onOpenOrganizer && (
             <>

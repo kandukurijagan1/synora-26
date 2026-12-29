@@ -5064,12 +5064,32 @@ function doPost(e) {
       });
     }
 
-    // 4. ACTION: SEND / VERIFY ORGANIZER LOGIN OTP
+    // 4. ACTION: SEND / VERIFY ORGANIZER LOGIN OTP (Email OTP handled by Apps Script)
     if (action === "sendadminotp" || action === "sendotp" || action === "adminotp") {
       return handleSendAdminOtp(ss, mergedParams);
     }
     if (action === "verifyadminotp" || action === "verifyotp") {
       return handleVerifyAdminOtp(ss, mergedParams);
+    }
+    // Server-to-server session verification for Supabase Edge Function `organizer-otp-exchange`
+    // (POST only so session tokens never appear in URLs or access logs)
+    if (action === "verifyadminsession") {
+      var otpSess = getAuthenticatedSession(mergedParams);
+      if (!otpSess || !otpSess.email || STAFF_ROLES.indexOf(String(otpSess.role || "").toLowerCase()) === -1) {
+        return createJsonResponse({
+          status: "unauthorized",
+          message: "Invalid or expired organizer OTP session."
+        });
+      }
+      return createJsonResponse({
+        status: "success",
+        session: {
+          email: String(otpSess.email).trim().toLowerCase(),
+          role: String(otpSess.role).trim().toLowerCase(),
+          name: String(otpSess.name || "Authorized Organizer").trim(),
+          expiresAt: otpSess.expiresAt
+        }
+      });
     }
 
     // 5. ACTION: AUTO-REPAIR SHEET COLUMNS (Protected: Admin only)

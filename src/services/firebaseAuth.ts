@@ -28,6 +28,7 @@ import {
   GoogleAuthProvider,
   signInWithPopup,
   signInWithRedirect,
+  signInWithCustomToken,
   getRedirectResult,
   onIdTokenChanged,
   signOut,
@@ -337,6 +338,45 @@ export async function signInWithFirebaseGoogle(): Promise<FirebaseSignInResult> 
   }
 
   return { ok: true, user: signedInUser };
+}
+
+/**
+ * Completes Apps Script Organizer Email OTP by exchanging a server-issued
+ * Firebase Custom Token (minted strictly after `organizer-otp-exchange` verifies
+ * the Apps Script OTP session AND live `public.organizer_access` membership).
+ */
+export async function signInWithFirebaseCustomToken(customToken: string): Promise<FirebaseSignInResult> {
+  const auth = getFirebaseAuthInstance();
+  if (!auth) {
+    return { ok: false, code: 'UNAUTHENTICATED', message: 'Firebase Auth is not configured.' };
+  }
+  await waitForAuthReady(auth);
+  try {
+    const result = await signInWithCustomToken(auth, customToken);
+    const user = result.user;
+    if (!user.emailVerified) {
+      await user.reload().catch(() => {});
+    }
+    const tokenResult = await user.getIdTokenResult(true);
+    if (tokenResult.claims?.role !== 'authenticated') {
+      const claimOk = await ensureAuthenticatedRoleClaim(user);
+      if (!claimOk) {
+        return {
+          ok: false,
+          code: 'CLAIM_ROLE_FAILED',
+          message: 'OTP verified, but could not activate your authenticated session. Please try again.',
+        };
+      }
+    }
+    return { ok: true, user };
+  } catch (err: unknown) {
+    const errAny = err as { code?: string; message?: string };
+    return {
+      ok: false,
+      code: String(errAny?.code || 'CUSTOM_TOKEN_ERROR'),
+      message: String(errAny?.message || 'Could not complete OTP sign-in session.'),
+    };
+  }
 }
 
 export async function checkFirebaseRedirectResult(): Promise<User | null> {

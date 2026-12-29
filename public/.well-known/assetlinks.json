@@ -1,0 +1,12 @@
+[
+  {
+    "relation": ["delegate_permission/common.handle_all_urls"],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "com.simats.crispr26",
+      "sha256_cert_fingerprints": [
+        "D9:56:BF:5E:F4:81:1D:E1:19:C6:2F:C9:DE:E4:77:37:71:39:F6:6D:8D:9C:26:78:2F:BC:E9:44:3E:B7:83:61"
+      ]
+    }
+  }
+]

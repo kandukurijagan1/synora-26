@@ -10,7 +10,7 @@
  *   always be enforced server-side (RLS policies / Edge Function JWT / Apps Script middleware).
  */
 
-import { supabase, isSupabaseConfigured } from '../services/supabaseClient';
+import { supabase, isSupabaseConfigured, activeAuthProvider } from '../services/supabaseClient';
 
 const SESSION_STORAGE_KEY = 'synora_organizer_sec_token_v2';
 const AUDIT_LOG_KEY = 'synora_organizer_audit_log_v2';
@@ -414,15 +414,23 @@ export async function sendOtpToAuthorizedEmail(
   scriptUrl: string
 ): Promise<{ success: boolean; message: string }> {
   const clean = email.trim().toLowerCase();
-  const match = checkEmailAuthorization(clean);
-  if (!match) {
+  if (!clean || !clean.includes('@')) {
     return {
       success: false,
-      message: 'Access Denied: email is not registered in the Authorized Organizer Directory.',
+      message: 'Please enter a valid organizer email address.',
+    };
+  }
+  if (!scriptUrl) {
+    return {
+      success: false,
+      message: 'Email verification server URL is not configured.',
     };
   }
 
-  logAuditEvent('OTP_REQUEST', `Requested server-side OTP for ${clean}`, 'SUCCESS', match.name, match.roleTitle);
+  // Always delegate authorization check strictly to the backend Apps Script endpoint.
+  // Never pre-block non-primary organizers against an empty signed-out localStorage cache
+  // (which previously broke OTP for ALL coordinators, judges, reception, and verifiers!).
+  logAuditEvent('OTP_REQUEST', `Requested server-side OTP for ${clean}`, 'SUCCESS', clean, 'Pending Verification');
 
   try {
     const res = await fetch(scriptUrl, {
@@ -431,31 +439,37 @@ export async function sendOtpToAuthorizedEmail(
       body: JSON.stringify({
         action: 'sendadminotp',
         email: clean,
-        name: match.name,
+        name: clean.split('@')[0],
       }),
     });
     const data = await res.json();
     if (data && data.status === 'success') {
       return {
         success: true,
-        message: 'Security Code dispatched by server! Check your authorized Gmail inbox.',
+        message:
+          data.message ||
+          'If this email is authorized, a 6-digit security code has been sent to your Gmail inbox.',
       };
     }
     return {
       success: false,
-      message: data?.message || 'Failed to dispatch Security Code via server.',
+      message: data?.message || 'Failed to dispatch Security Code via Apps Script.',
     };
   } catch {
     return {
       success: false,
-      message: 'Network error contacting verification server. Please try again.',
+      message: 'Network error contacting Apps Script verification server. Please try again.',
     };
   }
 }
 
 /**
- * Server-side OTP Verification (SEC-005 Fix):
- * Verifies the 6-digit code strictly against the server's hashed OTP store and receives a real session token.
+ * Server-side OTP Verification (Apps Script `verifyadminotp` + real JWT exchange):
+ * 1. Verifies the 6-digit code strictly against Apps Script's hashed OTP store.
+ * 2. In Firebase mode, exchanges the Apps Script `SES-...` token via `organizer-otp-exchange`
+ *    for a real Firebase Custom Token verified against live `public.organizer_access` — so ALL
+ *    Supabase RLS reads/writes work identically to Google Sign-In (never falls back to a fake
+ *    client session!).
  */
 export async function verifyEmailOtp(
   email: string,
@@ -485,6 +499,49 @@ export async function verifyEmailOtp(
     });
     const data = await res.json();
     if (data && data.status === 'success' && data.token) {
+      // Firebase Third-Party Auth mode: exchange Apps Script session for a REAL Firebase JWT
+      // verified server-side against live `public.organizer_access` (fail closed!).
+      if (isSupabaseConfigured && activeAuthProvider === 'firebase') {
+        const supabaseUrl = String(import.meta.env?.VITE_SUPABASE_URL || '').trim().replace(/\/+$/, '');
+        const supabaseKey = String(import.meta.env?.VITE_SUPABASE_PUBLISHABLE_KEY || '').trim();
+        if (!supabaseUrl || !supabaseKey) {
+          return { success: false, error: 'Supabase endpoint is not configured for OTP session exchange.' };
+        }
+        const exRes = await fetch(`${supabaseUrl}/functions/v1/organizer-otp-exchange`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', apikey: supabaseKey },
+          body: JSON.stringify({ sessionToken: data.token }),
+        });
+        const exData = (await exRes.json().catch(() => ({}))) as {
+          ok?: boolean;
+          customToken?: string;
+          error?: string;
+        };
+        if (!exRes.ok || !exData.ok || !exData.customToken) {
+          logAuditEvent('FAILED_LOGIN', `OTP session exchange rejected for ${clean}`, 'ALERT', clean, 'Unverified');
+          return {
+            success: false,
+            error:
+              exData.error ||
+              'OTP verified by Apps Script, but could not establish your database session. Contact the Chief Organizer.',
+          };
+        }
+        const { signInWithFirebaseCustomToken } = await import('../services/firebaseAuth');
+        const fbRes = await signInWithFirebaseCustomToken(exData.customToken);
+        if (!fbRes.ok) {
+          return { success: false, error: fbRes.message || 'Could not establish Firebase session after OTP.' };
+        }
+        const sbSession = await restoreSupabaseOrganizerSession();
+        if (!sbSession) {
+          return {
+            success: false,
+            error: 'Access denied: your account is not active in Organizer Access Control.',
+          };
+        }
+        resetFailedAttempts();
+        return { success: true, session: sbSession };
+      }
+
       resetFailedAttempts();
       return authenticateAuthorizedEmail(
         data.session?.email || clean,
@@ -570,8 +627,15 @@ export async function validateActiveSession(): Promise<OrganizerSession | null> 
     if (!raw) return null;
 
     const session: OrganizerSession = JSON.parse(raw);
-    // Fail closed if a Supabase-backed session is no longer verified server-side (e.g. revoked or signed out)
-    if (isSupabaseConfigured && (session.authProvider === 'supabase' || !session.token)) {
+    // Fail closed if NO live Supabase/Firebase JWT backs this session when Supabase is configured.
+    // Closes the DevTools sessionStorage spoofing vector completely (cannot even open empty UI shell!).
+    if (
+      isSupabaseConfigured &&
+      (session.authProvider === 'supabase' ||
+        session.authProvider === 'oauth_ui' ||
+        session.authProvider === 'apps_script' ||
+        !session.token)
+    ) {
       terminateSession('Server-verified session expired or revoked.');
       return null;
     }

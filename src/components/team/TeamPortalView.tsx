@@ -53,6 +53,7 @@ import { TeamFeedbackCard } from './TeamFeedbackCard';
 
 interface TeamPortalViewProps {
   onBackHome: () => void;
+  onOpenOnboard?: () => void;
 }
 
 const TEAM_PORTAL_SESSION_KEY = 'synora_team_portal_session_v1';
@@ -72,7 +73,7 @@ function saveTeamSession(ticket: TeamTicket | null): void {
   } catch {}
 }
 
-export const TeamPortalView: React.FC<TeamPortalViewProps> = ({ onBackHome }) => {
+export const TeamPortalView: React.FC<TeamPortalViewProps> = ({ onBackHome, onOpenOnboard }) => {
   const [googleEmailSignedIn, setGoogleEmailSignedIn] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -910,14 +911,26 @@ export const TeamPortalView: React.FC<TeamPortalViewProps> = ({ onBackHome }) =>
                 The organizer has temporarily hidden the Team Portal. It will appear in the navigation bar once released.
               </p>
             </div>
-            <button
-              type="button"
-              onClick={onBackHome}
-              className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-white text-xs font-semibold border border-slate-700"
-            >
-              <ArrowLeft className="w-4 h-4" />
-              Return to Home
-            </button>
+            <div className="flex flex-wrap items-center justify-center gap-3">
+              <button
+                type="button"
+                onClick={() => {
+                  if (onOpenOnboard) onOpenOnboard();
+                  else window.location.hash = '#onboard';
+                }}
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 text-xs font-bold cursor-pointer"
+              >
+                Verify Leader Login for Event Day
+              </button>
+              <button
+                type="button"
+                onClick={onBackHome}
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-white text-xs font-semibold border border-slate-700"
+              >
+                <ArrowLeft className="w-4 h-4" />
+                Return to Home
+              </button>
+            </div>
           </div>
         ) : !ticket ? (
           <div className="bg-slate-900/80 border border-cyan-500/30 rounded-2xl p-6 sm:p-8 space-y-5">

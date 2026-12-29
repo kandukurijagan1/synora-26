@@ -1,15 +1,16 @@
-const CACHE_NAME = 'crispr26-pwa-v6';
+const CACHE_NAME = 'crispr26-pwa-v7';
 const STATIC_ASSETS = [
-  './',
-  './index.html',
-  './logo.jpg',
-  './manifest.webmanifest',
+  '/',
+  '/index.html',
+  '/logo.jpg',
+  '/manifest.webmanifest',
 ];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
     caches.open(CACHE_NAME).then((cache) => cache.addAll(STATIC_ASSETS)).catch(() => {})
   );
+  // Activate immediately so website updates reach TWA/APK & PWA users without stale bundles
   self.skipWaiting();
 });
 
@@ -22,6 +23,12 @@ self.addEventListener('activate', (event) => {
       )
       .then(() => self.clients.claim())
   );
+});
+
+self.addEventListener('message', (event) => {
+  if (event.data && event.data.type === 'SKIP_WAITING') {
+    self.skipWaiting();
+  }
 });
 
 self.addEventListener('fetch', (event) => {
@@ -42,35 +49,37 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Never cache-first the service worker, HTML shells, or manifest (prevents stale deploys)
+  // Never cache-first SW, HTML shells, manifest, version.json, or Digital Asset Links
   if (
+    url.pathname.startsWith('/.well-known/') ||
     url.pathname.endsWith('/sw.js') ||
     url.pathname.endsWith('/index.html') ||
     url.pathname.endsWith('/pass.html') ||
-    url.pathname.endsWith('/manifest.webmanifest')
+    url.pathname.endsWith('/manifest.webmanifest') ||
+    url.pathname.endsWith('/version.json')
   ) {
     return;
   }
 
-  // Network-first for HTML navigation, never cache error pages
+  // Network-first for HTML navigation, falling back to cached app shell when offline
   if (req.mode === 'navigate') {
     event.respondWith(
       fetch(req)
         .then((res) => {
           if (res.ok && res.type === 'basic') {
             const clone = res.clone();
-            caches.open(CACHE_NAME).then((c) => c.put(req, clone)).catch(() => {});
+            caches.open(CACHE_NAME).then((c) => c.put('/index.html', clone)).catch(() => {});
           }
           return res;
         })
-        .catch(() => caches.match('./index.html'))
+        .catch(() => caches.match('/index.html').then((m) => m || caches.match('./index.html')))
     );
     return;
   }
 
   if (url.origin === self.location.origin) {
     const isHashedBundle = url.pathname.includes('/assets/');
-    // Stale-while-revalidate for non-hashed assets (payment QRs, logo, template) so updates reach returning users
+    // Stale-while-revalidate for non-hashed assets (payment QRs, logo, template)
     if (!isHashedBundle) {
       event.respondWith(
         caches.match(req).then((cached) => {

@@ -43,8 +43,45 @@ function bytesToB64Url(bytes: Uint8Array): string {
   return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
 
-// Per-isolate cache for Google OAuth2 access token (~50 min TTL)
+  // Per-isolate cache for Google OAuth2 access token (~50 min TTL)
 let cachedGoogleToken: { token: string; clientEmail: string; expiresAtMs: number } | null = null;
+
+async function recordOnboardingTelemetry(
+  email: string,
+  authSub: string,
+  status: 'completed' | 'failed',
+  sanitizedError: string | null = null
+): Promise<void> {
+  try {
+    const supabaseUrl = String(Deno.env.get('SUPABASE_URL') || '').trim().replace(/\/+$/, '');
+    const serviceKey = String(Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') || '').trim();
+    if (!supabaseUrl || !serviceKey || !email) return;
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 3000);
+    try {
+      await fetch(`${supabaseUrl}/rest/v1/rpc/record_auth_onboarding_server`, {
+        method: 'POST',
+        signal: ctrl.signal,
+        headers: {
+          'Content-Type': 'application/json',
+          apikey: serviceKey,
+          Authorization: `Bearer ${serviceKey}`,
+        },
+        body: JSON.stringify({
+          p_email: email,
+          p_auth_sub: authSub,
+          p_provider: 'firebase',
+          p_status: status,
+          p_error: sanitizedError ? sanitizedError.slice(0, 240) : null,
+        }),
+      });
+    } finally {
+      clearTimeout(timer);
+    }
+  } catch {
+    // Telemetry write is best-effort; never fail authentication on a logging hiccup
+  }
+}
 
 async function getGoogleAccessToken(sa: { client_email: string; private_key: string }): Promise<string> {
   if (
@@ -143,6 +180,7 @@ serve(async (req) => {
       }
     );
     if (!lookupRes.ok) {
+      await recordOnboardingTelemetry(verified.email, uid, 'failed', `lookup_failed_${lookupRes.status}`);
       return respond({ ok: false, error: `Identity Toolkit lookup failed: ${lookupRes.status}` }, 502);
     }
     const lookupData = (await lookupRes.json()) as {
@@ -150,12 +188,15 @@ serve(async (req) => {
     };
     const userRecord = lookupData.users?.[0];
     if (!userRecord || userRecord.localId !== uid) {
+      await recordOnboardingTelemetry(verified.email, uid, 'failed', 'account_not_found');
       return respond({ ok: false, error: 'Account not found' }, 404);
     }
     if (userRecord.disabled === true) {
+      await recordOnboardingTelemetry(verified.email, uid, 'failed', 'account_disabled');
       return respond({ ok: false, error: 'Account is disabled' }, 403);
     }
     if (userRecord.emailVerified !== true) {
+      await recordOnboardingTelemetry(verified.email, uid, 'failed', 'email_not_verified');
       return respond({ ok: false, error: 'Email address is not verified' }, 403);
     }
 
@@ -164,16 +205,19 @@ serve(async (req) => {
       try {
         const parsed = JSON.parse(userRecord.customAttributes);
         if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          await recordOnboardingTelemetry(verified.email, uid, 'failed', 'malformed_custom_attributes');
           return respond({ ok: false, error: 'Malformed existing custom attributes' }, 502);
         }
         existingClaims = parsed as Record<string, unknown>;
       } catch {
         // Fail closed instead of wiping existing custom claims
+        await recordOnboardingTelemetry(verified.email, uid, 'failed', 'unparseable_custom_attributes');
         return respond({ ok: false, error: 'Unable to parse existing custom attributes' }, 502);
       }
     }
 
     if (existingClaims.role === 'authenticated') {
+      await recordOnboardingTelemetry(verified.email, uid, 'completed', null);
       return respond({ ok: true, alreadyAssigned: true }, 200);
     }
 
@@ -189,9 +233,17 @@ serve(async (req) => {
       }
     );
     if (!updateRes.ok) {
+      let errCode = `update_failed_${updateRes.status}`;
+      try {
+        const errBody = (await updateRes.json()) as { error?: { message?: string } };
+        const rawCode = String(errBody?.error?.message || '').replace(/[^A-Za-z0-9_.: -]/g, '').slice(0, 120);
+        if (rawCode) errCode = `${errCode}_${rawCode}`;
+      } catch {}
+      await recordOnboardingTelemetry(verified.email, uid, 'failed', errCode);
       return respond({ ok: false, error: `Identity Toolkit update failed: ${updateRes.status}` }, 502);
     }
 
+    await recordOnboardingTelemetry(verified.email, uid, 'completed', null);
     return respond({ ok: true, assigned: true }, 200);
   } catch (err) {
     console.error('firebase-claim-role error:', err instanceof Error ? err.message : 'unknown');

@@ -2,6 +2,8 @@ import { supabase, isSupabaseConfigured, activeAuthProvider } from './supabaseCl
 import { EVENT_DETAILS } from '../data/hackathonData';
 import {
   ActiveSessionsSnapshot,
+  AuthOnboardingReadinessSnapshot,
+  AuthOnboardingStatus,
   EventConfig,
   JudgingRubricItem,
   LiveStageMeta,
@@ -2357,5 +2359,187 @@ export async function requeueFailedBackgroundJobs(
     return { ok: Boolean(d.ok), requeued: Number(d.requeued || 0), message: d.message ? String(d.message) : undefined };
   } catch (err: any) {
     return { ok: false, requeued: 0, message: err?.message || 'Requeue failed.' };
+  }
+}
+
+export async function signInForOnboardingWithGoogleOAuth(): Promise<{
+  ok: boolean;
+  cancelled?: boolean;
+  code?: string;
+  status?: number;
+  message?: string;
+}> {
+  if (!isSupabaseConfigured || !supabase) {
+    return { ok: false, code: 'UNAUTHENTICATED', message: 'Supabase is not configured.' };
+  }
+  try {
+    sessionStorage.setItem('synora_oauth_return_view', 'onboard');
+  } catch {}
+  if (activeAuthProvider === 'firebase') {
+    const { signInWithFirebaseGoogle } = await import('./firebaseAuth');
+    const res = await signInWithFirebaseGoogle();
+    return {
+      ok: res.ok,
+      cancelled: res.cancelled,
+      code: res.code,
+      status: res.status,
+      message: res.message,
+    };
+  }
+  const native = isNativeAndroidApp();
+  const redirectTo = native
+    ? getOAuthRedirectUrl('team')
+    : `${window.location.origin}${window.location.pathname}?onboard=1`;
+  const { data, error } = await supabase.auth.signInWithOAuth({
+    provider: 'google',
+    options: {
+      redirectTo,
+      queryParams: { prompt: 'select_account' },
+      skipBrowserRedirect: native,
+    },
+  });
+  if (error) {
+    const errAny = error as { status?: number; code?: string; message?: string };
+    return {
+      ok: false,
+      code: errAny.code,
+      status: errAny.status,
+      message: error.message,
+    };
+  }
+  await launchNativeOAuthIfNeeded(data?.url);
+  return { ok: true };
+}
+
+export async function confirmMyAuthOnboarding(): Promise<{
+  ok: boolean;
+  code?: string;
+  status?: AuthOnboardingStatus;
+  provider?: string;
+  email?: string;
+  teamId?: string;
+  teamName?: string;
+  team?: {
+    teamId: string;
+    teamName: string;
+    track: string;
+    checkedIn: boolean;
+    onboardedAt: string | null;
+  };
+  message: string;
+}> {
+  if (!isSupabaseConfigured || !supabase) {
+    return { ok: false, code: 'UNAUTHENTICATED', message: 'Supabase is not configured.' };
+  }
+  try {
+    const { data, error } = await supabase.rpc('confirm_my_auth_onboarding');
+    if (error || !data || typeof data !== 'object') {
+      return {
+        ok: false,
+        code: error?.code || 'RPC_ERROR',
+        message: error?.message || 'Could not verify pre-event login status.',
+      };
+    }
+    const d = data as Record<string, any>;
+    const identity = d.identity as Record<string, any> | undefined;
+    const team = d.team as Record<string, any> | undefined;
+    return {
+      ok: Boolean(d.ok),
+      code: d.code ? String(d.code) : undefined,
+      status: d.status ? (String(d.status) as AuthOnboardingStatus) : undefined,
+      provider: d.provider ? String(d.provider) : undefined,
+      email: identity?.email ? String(identity.email) : d.email ? String(d.email) : undefined,
+      teamId: d.teamId ? String(d.teamId) : undefined,
+      teamName: d.teamName ? String(d.teamName) : undefined,
+      team: team
+        ? {
+            teamId: String(team.teamId || ''),
+            teamName: String(team.teamName || ''),
+            track: String(team.track || ''),
+            checkedIn: Boolean(team.checkedIn),
+            onboardedAt: team.onboardedAt ? String(team.onboardedAt) : null,
+          }
+        : undefined,
+      message: String(d.message || ''),
+    };
+  } catch (err: any) {
+    return {
+      ok: false,
+      code: 'NETWORK_ERROR',
+      message: err?.message || 'Network error while verifying pre-event login.',
+    };
+  }
+}
+
+export async function fetchAuthOnboardingReadiness(
+  status: 'all' | AuthOnboardingStatus = 'all',
+  search = '',
+  limit = 250,
+  offset = 0
+): Promise<AuthOnboardingReadinessSnapshot> {
+  const empty: AuthOnboardingReadinessSnapshot = {
+    ok: false,
+    summary: {
+      totalTeams: 0,
+      completedCount: 0,
+      pendingCount: 0,
+      failedCount: 0,
+      firebaseCompletedCount: 0,
+      checkedInCount: 0,
+      completionRatePct: 0,
+    },
+    problemStatements: { activeCount: 0, activeSlots: 0 },
+    totalFiltered: 0,
+    teams: [],
+  };
+  if (!isSupabaseConfigured || !supabase) {
+    return { ...empty, message: 'Supabase is not configured.' };
+  }
+  try {
+    const { data, error } = await supabase.rpc('get_auth_onboarding_readiness', {
+      p_status: status,
+      p_search: search,
+      p_limit: limit,
+      p_offset: offset,
+    });
+    if (error) {
+      const msg = error.message || '';
+      const missing = error.code === 'PGRST202' || /could not find the function/i.test(msg);
+      return {
+        ...empty,
+        missingMigration: missing,
+        message: missing ? 'Migration 041 is not applied yet.' : msg,
+      };
+    }
+    if (!data || typeof data !== 'object') {
+      return { ...empty, message: 'Invalid response from readiness RPC.' };
+    }
+    const d = data as Record<string, any>;
+    if (!d.ok) {
+      return { ...empty, code: d.code ? String(d.code) : undefined, message: String(d.message || 'Access denied.') };
+    }
+    const s = (d.summary || {}) as Record<string, any>;
+    const ps = (d.problemStatements || {}) as Record<string, any>;
+    return {
+      ok: true,
+      checkedAt: d.checkedAt ? String(d.checkedAt) : undefined,
+      summary: {
+        totalTeams: Number(s.totalTeams || 0),
+        completedCount: Number(s.completedCount || 0),
+        pendingCount: Number(s.pendingCount || 0),
+        failedCount: Number(s.failedCount || 0),
+        firebaseCompletedCount: Number(s.firebaseCompletedCount || 0),
+        checkedInCount: Number(s.checkedInCount || 0),
+        completionRatePct: Number(s.completionRatePct || 0),
+      },
+      problemStatements: {
+        activeCount: Number(ps.activeCount || 0),
+        activeSlots: Number(ps.activeSlots || 0),
+      },
+      totalFiltered: Number(d.totalFiltered || 0),
+      teams: Array.isArray(d.teams) ? d.teams : [],
+    };
+  } catch (err: any) {
+    return { ...empty, message: err?.message || 'Failed to load auth readiness status.' };
   }
 }

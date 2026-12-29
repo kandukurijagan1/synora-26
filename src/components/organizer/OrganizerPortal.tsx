@@ -54,6 +54,7 @@ const RegistrationsHub = React.lazy(() => import('./RegistrationsHub').then((m) 
 const SubmissionsHub = React.lazy(() => import('./SubmissionsHub').then((m) => ({ default: m.SubmissionsHub })));
 const ProblemStatementTrackerPanel = React.lazy(() => import('./ProblemStatementTrackerPanel').then((m) => ({ default: m.ProblemStatementTrackerPanel })));
 const AccessManager = React.lazy(() => import('./AccessManager').then((m) => ({ default: m.AccessManager })));
+const AuthReadinessPanel = React.lazy(() => import('./AuthReadinessPanel').then((m) => ({ default: m.AuthReadinessPanel })));
 const FeedbackAnalyticsPanel = React.lazy(() => import('./FeedbackAnalyticsPanel').then((m) => ({ default: m.FeedbackAnalyticsPanel })));
 const CertificateHub = React.lazy(() => import('./CertificateHub').then((m) => ({ default: m.CertificateHub })));
 const OrganizerAnalyticsHub = React.lazy(() => import('./OrganizerAnalyticsHub').then((m) => ({ default: m.OrganizerAnalyticsHub })));
@@ -110,7 +111,6 @@ import { decodeQrFromImageFile } from '../../utils/qrDecoder';
 import {
   sendOtpToAuthorizedEmail,
   verifyEmailOtp,
-  checkEmailAuthorization,
   getAllAuthorizedOrganizers,
   addAuthorizedOrganizer,
   removeAuthorizedOrganizer,
@@ -198,7 +198,7 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
   // Live Attendance Data
   const [teams, setTeams] = useState<TeamTicket[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
-  const [activeTab, setActiveTab] = useState<'all' | 'registrations' | 'present' | 'pending' | 'student' | 'faculty' | 'ps_tracker' | 'submissions' | 'judging' | 'certificates' | 'analytics' | 'inbox' | 'feedback' | 'access' | 'live' | 'setup'>('all');
+  const [activeTab, setActiveTab] = useState<'all' | 'registrations' | 'present' | 'pending' | 'student' | 'faculty' | 'ps_tracker' | 'submissions' | 'judging' | 'certificates' | 'analytics' | 'inbox' | 'feedback' | 'access' | 'auth_readiness' | 'live' | 'setup'>('all');
   const [liveBadge, setLiveBadge] = useState<{ total: number; paymentRisk: number }>({ total: 0, paymentRisk: 0 });
   const [inboxBadge, setInboxBadge] = useState<{ open: number; urgent: number }>({ open: 0, urgent: 0 });
   const [syncQueueStats, setSyncQueueStats] = useState<RegistrationSyncQueueStats | null>(null);
@@ -926,19 +926,16 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
       setIsHumanVerified(true);
     }
 
-    await syncAccessListToLocalSecurity();
-    const authCheck = checkEmailAuthorization(cleanEmail);
-    if (!authCheck) {
-      soundFX.playClick();
-      setAuthError('Access denied. Please use an authorized organizer email address.');
-      return;
-    }
-
     setIsSendingOtp(true);
     setAuthError(null);
-    setOtpFeedback(null);
+    const keepExistingPrompt = Boolean(otpFeedback);
+    if (!keepExistingPrompt) {
+      setOtpFeedback(null);
+    }
     soundFX.playClick();
 
+    // Always delegate authorization strictly to the server-side Apps Script `sendadminotp`
+    // handler (never pre-block non-primary organizers against signed-out localStorage cache).
     try {
       const res = await sendOtpToAuthorizedEmail(cleanEmail, SynoraApi.getScriptUrl());
       if (res.success) {
@@ -2173,8 +2170,7 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
                         )}
 
                         <button
-                          type="button"
-                          onClick={handleSendOtp}
+                          type="submit"
                           disabled={lockoutTimer > 0 || isSendingOtp}
                           className="w-full py-3 rounded-xl font-bold text-sm bg-gradient-to-r from-red-600 via-orange-600 to-red-600 hover:from-red-500 hover:to-red-500 text-white shadow-[0_0_20px_rgba(239,68,68,0.4)] disabled:opacity-50 transition cursor-pointer flex items-center justify-center gap-2"
                         >
@@ -2773,6 +2769,20 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
                     </button>
                   )}
 
+                  {(isChiefAdmin || effectiveRole === 'coordinator') && (
+                    <button
+                      type="button"
+                      onClick={() => { setActiveTab('auth_readiness'); soundFX.playClick(); }}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer ${
+                        activeTab === 'auth_readiness'
+                          ? 'bg-emerald-500/20 text-emerald-200 border border-emerald-400/50'
+                          : 'bg-stone-800/80 text-stone-400 hover:text-white border border-stone-700'
+                      }`}
+                    >
+                      🎯 Auth Readiness
+                    </button>
+                  )}
+
                   {isChiefAdmin && (
                     <>
                       <button
@@ -2931,7 +2941,9 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
                             ? 'Analytics & Live Broadcasts'
                             : activeTab === 'access'
                               ? 'Access Control & Team Locks'
-                              : activeTab === 'ps_tracker'
+                              : activeTab === 'auth_readiness'
+                                ? 'Pre-Event Auth Onboarding Readiness'
+                                : activeTab === 'ps_tracker'
                                 ? 'Problem Statement Lock Tracker'
                                 : activeTab === 'feedback'
                                   ? 'Event & Website Feedback Tracker'
@@ -2971,7 +2983,7 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
                       {selectedTeamIds.length} Selected
                     </span>
                   )}
-                  {activeTab !== 'live' && activeTab !== 'setup' && activeTab !== 'access' && activeTab !== 'analytics' && (
+                  {activeTab !== 'live' && activeTab !== 'setup' && activeTab !== 'access' && activeTab !== 'auth_readiness' && activeTab !== 'analytics' && (
                     <span>
                       Showing {filteredTeams.length} of {totalRegisteredTeams} Teams
                     </span>
@@ -3139,6 +3151,12 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
                       setIsDetailModalOpen(true);
                     }}
                   />
+                </div>
+              )}
+
+              {activeTab === 'auth_readiness' && (isChiefAdmin || effectiveRole === 'coordinator') && (
+                <div className="mb-6">
+                  <AuthReadinessPanel currentUserEmail={session?.email || ''} />
                 </div>
               )}
 

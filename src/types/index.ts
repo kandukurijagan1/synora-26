@@ -427,3 +427,45 @@ export interface SupportTicket {
   updatedAt: string;
 }
 
+export type AuthOnboardingStatus = 'pending' | 'completed' | 'failed';
+
+export interface AuthOnboardingSummary {
+  totalTeams: number;
+  completedCount: number;
+  pendingCount: number;
+  failedCount: number;
+  firebaseCompletedCount: number;
+  checkedInCount: number;
+  completionRatePct: number;
+}
+
+export interface AuthOnboardingTeamRow {
+  teamId: string;
+  teamName: string;
+  leaderName: string;
+  leaderEmail: string;
+  checkedIn: boolean;
+  status: AuthOnboardingStatus;
+  provider?: string | null;
+  attemptCount: number;
+  lastError?: string | null;
+  lastAttemptAt?: string | null;
+  onboardedAt?: string | null;
+}
+
+export interface AuthOnboardingReadinessSnapshot {
+  ok: boolean;
+  code?: string;
+  message?: string;
+  checkedAt?: string;
+  missingMigration?: boolean;
+  summary: AuthOnboardingSummary;
+  problemStatements: {
+    activeCount: number;
+    activeSlots: number;
+  };
+  totalFiltered: number;
+  teams: AuthOnboardingTeamRow[];
+}
+
+

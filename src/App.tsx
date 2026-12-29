@@ -41,6 +41,12 @@ import { recordLoginMetric } from './utils/loginBurstManager';
 import { trafficController } from './utils/trafficController';
 import { UpdateBanner } from './components/common/UpdateBanner';
 import { PullToRefresh } from './components/common/PullToRefresh';
+import { AppSplash } from './components/common/AppSplash';
+import { NetworkStatusBar } from './components/common/NetworkStatusBar';
+import { WebUpdateToast } from './components/common/WebUpdateToast';
+import { AppHeader } from './components/layout/AppHeader';
+import { AppBottomNav } from './components/layout/AppBottomNav';
+import { getAppMode } from './utils/appContext';
 
 // Route-level code splitting keeps the landing page fast for 500+ concurrent visitors
 const DigitalPassView = lazy(() =>
@@ -52,13 +58,18 @@ const OrganizerPortal = lazy(() =>
 const TeamPortalView = lazy(() =>
   import('./components/team/TeamPortalView').then((m) => ({ default: m.TeamPortalView }))
 );
+const PreEventOnboardingView = lazy(() =>
+  import('./components/team/PreEventOnboardingView').then((m) => ({
+    default: m.PreEventOnboardingView,
+  }))
+);
 const StageLeaderboardView = lazy(() =>
   import('./components/stage/StageLeaderboardView').then((m) => ({
     default: m.StageLeaderboardView,
   }))
 );
 
-type ActiveView = 'home' | 'pass' | 'organizer' | 'team' | 'stage';
+type ActiveView = 'home' | 'pass' | 'organizer' | 'team' | 'onboard' | 'stage';
 
 const ViewFallback: React.FC = () => (
   <div className="min-h-screen flex items-center justify-center bg-slate-950/90 text-cyan-300">
@@ -79,6 +90,10 @@ export const App: React.FC = () => {
   const [activePings, setActivePings] = useState<UserPing[]>([]);
   const [contactOpen, setContactOpen] = useState(false);
   const [contactPrefill, setContactPrefill] = useState<ContactAdminPrefill | undefined>(undefined);
+  const [appMode] = useState(() => getAppMode());
+  const isAppMode = appMode !== 'web';
+  const appModeLabel = appMode === 'twa' ? 'App' : appMode === 'capacitor' ? 'APK' : 'App';
+  const [moreOpen, setMoreOpen] = useState(false);
   const [idleLogoutNotice, setIdleLogoutNotice] = useState<string | null>(null);
   const [idleWarning, setIdleWarning] = useState<{ minutesLeft: number; policyMinutes: number } | null>(null);
   const stageSectionRef = React.useRef<string | null>(null);
@@ -469,6 +484,10 @@ export const App: React.FC = () => {
         const oauthReturn = sessionStorage.getItem('synora_oauth_return_view');
         if (oauthReturn && (hash.includes('access_token=') || search.includes('code='))) {
           sessionStorage.removeItem('synora_oauth_return_view');
+          if (oauthReturn === 'onboard') {
+            setActiveView('onboard');
+            return;
+          }
           if (oauthReturn === 'team') {
             setActiveView('team');
             return;
@@ -495,6 +514,8 @@ export const App: React.FC = () => {
         setActiveView('stage');
       } else if (path.includes('organizer') || hash.startsWith('#organizer') || search.includes('organizer') || search.includes('admin')) {
         setActiveView('organizer');
+      } else if (path.includes('onboard') || hash.startsWith('#onboard') || search.includes('onboard=')) {
+        setActiveView('onboard');
       } else if (path.includes('team') || hash.startsWith('#team') || search.includes('team=')) {
         setActiveView('team');
       } else if (search.includes('register=')) {
@@ -547,22 +568,49 @@ export const App: React.FC = () => {
 
   const hideChrome = activeView === 'organizer' || activeView === 'stage';
 
+  // Close app-mode More sheet gracefully on Android back button / popstate
+  useEffect(() => {
+    if (!isAppMode) return;
+    const onPop = () => {
+      if (moreOpen) setMoreOpen(false);
+    };
+    window.addEventListener('popstate', onPop);
+    return () => window.removeEventListener('popstate', onPop);
+  }, [isAppMode, moreOpen]);
+
   return (
-    <div className="relative min-h-[100svh] overflow-x-clip bg-transparent text-white selection:bg-orange-500 selection:text-black">
+    <div
+      className={`relative min-h-[100svh] overflow-x-clip bg-transparent text-white selection:bg-orange-500 selection:text-black ${
+        isAppMode ? 'app-shell-mode pb-[calc(4.25rem+env(safe-area-inset-bottom))]' : ''
+      }`}
+    >
+      <AppSplash enabled={isAppMode} />
+      <NetworkStatusBar appMode={isAppMode} onOpenPass={() => navigateToView('pass')} />
       {activeView !== 'stage' && <CanvasBackground />}
       {activeView !== 'stage' && <CustomCursor />}
 
-      {!hideChrome && (
-        <Navbar
-          onOpenPass={() => navigateToView('pass')}
-          onOpenTeam={teamPortalEnabled ? () => navigateToView('team') : undefined}
-          onOpenOrganizer={() => navigateToView('organizer')}
+      {isAppMode ? (
+        <AppHeader
           activeView={activeView}
-          onNavigateHome={() => navigateToView('home')}
+          onNavigateHome={() => {
+            setMoreOpen(false);
+            navigateToView('home');
+          }}
+          appModeLabel={appModeLabel}
         />
+      ) : (
+        !hideChrome && (
+          <Navbar
+            onOpenPass={() => navigateToView('pass')}
+            onOpenTeam={teamPortalEnabled ? () => navigateToView('team') : undefined}
+            onOpenOrganizer={() => navigateToView('organizer')}
+            activeView={activeView === 'onboard' ? 'home' : activeView}
+            onNavigateHome={() => navigateToView('home')}
+          />
+        )
       )}
 
-      <main>
+      <main className={isAppMode ? 'pt-[calc(3.5rem+env(safe-area-inset-top))]' : ''}>
         {idleWarning && !idleLogoutNotice && (
           <div className="fixed top-20 left-1/2 -translate-x-1/2 z-50 w-[calc(100%-1.5rem)] max-w-xl rounded-xl bg-cyan-950/95 border border-cyan-400/50 px-4 py-3 text-xs sm:text-sm text-cyan-100 shadow-2xl flex flex-wrap items-center justify-between gap-3">
             <span>
@@ -599,7 +647,7 @@ export const App: React.FC = () => {
           </div>
         )}
         {activeView === 'home' && (
-          <div className="max-w-6xl mx-auto px-3 sm:px-4 pt-20 sm:pt-24">
+          <div className={`max-w-6xl mx-auto px-3 sm:px-4 ${isAppMode ? 'pt-3' : 'pt-20 sm:pt-24'}`}>
             <LiveAnnouncementBanner />
           </div>
         )}
@@ -632,7 +680,14 @@ export const App: React.FC = () => {
         <ErrorBoundary fallbackTitle="Portal Module Error">
           <Suspense fallback={<ViewFallback />}>
             {activeView === 'team' && (
-              <TeamPortalView onBackHome={() => navigateToView('home')} />
+              <TeamPortalView
+                onBackHome={() => navigateToView('home')}
+                onOpenOnboard={() => navigateToView('onboard')}
+              />
+            )}
+
+            {activeView === 'onboard' && (
+              <PreEventOnboardingView onBackHome={() => navigateToView('home')} />
             )}
 
             {activeView === 'stage' && (
@@ -674,18 +729,37 @@ export const App: React.FC = () => {
         defaultPageContext={activeView}
       />
 
+      <WebUpdateToast appMode={isAppMode} />
       <UpdateBanner />
       <PullToRefresh />
 
-      {!hideChrome && (
-        <Footer
+      {isAppMode ? (
+        <AppBottomNav
+          activeView={activeView}
+          teamPortalEnabled={teamPortalEnabled}
+          moreOpen={moreOpen}
+          onToggleMore={setMoreOpen}
+          onNavigate={(view) => navigateToView(view)}
+          onScrollHomeSection={(sectionId) => scrollToSection(sectionId)}
           onOpenTerms={() => setIsTermsOpen(true)}
-          onOpenPass={() => navigateToView('pass')}
-          onOpenOrganizer={() => navigateToView('organizer')}
+          onOpenSupport={() => {
+            setContactPrefill(undefined);
+            setContactOpen(true);
+          }}
+          appModeLabel={appModeLabel}
         />
+      ) : (
+        !hideChrome && (
+          <Footer
+            onOpenTerms={() => setIsTermsOpen(true)}
+            onOpenPass={() => navigateToView('pass')}
+            onOpenOnboard={() => navigateToView('onboard')}
+            onOpenOrganizer={() => navigateToView('organizer')}
+          />
+        )
       )}
 
-      {activeView === 'home' && (
+      {activeView === 'home' && !isAppMode && (
         <div className="sm:hidden fixed bottom-[max(1rem,env(safe-area-inset-bottom))] right-[max(1rem,env(safe-area-inset-right))] z-40">
           <button
             type="button"

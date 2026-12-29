@@ -1424,7 +1424,7 @@ test('Audit hardening: safeExternalUrl, CSV formula neutralization, tel sanitiza
   }
   const swSrc = readText('public/sw.js');
   assert.match(swSrc, /url\.pathname\.endsWith\('\/sw\.js'\)/);
-  assert.match(swSrc, /crispr26-pwa-v6/);
+  assert.match(swSrc, /crispr26-pwa-v(?:[6-9]|\d{2,})/);
   assert.match(readText('public/_headers'), /\/sw\.js[\s\S]{0,60}no-store/);
   assert.match(readText('netlify.toml'), /for = "\/sw\.js"[\s\S]{0,80}no-store/);
 });
@@ -1571,7 +1571,7 @@ test('Migration 029 & comprehensive audit fixes lock down RLS, fee bypass, data 
   assert.match(adminFn, /Authentication required for event alerts/);
 
   const sw = readText('public/sw.js');
-  assert.match(sw, /crispr26-pwa-v6/);
+  assert.match(sw, /crispr26-pwa-v(?:[6-9]|\d{2,})/);
   assert.match(sw, /!ct\.includes\('text\/html'\)/);
 
   const passHtml = readText('public/pass.html');
