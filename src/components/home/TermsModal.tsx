@@ -79,7 +79,7 @@ export const TermsModal: React.FC<TermsModalProps> = ({ isOpen, onClose }) => {
               <span>4. Mandatory Physical Institutional ID Cards & Reporting</span>
             </div>
             <p className="text-orange-100">
-              <strong className="text-white">All delegates must carry physical institutional ID cards.</strong> Verification and badge collection starts at <strong>08:30 AM on November 20, 2026</strong> at <strong>RB Seminar Hall, SIMATS Engineering</strong>.
+              <strong className="text-white">All delegates must carry physical institutional ID cards.</strong> Verification and badge collection starts at <strong>08:30 AM on January 10, 2027</strong> at <strong>RB Seminar Hall, SIMATS Engineering</strong>.
             </p>
           </div>
 

@@ -208,7 +208,7 @@ export const Timeline: React.FC = () => {
         <div className="text-center max-w-2xl mx-auto mb-16">
           <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-orange-500/10 border border-orange-500/30 text-orange-300 text-xs font-semibold mb-4 shadow-[0_0_20px_rgba(249,115,22,0.15)]">
             <Calendar className="w-3.5 h-3.5 text-orange-400 animate-pulse" />
-            <span>Friday, November 20, 2026 · Event Itinerary</span>
+            <span>Sunday, January 10, 2027 · Event Itinerary</span>
           </div>
 
           <h2 className="font-display font-extrabold text-3xl sm:text-4xl text-white tracking-tight mb-3">

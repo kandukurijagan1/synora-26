@@ -116,7 +116,7 @@ export const Prizes: React.FC = () => {
             <ShieldCheck className="w-5 h-5 text-amber-400 shrink-0" />
             <div>
               <div className="text-xs font-bold text-white">RB Seminar Hall</div>
-              <div className="text-[11px] text-gray-400">November 20, 2026 · 09:00 AM IST</div>
+              <div className="text-[11px] text-gray-400">January 10, 2027 · 09:00 AM IST</div>
             </div>
           </div>
         </div>

@@ -141,7 +141,7 @@ export const Hero: React.FC<HeroProps> = ({ onOpenPass, onViewSchedule }) => {
 
           <div className="glass-card rounded-xl p-2.5 sm:p-3 flex items-center justify-center gap-1.5 sm:gap-2 border border-white/10 hover:border-pink-500/40 transition min-w-0">
             <Calendar className="w-4 h-4 text-pink-400 shrink-0" />
-            <span className="text-[11px] sm:text-sm font-bold text-gray-200 leading-tight">November 20, 2026</span>
+            <span className="text-[11px] sm:text-sm font-bold text-gray-200 leading-tight">January 10, 2027</span>
           </div>
         </div>
 

@@ -357,7 +357,9 @@ export async function signInWithFirebaseCustomToken(customToken: string): Promis
     if (!user.emailVerified) {
       await user.reload().catch(() => {});
     }
-    const tokenResult = await user.getIdTokenResult(true);
+    // Read claims directly from the fresh ID token returned by signInWithCustomToken
+    // (avoids an unnecessary extra force-refresh round-trip of ~300–600 ms).
+    const tokenResult = await user.getIdTokenResult(false);
     if (tokenResult.claims?.role !== 'authenticated') {
       const claimOk = await ensureAuthenticatedRoleClaim(user);
       if (!claimOk) {

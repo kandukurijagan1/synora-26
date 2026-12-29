@@ -5,7 +5,7 @@ export const Stats: React.FC = () => {
     { value: '5', label: 'Core Technical Modules' },
     { value: 'IET', label: 'Sponsored Workshop' },
     { value: '1-Day', label: 'Hands-on In Silico Training' },
-    { value: 'RB Hall', label: 'Venue · Oct 3, 2026' }
+    { value: 'RB Hall', label: 'Venue · Jan 10, 2027' }
   ];
 
   return (

@@ -59,7 +59,18 @@ async function importPkcs8Key(privateKeyPem: string): Promise<CryptoKey> {
   );
 }
 
+// Per-isolate cache for Google OAuth2 access token (~50 min TTL)
+let cachedGoogleToken: { token: string; clientEmail: string; expiresAtMs: number } | null = null;
+
 async function getGoogleAccessToken(sa: { client_email: string; private_key: string }): Promise<string> {
+  if (
+    cachedGoogleToken &&
+    cachedGoogleToken.clientEmail === sa.client_email &&
+    Date.now() < cachedGoogleToken.expiresAtMs - 60_000
+  ) {
+    return cachedGoogleToken.token;
+  }
+
   const now = Math.floor(Date.now() / 1000);
   const header = bytesToB64Url(new TextEncoder().encode(JSON.stringify({ alg: 'RS256', typ: 'JWT' })));
   const claim = bytesToB64Url(
@@ -83,8 +94,10 @@ async function getGoogleAccessToken(sa: { client_email: string; private_key: str
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     body: `grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer&assertion=${encodeURIComponent(assertion)}`,
   });
-  const data = (await res.json()) as { access_token?: string };
+  const data = (await res.json()) as { access_token?: string; expires_in?: number };
   if (!res.ok || !data.access_token) throw new Error(`Google OAuth token error: ${res.status}`);
+  const ttlMs = Math.max(60, Math.min(3000, Number(data.expires_in || 3600) - 600)) * 1000;
+  cachedGoogleToken = { token: data.access_token, clientEmail: sa.client_email, expiresAtMs: Date.now() + ttlMs };
   return data.access_token;
 }
 
@@ -186,12 +199,15 @@ serve(async (req) => {
     const verifiedEmail = String(gasData.session.email).trim().toLowerCase();
     const adminClient = createClient(supabaseUrl, serviceKey, { auth: { persistSession: false } });
 
-    // 2. Enforce live PostgreSQL `organizer_access` authorization (never trust Apps Script role alone!)
-    const { data: accessRow, error: accessErr } = await adminClient
-      .from('organizer_access')
-      .select('email, role')
-      .eq('email', verifiedEmail)
-      .maybeSingle();
+    // 2. Run live PostgreSQL `organizer_access` check + Google OAuth token fetch in parallel
+    const [{ data: accessRow, error: accessErr }, accessToken] = await Promise.all([
+      adminClient
+        .from('organizer_access')
+        .select('email, role')
+        .eq('email', verifiedEmail)
+        .maybeSingle(),
+      getGoogleAccessToken(sa),
+    ]);
 
     const dbRole = String(accessRow?.role || '').trim().toLowerCase();
     if (accessErr || !accessRow || !ALLOWED_STAFF_ROLES.has(dbRole)) {
@@ -203,6 +219,16 @@ serve(async (req) => {
         target_id: verifiedEmail,
         details: { reason: accessErr ? 'db_error' : 'not_in_organizer_access' },
       });
+      await adminClient.from('security_alerts').insert({
+        severity: 'high',
+        category: 'unauthorized_attempt',
+        actor_email: verifiedEmail,
+        actor_role: 'unverified',
+        target_type: 'organizer_access',
+        target_id: verifiedEmail,
+        summary: `Rejected OTP session exchange for unauthorized email: ${verifiedEmail}`,
+        metadata: { reason: accessErr ? 'db_error' : 'not_in_organizer_access' },
+      });
       return respond(
         { ok: false, code: 'FORBIDDEN', error: 'This email is not authorized in Organizer Access Control.' },
         403
@@ -210,7 +236,6 @@ serve(async (req) => {
     }
 
     // 3. Find or create Firebase Auth user for this verified email (preserve claims, never grant admin claim)
-    const accessToken = await getGoogleAccessToken(sa);
     const lookupRes = await fetch(
       `https://identitytoolkit.googleapis.com/v1/projects/${sa.project_id}/accounts:lookup`,
       {
@@ -307,8 +332,8 @@ serve(async (req) => {
     }
 
     const customToken = await signFirebaseCustomToken(sa, uid);
-    // Best-effort audit record (never logs sessionToken or customToken)
-    await adminClient.from('audit_logs').insert({
+    // Non-blocking audit record (never logs sessionToken or customToken)
+    void adminClient.from('audit_logs').insert({
       actor_email: verifiedEmail,
       actor_role: dbRole,
       action: 'OTP_EXCHANGE_SUCCESS',

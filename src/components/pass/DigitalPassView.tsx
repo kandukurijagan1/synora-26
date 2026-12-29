@@ -431,7 +431,7 @@ export const DigitalPassView: React.FC<DigitalPassViewProps> = ({
     // Venue & Date Info
     ctx.fillStyle = '#ffffff';
     ctx.font = 'bold 26px sans-serif';
-    ctx.fillText('📅 November 20, 2026 · 09:00 AM', 700, 385);
+    ctx.fillText('📅 January 10, 2027 · 09:00 AM', 700, 385);
 
     ctx.fillStyle = badgeTheme === 'emerald' ? '#34d399' : '#f97316';
     ctx.font = 'bold 24px sans-serif';
@@ -556,7 +556,7 @@ export const DigitalPassView: React.FC<DigitalPassViewProps> = ({
     doc.setTextColor(56, 189, 248);
     doc.setFontSize(8.5);
     doc.setFont('helvetica', 'bold');
-    doc.text('DATE & TIME: 20.11.2026 (NOVEMBER 20) · 09:00 AM IST', cardX + 15, cardY + 107);
+    doc.text('DATE & TIME: 10.01.2027 (JANUARY 10) · 09:00 AM IST', cardX + 15, cardY + 107);
     
     doc.setTextColor(251, 191, 36);
     doc.setFontSize(8);
@@ -1096,7 +1096,7 @@ export const DigitalPassView: React.FC<DigitalPassViewProps> = ({
                       <div className="flex flex-wrap gap-4 text-xs">
                         <div className="flex items-center gap-1.5 text-orange-300 font-medium">
                           <Calendar className="w-4 h-4 text-orange-400" />
-                          <span>November 20, 2026 · 09:00 AM IST</span>
+                          <span>January 10, 2027 · 09:00 AM IST</span>
                         </div>
                         <div className="flex items-center gap-1.5 text-red-300 font-medium">
                           <MapPin className="w-4 h-4 text-red-400" />

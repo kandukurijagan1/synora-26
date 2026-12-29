@@ -1583,7 +1583,7 @@ export const RegistrationSection: React.FC<RegistrationSectionProps> = ({
             Workshop <span className="grad-text">Registration</span>
           </h2>
           <p className="text-xs sm:text-sm text-gray-400">
-            National Level Hands-on Workshop on <strong>"CRISPR Gene Editing Technologies"</strong> · November 20, 2026 at RB Seminar Hall.
+            National Level Hands-on Workshop on <strong>"CRISPR Gene Editing Technologies"</strong> · January 10, 2027 at RB Seminar Hall.
           </p>
 
           {/* Quick Already Registered Pass Finder */}
@@ -1856,7 +1856,7 @@ export const RegistrationSection: React.FC<RegistrationSectionProps> = ({
                     </h5>
                   </div>
                   <p className="text-xs text-gray-400 leading-relaxed pl-11">
-                    On <strong>Friday, November 20, 2026 at 08:30 AM</strong>, present your Digital Pass at the <strong>RB Seminar Hall Reception Desk</strong> for badge &amp; kit issuance. After QR check-in, the Team Leader signs in with Google on <strong>Team Portal</strong> to lock a problem statement &amp; submit your project for IET certification!
+                    On <strong>Sunday, January 10, 2027 at 08:30 AM</strong>, present your Digital Pass at the <strong>RB Seminar Hall Reception Desk</strong> for badge &amp; kit issuance. After QR check-in, the Team Leader signs in with Google on <strong>Team Portal</strong> to lock a problem statement &amp; submit your project for IET certification!
                   </p>
                 </div>
 
@@ -2877,7 +2877,7 @@ export const RegistrationSection: React.FC<RegistrationSectionProps> = ({
                     </label>
                     <div className="px-4 py-2.5 rounded-xl bg-white/[0.03] border border-orange-500/30 text-orange-300 text-xs font-semibold flex items-center justify-between">
                       <span>🧬 CRISPR Gene Editing Technologies</span>
-                      <span className="text-[10px] text-gray-400 font-mono">November 20, 2026 · RB Seminar Hall</span>
+                      <span className="text-[10px] text-gray-400 font-mono">January 10, 2027 · RB Seminar Hall</span>
                     </div>
                   </div>
 
@@ -3763,7 +3763,7 @@ export const RegistrationSection: React.FC<RegistrationSectionProps> = ({
 
                     <div className="flex flex-col sm:flex-row sm:justify-between gap-0.5 sm:gap-4 py-1 border-b border-white/5">
                       <span className="text-gray-400 shrink-0">Venue & Date:</span>
-                      <span className="font-bold text-red-300 sm:text-right">RB Seminar Hall · November 20, 2026 (09:00 AM)</span>
+                      <span className="font-bold text-red-300 sm:text-right">RB Seminar Hall · January 10, 2027 (09:00 AM)</span>
                     </div>
                     <div className="flex flex-col sm:flex-row sm:justify-between gap-0.5 sm:gap-4 py-1 border-b border-white/5">
                       <span className="text-gray-400 shrink-0">Total Delegates / Amount:</span>

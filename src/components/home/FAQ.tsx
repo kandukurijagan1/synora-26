@@ -195,7 +195,7 @@ export const FAQ: React.FC<FaqProps> = ({ onOpenTerms }) => {
               </h3>
             </div>
             <span className="px-3 py-1 rounded-full text-[11px] font-mono font-semibold bg-orange-500/10 border border-orange-400/30 text-orange-300 self-start sm:self-auto">
-              November 20, 2026 · SIMATS
+              January 10, 2027 · SIMATS
             </span>
           </div>
 
@@ -248,7 +248,7 @@ export const FAQ: React.FC<FaqProps> = ({ onOpenTerms }) => {
                   </span>
                   <MapPin className="w-4 h-4 text-amber-400" />
                 </div>
-                <h4 className="font-bold text-sm text-white mb-1">3. Check-In on Oct 3</h4>
+                <h4 className="font-bold text-sm text-white mb-1">3. Check-In on Jan 10</h4>
                 <p className="text-xs text-gray-400 leading-relaxed">
                   Report at RB Seminar Hall, SIMATS Engineering by <strong className="text-white">08:30 AM</strong> with your physical College ID card to scan your QR pass and collect delegate kit.
                 </p>
@@ -519,7 +519,7 @@ export const FAQ: React.FC<FaqProps> = ({ onOpenTerms }) => {
                 <div className="space-y-4">
                   <h4 className="font-bold text-white text-base">Workshop Day Agenda Overview</h4>
                   <p className="text-gray-400">
-                    The one-day intensive national workshop is scheduled on <strong className="text-white">November 20, 2026</strong> at RB Seminar Hall, SIMATS Engineering:
+                    The one-day intensive national workshop is scheduled on <strong className="text-white">January 10, 2027</strong> at RB Seminar Hall, SIMATS Engineering:
                   </p>
                   <div className="space-y-2">
                     <div className="p-3 rounded-xl bg-white/[0.02] border border-white/10 flex items-start gap-3">
@@ -623,7 +623,7 @@ export const FAQ: React.FC<FaqProps> = ({ onOpenTerms }) => {
                       <span>Certificate Criteria</span>
                     </div>
                     <ul className="text-xs text-gray-300 space-y-1 list-disc list-inside">
-                      <li>Delegate must be marked <strong>PRESENT</strong> at the reception QR desk on Oct 3.</li>
+                      <li>Delegate must be marked <strong>PRESENT</strong> at the reception QR desk on Jan 10.</li>
                       <li>Active participation in the technical lectures and hands-on session.</li>
                       <li>Distributed physically during the Valedictory Ceremony at 04:30 PM.</li>
                     </ul>
