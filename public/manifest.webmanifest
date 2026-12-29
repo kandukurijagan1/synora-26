@@ -1,8 +1,8 @@
 {
   "id": "/?app=1",
-  "name": "CRISPR '26 — National Workshop & Portal",
-  "short_name": "CRISPR '26",
-  "description": "National Level Hands-on Workshop on CRISPR Gene Editing Technologies — Registration, Digital Pass, Team Portal, Pre-Event Login Check, and Organizer Desk.",
+  "name": "SYNORA — National Hackathon & Portal",
+  "short_name": "SYNORA",
+  "description": "SYNORA — Registration, Digital Pass, Team Portal, Pre-Event Login Check, and Organizer Desk.",
   "start_url": "/?app=1",
   "scope": "/",
   "display": "standalone",

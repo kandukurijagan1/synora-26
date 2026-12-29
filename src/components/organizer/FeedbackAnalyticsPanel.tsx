@@ -150,7 +150,7 @@ export const FeedbackAnalyticsPanel: React.FC<FeedbackAnalyticsPanelProps> = ({
 
   const reminderMessage = useMemo(
     () =>
-      `Hi Team Leaders! Action needed to unlock your CRISPR '26 official certificates: please sign in to the Team Portal (${window.location.origin}${window.location.pathname}#team) with your leader Google account and submit the 45-second Event & Website Feedback form. Once submitted, your certificate unlocks immediately!`,
+      `Hi Team Leaders! Action needed to unlock your SYNORA official certificates: please sign in to the Team Portal (${window.location.origin}${window.location.pathname}#team) with your leader Google account and submit the 45-second Event & Website Feedback form. Once submitted, your certificate unlocks immediately!`,
     []
   );
 

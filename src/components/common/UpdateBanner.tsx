@@ -254,7 +254,7 @@ export const UpdateBanner: React.FC = () => {
               <AlertTriangle className="w-4 h-4 text-amber-300 shrink-0 mt-0.5" />
               <span>
                 One-time Android setting needed: enable <strong>Allow from this source</strong> for
-                CRISPR &apos;26, then return here and the update will install automatically.
+                SYNORA, then return here and the update will install automatically.
               </span>
             </div>
             <button

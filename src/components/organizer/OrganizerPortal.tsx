@@ -445,9 +445,14 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
               setAuthError(null);
               void handleSyncSheet(false);
             } else {
+              terminateSession('Unauthorized account attempted Organizer Desk login.');
+              setIsAuthenticated(false);
+              setSession(null);
+              setOrganizerName('');
+              setTeams([]);
               setIsAuthenticating(false);
               setAuthError(
-                `Access Denied: Google Account "${authSession.user.email}" is not in the approved organizers list.`
+                'Access Denied — This account is not authorized to access the Organizer Desk'
               );
             }
           });
@@ -782,7 +787,7 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
       <html>
         <head>
           <meta charset="utf-8" />
-          <title>CRISPR '26 Entry Pass - ${esc(team.teamId)}</title>
+          <title>SYNORA Entry Pass - ${esc(team.teamId)}</title>
           <style>
             body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; padding: 24px; color: #111; }
             .card { border: 2px solid #000; border-radius: 16px; padding: 24px; max-width: 500px; margin: 0 auto; }
@@ -799,7 +804,7 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
         <body>
           <div class="card">
             <div class="header">
-              <div class="title">CRISPR '26 Workshop</div>
+              <div class="title">SYNORA Workshop</div>
               <div class="subtitle">SIMATS Engineering · Department of Medical Biotechnology (Sponsored by IET)</div>
               <div style="margin-top:8px;"><span class="tag">${esc(team.teamId)}</span></div>
             </div>
@@ -1946,7 +1951,7 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
                 Organizer <span className="text-transparent bg-clip-text bg-gradient-to-r from-orange-400 via-red-300 to-amber-400">Portal Login</span>
               </h2>
               <p className="text-xs text-stone-400 mt-1">
-                SIMATS Engineering · CRISPR '26 Workshop Management
+                SIMATS Engineering · SYNORA Workshop Management
               </p>
             </div>
 
@@ -2232,7 +2237,7 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="w-2.5 h-2.5 rounded-full bg-amber-400 animate-pulse shrink-0" />
                     <h1 className="font-display font-extrabold text-base sm:text-xl text-white flex flex-wrap items-center gap-2 leading-snug">
-                      <span>CRISPR '26 Organizer &amp; Attendance Desk</span>
+                      <span>SYNORA Organizer &amp; Attendance Desk</span>
                       <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase bg-gradient-to-r from-orange-500/20 to-red-500/20 text-orange-300 border border-orange-500/40 font-mono">
                         Live Desk
                       </span>
@@ -4095,7 +4100,7 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
               {/* Footer */}
               <div className="flex items-center justify-between pt-1 border-t border-stone-800/80">
                 <span className="text-[10px] font-mono text-stone-400">
-                  CRISPR '26 Fast Desk
+                  SYNORA Fast Desk
                 </span>
                 <button
                   type="button"
@@ -4808,7 +4813,7 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
               </div>
 
               <div className="flex items-center justify-between pt-3 border-t border-stone-700">
-                <span className="text-[11px] text-stone-400 font-mono">CRISPR '26 Desk</span>
+                <span className="text-[11px] text-stone-400 font-mono">SYNORA Desk</span>
                 <button
                   type="button"
                   onClick={() => setIsShortcutsModalOpen(false)}

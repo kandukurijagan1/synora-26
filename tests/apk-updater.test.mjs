@@ -74,6 +74,11 @@ test('version.json manifest, Netlify headers, CSP, UpdateBanner guards, and rele
 
   const native = readText('src/utils/nativeApp.ts');
   assert.match(native, /!\/?\^\[0-9a-f\]\{64\}\$\/\.test\(sha256\)/);
+  assert.match(native, /export const NATIVE_OAUTH_VIEW_KEY = 'synora_native_oauth_view'/);
+  assert.match(native, /return NATIVE_OAUTH_REDIRECT_URL;/);
+  assert.doesNotMatch(native, /return `\$\{NATIVE_OAUTH_REDIRECT_URL\}\?view=/);
+  assert.match(native, /toolbarColor:\s*'#090514'/);
+  assert.match(native, /if \(code === lastHandledCode\) return;/);
 
   const banner = readText('src/components/common/UpdateBanner.tsx');
   assert.match(banner, /downloadAndInstallApkUpdate/);

@@ -44,7 +44,7 @@ export const WebUpdateToast: React.FC<WebUpdateToastProps> = ({ appMode }) => {
       <div className="flex items-center gap-2.5 min-w-0">
         <Sparkles className="w-4 h-4 text-cyan-300 shrink-0" />
         <span className="text-xs font-medium text-slate-100 leading-snug">
-          A new CRISPR &apos;26 update is ready.
+          A new SYNORA update is ready.
         </span>
       </div>
       <div className="flex items-center gap-1.5 shrink-0">

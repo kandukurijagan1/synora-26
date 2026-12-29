@@ -1536,13 +1536,18 @@ export async function bulkSetTeamCheckinInSupabase(
     checkin_time: checkedIn ? nowIso : null,
     verified_by: checkedIn ? (verifiedBy || null) : null,
   };
-  const { error } = await supabase.from('teams').update(payload).in('team_id', cleanIds);
-  if (error) return { ok: false, count: 0, message: error.message };
-  await supabase
-    .from('teams')
-    .update({ certificate_status: checkedIn ? 'eligible' : 'pending' })
-    .in('team_id', cleanIds)
-    .neq('certificate_status', 'issued');
+  // Chunk to <= 50 rows per statement to comply with Migration 044 mass-update guard
+  const CHUNK_SIZE = 50;
+  for (let i = 0; i < cleanIds.length; i += CHUNK_SIZE) {
+    const batch = cleanIds.slice(i, i + CHUNK_SIZE);
+    const { error } = await supabase.from('teams').update(payload).in('team_id', batch);
+    if (error) return { ok: false, count: i, message: error.message };
+    await supabase
+      .from('teams')
+      .update({ certificate_status: checkedIn ? 'eligible' : 'pending' })
+      .in('team_id', batch)
+      .neq('certificate_status', 'issued');
+  }
   invalidateTeamsCache();
   return { ok: true, count: cleanIds.length };
 }
@@ -3151,6 +3156,41 @@ export async function generateMissingTeamPasswords(
         ? `Generated unique passwords for ${count} team(s)!`
         : 'All teams already have unique passwords.',
   };
+}
+
+export async function softDeleteTeamRegistrationInSupabase(
+  teamId: string,
+  reason?: string
+): Promise<{ ok: boolean; message: string; missingMigration?: boolean }> {
+  if (!isSupabaseConfigured || !supabase) {
+    return { ok: false, message: 'Supabase is not configured.' };
+  }
+  const cleanId = teamId.trim().toUpperCase();
+  if (!cleanId) return { ok: false, message: 'Invalid Team ID.' };
+  const { data, error } = await supabase.rpc('soft_delete_team_registration', {
+    p_team_id: cleanId,
+    p_reason: reason ? reason.slice(0, 240) : null,
+  });
+  if (error) {
+    const missing = error.code === 'PGRST202' || /could not find the function/i.test(error.message || '');
+    return { ok: false, missingMigration: missing, message: missing ? 'Migration 044 is not applied yet.' : error.message };
+  }
+  invalidateTeamsCache();
+  return { ok: Boolean(data?.ok), message: String(data?.message || (data?.ok ? 'Moved to trash.' : 'Denied.')) };
+}
+
+export async function restoreTeamRegistrationInSupabase(
+  teamId: string
+): Promise<{ ok: boolean; message: string }> {
+  if (!isSupabaseConfigured || !supabase) {
+    return { ok: false, message: 'Supabase is not configured.' };
+  }
+  const cleanId = teamId.trim().toUpperCase();
+  if (!cleanId) return { ok: false, message: 'Invalid Team ID.' };
+  const { data, error } = await supabase.rpc('restore_team_registration', { p_team_id: cleanId });
+  if (error) return { ok: false, message: error.message };
+  invalidateTeamsCache();
+  return { ok: Boolean(data?.ok), message: String(data?.message || (data?.ok ? 'Restored.' : 'Denied.')) };
 }
 
 /**

@@ -78,7 +78,7 @@ export const Hero: React.FC<HeroProps> = ({ onOpenPass, onViewSchedule }) => {
           <div className="relative w-20 h-20 sm:w-28 sm:h-28 rounded-full overflow-hidden p-1 bg-gradient-to-br from-red-600 via-orange-500 to-amber-400 shadow-[0_0_35px_rgba(124,58,237,0.5)]">
             <img
               src="./logo.jpg"
-              alt="CRISPR '26 Emblem"
+              alt="SYNORA Emblem"
               className="w-full h-full object-cover rounded-full"
               onError={(e) => {
                 (e.target as HTMLElement).parentElement!.innerHTML = '<div class="w-full h-full flex items-center justify-center font-display font-extrabold text-white text-2xl bg-[#090514]">🧬</div>';

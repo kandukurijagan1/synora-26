@@ -1,10 +1,10 @@
 {
-  "versionCode": 2,
-  "versionName": "1.0.1",
+  "versionCode": 3,
+  "versionName": "1.0.2",
   "minSupportedVersionCode": 1,
   "forceUpdate": false,
   "apkUrl": "https://github.com/kandukurijagan1/synora-26/releases/latest/download/crispr26.apk",
-  "sha256": "fce609f7d5e7f5e12e5e57359ff94f39686b8f2ed4a75b05ff25f3972a737ab0",
-  "releaseNotes": "Auto-update verification release with fullscreen barless UI, pull-to-reload, and verified in-place upgrades.",
-  "publishedAt": "2026-12-27T16:56:53.307Z"
+  "sha256": "421e1a574e95912bd560fb2a29d6ca4891451cc5028e1930e54195d2f2c57b63",
+  "releaseNotes": "Fix Google Sign-In redirect so it never gets stuck on a browser bar, add dark OAuth header, and show native app version badge.",
+  "publishedAt": "2026-12-27T17:15:21.201Z"
 }

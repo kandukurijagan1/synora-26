@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { Menu, X, Ticket, ShieldCheck, Users } from 'lucide-react';
 import { EVENT_DETAILS } from '../../data/hackathonData';
 import { soundFX } from '../../utils/audio';
+import { getInstalledAppVersion, isNativeAndroidApp } from '../../utils/nativeApp';
 
 interface NavbarProps {
   onOpenPass: () => void;
@@ -21,6 +22,14 @@ export const Navbar: React.FC<NavbarProps> = ({
   const [isScrolled, setIsScrolled] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [scrollProgress, setScrollProgress] = useState(0);
+  const [nativeVersion, setNativeVersion] = useState<string>('');
+
+  useEffect(() => {
+    if (!isNativeAndroidApp()) return;
+    void getInstalledAppVersion().then((info) => {
+      if (info?.versionName) setNativeVersion(info.versionName);
+    });
+  }, []);
 
   useEffect(() => {
     const handleScroll = () => {
@@ -97,7 +106,12 @@ export const Navbar: React.FC<NavbarProps> = ({
             </div>
             <div className="min-w-0">
               <span className="font-display font-extrabold text-base sm:text-lg tracking-tight text-white flex items-center leading-tight">
-                CRISPR<span className="text-orange-400 ml-1">'26</span>
+                SYNORA<span className="text-orange-400 ml-1"></span>
+                {nativeVersion && (
+                  <span className="ml-1.5 px-1.5 py-0.5 rounded-md bg-cyan-500/15 border border-cyan-400/30 text-[9px] font-mono font-semibold text-cyan-300 leading-none">
+                    v{nativeVersion}
+                  </span>
+                )}
               </span>
               <span className="text-[10px] text-gray-400 font-medium block leading-tight truncate max-w-[165px] sm:max-w-[260px] md:max-w-none">
                 {EVENT_DETAILS.department} · {EVENT_DETAILS.institution}

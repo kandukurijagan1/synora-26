@@ -274,7 +274,7 @@ export const TeamFeedbackCard: React.FC<TeamFeedbackCardProps> = ({
           </div>
           <StarRow
             label="Overall Event Experience"
-            hint="Your overall impression of CRISPR '26"
+            hint="Your overall impression of SYNORA"
             value={form.eventOverallRating}
             onChange={(n) => setForm((p) => ({ ...p, eventOverallRating: n }))}
           />

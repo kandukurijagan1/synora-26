@@ -1,8 +1,8 @@
 import { Track, TimelineEvent, FaqItem, Coordinator, FacultyLeader } from '../types';
 
 export const EVENT_DETAILS = {
-  name: "CRISPR '26",
-  title: "CRISPR Gene Editing Technologies",
+  name: "SYNORA",
+  title: "SYNORA",
   subtitle: "National Level Hands-on Workshop",
   tagline: "Precision Genome Editing · Therapeutic Frontiers · In Silico Design",
   institution: "SIMATS Engineering",

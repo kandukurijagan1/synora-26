@@ -640,7 +640,7 @@ export const DigitalPassView: React.FC<DigitalPassViewProps> = ({
     // Footer signature
     doc.setTextColor(148, 163, 184);
     doc.setFontSize(8);
-    doc.text('CRISPR \'26 OFFICIAL DOCUMENT · GENERATED: ' + new Date().toLocaleString(), 105, 285, { align: 'center' });
+    doc.text('SYNORA OFFICIAL DOCUMENT · GENERATED: ' + new Date().toLocaleString(), 105, 285, { align: 'center' });
 
     const passFileName = `CRISPR_Pass_${ticket.teamId || 'SYN26'}.pdf`;
     if (isNativeAndroidApp()) {
@@ -687,7 +687,7 @@ export const DigitalPassView: React.FC<DigitalPassViewProps> = ({
             <span>DUAL-FACTOR VERIFIED QUANTUM PASS</span>
           </div>
           <h1 className="font-display font-black text-2xl sm:text-5xl text-white tracking-tight leading-tight">
-            CRISPR '26 <span className="grad-text">Digital Delegate Pass</span>
+            SYNORA <span className="grad-text">Digital Delegate Pass</span>
           </h1>
           <p className="text-gray-400 text-xs sm:text-sm mt-2 max-w-xl mx-auto">
             Sponsored by IET · Department of Medical Biotechnology · SIMATS Engineering

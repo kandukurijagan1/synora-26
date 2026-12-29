@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { ShieldCheck, UserPlus, Trash2, Unlock, Search } from 'lucide-react';
+import { ShieldCheck, ShieldAlert, UserPlus, Trash2, Unlock, Search, CheckCircle2, Lock } from 'lucide-react';
 import { TeamTicket } from '../../types';
 import {
   AccessEntry,
@@ -13,6 +13,12 @@ import {
   syncAccessListToLocalSecurity,
   unlockProblemStatement,
 } from '../../services/supabaseApi';
+import {
+  SecurityAlertEntry,
+  acknowledgeSecurityAlert,
+  fetchSecurityAlerts,
+  setSecurityLockdown,
+} from '../../services/platformService';
 import { removeAuthorizedOrganizer } from '../../utils/security';
 
 interface AccessManagerProps {
@@ -34,16 +40,28 @@ export const AccessManager: React.FC<AccessManagerProps> = ({
   const [feedback, setFeedback] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [updatingEmail, setUpdatingEmail] = useState<string | null>(null);
+  const [alerts, setAlerts] = useState<SecurityAlertEntry[]>([]);
+  const [alertsNotice, setAlertsNotice] = useState<string | null>(null);
+  const [lockdownReason, setLockdownReason] = useState('');
+  const [lockdownPhrase, setLockdownPhrase] = useState('');
 
   const isOwner = isPrimaryAdmin(currentUserEmail);
 
   const loadList = async () => {
-    const [list, liveTeams] = await Promise.all([
+    const [list, liveTeams, alertRes] = await Promise.all([
       fetchAccessList(),
       listTeamsFromSupabase(),
+      fetchSecurityAlerts(false, 25),
     ]);
     setEntries(list);
     setSbTeams(liveTeams);
+    if (alertRes.ok) {
+      setAlerts(alertRes.alerts);
+      setAlertsNotice(null);
+    } else if (alertRes.missingMigration) {
+      setAlerts([]);
+      setAlertsNotice('Apply Migration 044 to enable live security alerts and emergency lockdown.');
+    }
     await syncAccessListToLocalSecurity(list);
   };
 
@@ -98,11 +116,42 @@ export const AccessManager: React.FC<AccessManagerProps> = ({
   };
 
   const handleRevoke = async (targetEmail: string) => {
+    const target = entries.find((e) => e.email.toLowerCase() === targetEmail.toLowerCase());
+    if (target?.role === 'admin') {
+      const typed = window.prompt(
+        `Confirm revoking ADMIN access for ${targetEmail}.\nType REVOKE to continue:`
+      );
+      if (typed?.trim().toUpperCase() !== 'REVOKE') {
+        setFeedback('Admin revocation cancelled.');
+        return;
+      }
+    }
     const res = await revokeAccess(currentUserEmail, targetEmail);
     setFeedback(res.message);
     if (res.ok) {
       removeAuthorizedOrganizer(targetEmail);
       await loadList();
+    }
+  };
+
+  const handleLockdownToggle = async (enable: boolean) => {
+    setLoading(true);
+    const res = await setSecurityLockdown(enable, lockdownReason, lockdownPhrase);
+    setLoading(false);
+    setFeedback(res.message);
+    if (res.ok) {
+      setLockdownPhrase('');
+      setLockdownReason('');
+      await loadList();
+    }
+  };
+
+  const handleAckAlert = async (alertId: string) => {
+    const res = await acknowledgeSecurityAlert(alertId);
+    if (res.ok) {
+      await loadList();
+    } else if (res.message) {
+      setFeedback(res.message);
     }
   };
 
@@ -284,6 +333,103 @@ export const AccessManager: React.FC<AccessManagerProps> = ({
             </div>
           )}
         </div>
+      </div>
+
+      {/* Emergency Security Lockdown & 2-Step Verification Reminder */}
+      <div className="space-y-3 bg-rose-950/30 border border-rose-500/35 rounded-xl p-4">
+        <div className="flex items-start gap-2.5">
+          <Lock className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+          <div className="space-y-1">
+            <h4 className="text-white font-semibold text-sm">Emergency Security Lockdown (Data-Preserving)</h4>
+            <p className="text-xs text-rose-200/80">
+              Freezes registrations, Team Portal, submissions, and all non-admin modifications while preserving 100% of participant data. Ensure <strong>Google Account 2-Step Verification</strong> is enabled on every Admin account.
+            </p>
+          </div>
+        </div>
+        <div className="flex flex-col sm:flex-row gap-2">
+          <input
+            type="text"
+            value={lockdownReason}
+            onChange={(e) => setLockdownReason(e.target.value)}
+            placeholder="Incident reason (optional)"
+            className="flex-1 px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white text-xs"
+          />
+          <input
+            type="text"
+            value={lockdownPhrase}
+            onChange={(e) => setLockdownPhrase(e.target.value)}
+            placeholder="Type LOCKDOWN or UNLOCK"
+            className="sm:w-48 px-3 py-2 bg-slate-950 border border-rose-500/40 rounded-lg text-white text-xs font-mono"
+          />
+          <button
+            type="button"
+            disabled={loading || lockdownPhrase.trim().toUpperCase() !== 'LOCKDOWN'}
+            onClick={() => void handleLockdownToggle(true)}
+            className="px-3 py-2 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-bold text-xs disabled:opacity-40"
+          >
+            Freeze
+          </button>
+          <button
+            type="button"
+            disabled={loading || lockdownPhrase.trim().toUpperCase() !== 'UNLOCK'}
+            onClick={() => void handleLockdownToggle(false)}
+            className="px-3 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs disabled:opacity-40"
+          >
+            Lift
+          </button>
+        </div>
+      </div>
+
+      {/* Live Security Alerts Feed */}
+      <div className="space-y-3 bg-slate-900/70 border border-slate-700 rounded-xl p-4">
+        <div className="flex items-center justify-between gap-2">
+          <h4 className="text-white font-semibold text-sm flex items-center gap-2">
+            <ShieldAlert className="w-4 h-4 text-amber-400" />
+            Security Alerts &amp; Privilege Audit
+          </h4>
+          <span className="text-[11px] font-mono text-slate-400">
+            {alerts.filter((a) => !a.acknowledged).length} unacknowledged
+          </span>
+        </div>
+        {alertsNotice ? (
+          <div className="text-xs text-slate-400 bg-slate-950/60 border border-slate-800 rounded-lg px-3 py-2.5">
+            {alertsNotice}
+          </div>
+        ) : alerts.length === 0 ? (
+          <div className="text-xs text-slate-500 px-3 py-4 text-center">No security alerts recorded.</div>
+        ) : (
+          <div className="bg-slate-950/60 border border-slate-800 rounded-xl divide-y divide-slate-800 max-h-72 overflow-y-auto">
+            {alerts.map((a) => (
+              <div key={a.id} className="px-3 py-2.5 flex items-start justify-between gap-3 text-xs">
+                <div className="space-y-0.5 min-w-0">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className={`uppercase font-mono px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                      a.severity === 'critical' ? 'bg-rose-500/20 text-rose-300' :
+                      a.severity === 'high' ? 'bg-orange-500/20 text-orange-300' :
+                      'bg-amber-500/20 text-amber-300'
+                    }`}>{a.severity}</span>
+                    <span className="text-white font-medium break-words">{a.summary}</span>
+                  </div>
+                  <div className="text-[11px] text-slate-400">
+                    {a.actor_email || 'system'} · {new Date(a.created_at).toLocaleString('en-IN')}
+                  </div>
+                </div>
+                {!a.acknowledged ? (
+                  <button
+                    type="button"
+                    onClick={() => void handleAckAlert(a.id)}
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-cyan-200 shrink-0"
+                  >
+                    <CheckCircle2 className="w-3 h-3" />
+                    Ack
+                  </button>
+                ) : (
+                  <span className="text-[10px] text-emerald-400 shrink-0">Acked</span>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
       </div>
     </div>
   );

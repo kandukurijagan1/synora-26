@@ -17,12 +17,12 @@ export const Footer: React.FC<FooterProps> = ({ onOpenTerms, onOpenPass, onOpenO
         <div className="flex items-center justify-center gap-3 mb-4">
           <img
             src="./logo.jpg"
-            alt="CRISPR '26"
+            alt="SYNORA"
             className="w-8 h-8 rounded-full border border-orange-400/80 shadow-[0_0_10px_rgba(249,115,22,0.4)]"
             onError={(e) => { (e.target as HTMLElement).style.display = 'none'; }}
           />
           <h2 className="font-display font-extrabold text-2xl text-white tracking-tight">
-            CRISPR <span className="text-orange-400">'26</span>
+            SYNORA<span className="text-orange-400"></span>
           </h2>
         </div>
 

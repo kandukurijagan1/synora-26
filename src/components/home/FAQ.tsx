@@ -40,7 +40,7 @@ const EXTENDED_FAQS: FaqCategoryItem[] = [
     id: 'faq-1',
     category: 'registration',
     categoryLabel: 'Registration & Fees',
-    question: 'Who is eligible to participate in the CRISPR \'26 Workshop?',
+    question: 'Who is eligible to participate in the SYNORA Workshop?',
     answer: 'The workshop is open to all Undergraduate (B.Tech / B.Sc / B.E.), Postgraduate (M.Tech / M.Sc / MS), and Ph.D. Research Scholars, as well as Faculty Members and Industry Delegates from Biotechnology, Biomedical Engineering, Bioinformatics, Life Sciences, Pharmacy, Microbiology, Biochemistry, and allied technical disciplines across India.',
     highlights: ['Students & Research Scholars', 'Faculty & Academicians', 'Allied Bio-disciplines']
   },
@@ -150,7 +150,7 @@ export const FAQ: React.FC<FaqProps> = ({ onOpenTerms }) => {
             How It Works & <span className="grad-text">Delegate FAQs</span>
           </h2>
           <p className="text-sm text-gray-300 leading-relaxed max-w-2xl mx-auto">
-            Everything you need to know about <strong>CRISPR '26</strong> — from online registration, UPI fee payment, and digital QR passes to event day check-in and IET certificate issuance.
+            Everything you need to know about <strong>SYNORA</strong> — from online registration, UPI fee payment, and digital QR passes to event day check-in and IET certificate issuance.
           </p>
 
           <div className="mt-5 flex flex-wrap items-center justify-center gap-3">
@@ -468,7 +468,7 @@ export const FAQ: React.FC<FaqProps> = ({ onOpenTerms }) => {
                 </div>
                 <div>
                   <h3 className="font-display font-extrabold text-base sm:text-lg text-white">
-                    CRISPR '26 Delegate Instruction Guide
+                    SYNORA Delegate Instruction Guide
                   </h3>
                   <p className="text-[11px] text-orange-300">
                     Department of Medical Biotechnology · SIMATS Engineering (Sponsored by IET)

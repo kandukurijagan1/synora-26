@@ -1635,7 +1635,7 @@ export const RegistrationSection: React.FC<RegistrationSectionProps> = ({
               <div className="success-text-animate">
                 <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-amber-500/10 border border-amber-500/30 text-amber-300 text-xs font-semibold mb-3">
                   <CheckCircle2 className="w-4 h-4 text-amber-400" />
-                  <span>Registration Confirmed · CRISPR '26 Workshop</span>
+                  <span>Registration Confirmed · SYNORA Workshop</span>
                 </div>
 
                 <h3 className="font-display font-extrabold text-2xl sm:text-4xl text-amber-400 mb-2 tracking-tight uppercase" style={{ textShadow: '0 0 20px rgba(16, 185, 129, 0.4)' }}>
@@ -1643,7 +1643,7 @@ export const RegistrationSection: React.FC<RegistrationSectionProps> = ({
                 </h3>
               </div>
               <p className="text-xs sm:text-sm text-gray-300 max-w-xl mx-auto mb-6 leading-relaxed">
-                Welcome to the <strong className="text-orange-300">CRISPR '26 National Level Hands-on Workshop</strong> on Gene Editing Technologies! Your registration for Team <strong className="text-white">"{teamName}"</strong> led by <strong className="text-white">{leaderName}</strong> is active and recorded in our live database.
+                Welcome to the <strong className="text-orange-300">SYNORA National Level Hands-on Workshop</strong> on Gene Editing Technologies! Your registration for Team <strong className="text-white">"{teamName}"</strong> led by <strong className="text-white">{leaderName}</strong> is active and recorded in our live database.
               </p>
 
               {/* Holographic Pass ID Card */}
@@ -1653,7 +1653,7 @@ export const RegistrationSection: React.FC<RegistrationSectionProps> = ({
                 <div className="flex items-center justify-between border-b border-white/10 pb-3 mb-4">
                   <div className="flex items-center gap-2">
                     <ShieldCheck className="w-5 h-5 text-amber-400" />
-                    <span className="text-xs font-bold uppercase tracking-wider text-orange-300">CRISPR '26 Workshop Pass</span>
+                    <span className="text-xs font-bold uppercase tracking-wider text-orange-300">SYNORA Workshop Pass</span>
                   </div>
                   <span className="px-2.5 py-0.5 rounded-full text-[10px] font-mono font-bold uppercase bg-amber-500/20 text-amber-300 border border-amber-500/30">
                     Verified

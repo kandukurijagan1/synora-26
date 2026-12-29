@@ -126,7 +126,7 @@ export const CertificateHub: React.FC<CertificateHubProps> = ({
   const [previewFileBase, setPreviewFileBase] = useState('certificate');
   const [batchLimit, setBatchLimit] = useState(500);
   const [templateUrl, setTemplateUrl] = useState('./certificate-template.png');
-  const [eventName, setEventName] = useState("CRISPR '26");
+  const [eventName, setEventName] = useState("SYNORA");
   const [emailedMap, setEmailedMap] = useState<Record<string, string>>(() => getLocalEmailedMap());
   const [failedMsgMap, setFailedMsgMap] = useState<Record<string, string>>({});
   const [batchProgress, setBatchProgress] = useState<{

@@ -26,6 +26,7 @@ import { initializeApp, getApps, type FirebaseApp } from 'firebase/app';
 import {
   getAuth,
   GoogleAuthProvider,
+  signInWithCredential,
   signInWithPopup,
   signInWithRedirect,
   signInWithCustomToken,
@@ -284,17 +285,41 @@ export async function signInWithFirebaseGoogle(): Promise<FirebaseSignInResult> 
 
   let signedInUser: User;
   try {
-    const result = await signInWithPopup(auth, provider);
-    signedInUser = result.user;
+    const { isNativeAndroidApp } = await import('../utils/nativeApp');
+    if (isNativeAndroidApp()) {
+      const { FirebaseAuthentication } = await import('@capacitor-firebase/authentication');
+      const nativeRes = await FirebaseAuthentication.signInWithGoogle({
+        useCredentialManager: true,
+      });
+      const idToken = nativeRes?.credential?.idToken;
+      if (!idToken) {
+        return {
+          ok: false,
+          code: 'NO_ID_TOKEN',
+          message: 'Native Google Sign-In did not return an ID token. Please try again.',
+        };
+      }
+      const cred = GoogleAuthProvider.credential(idToken);
+      const result = await signInWithCredential(auth, cred);
+      signedInUser = result.user;
+    } else {
+      const result = await signInWithPopup(auth, provider);
+      signedInUser = result.user;
+    }
   } catch (err: unknown) {
     const errAny = err as { code?: string; message?: string };
     const code = String(errAny?.code || '').trim();
-    if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+    const rawMsg = String(errAny?.message || '').toLowerCase();
+    if (
+      code === 'auth/popup-closed-by-user' ||
+      code === 'auth/cancelled-popup-request' ||
+      rawMsg.includes('cancel')
+    ) {
       return {
         ok: false,
         cancelled: true,
         code: 'CANCELLED',
-        message: mapFirebaseErrorMessage(code, ''),
+        message: mapFirebaseErrorMessage('auth/popup-closed-by-user', ''),
       };
     }
     if (code === 'auth/popup-blocked' || code === 'auth/operation-not-supported-in-this-environment') {
@@ -498,6 +523,13 @@ export async function signOutFirebase(): Promise<void> {
   }
   claimFailedCooldownUntilByUid.clear();
   lastRedirectUser = null;
+  try {
+    const { isNativeAndroidApp } = await import('../utils/nativeApp');
+    if (isNativeAndroidApp()) {
+      const { FirebaseAuthentication } = await import('@capacitor-firebase/authentication');
+      await FirebaseAuthentication.signOut().catch(() => {});
+    }
+  } catch {}
   if (!auth) return;
   await signOut(auth);
 }

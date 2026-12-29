@@ -36,12 +36,12 @@ export const AppSplash: React.FC<AppSplashProps> = ({ enabled }) => {
         <div className="absolute -inset-4 rounded-full bg-gradient-to-tr from-red-600/40 via-orange-500/30 to-cyan-400/30 blur-2xl animate-pulse" />
         <img
           src="./logo.jpg"
-          alt="CRISPR '26"
+          alt="SYNORA"
           className="relative w-24 h-24 rounded-full object-cover border-2 border-orange-400/80 shadow-[0_0_40px_rgba(249,115,22,0.45)]"
         />
       </div>
       <h1 className="font-display font-black text-3xl tracking-tight">
-        CRISPR <span className="text-orange-400">'26</span>
+        SYNORA<span className="text-orange-400"></span>
       </h1>
       <p className="text-xs text-slate-400 mt-1.5 tracking-wide uppercase font-semibold">
         {EVENT_DETAILS.institution}

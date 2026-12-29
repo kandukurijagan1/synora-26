@@ -66,7 +66,7 @@ export const RegistrationClosed: React.FC<RegistrationClosedProps> = ({
           </h2>
           <p className="text-sm text-gray-400 mb-3">
             {gateStatus?.message ||
-              "Online delegate registrations for CRISPR '26 Workshop are officially closed."}
+              "Online delegate registrations for SYNORA Workshop are officially closed."}
           </p>
           <div className="inline-flex items-center gap-2 px-4 py-1.5 rounded-full bg-red-500/10 border border-red-500/30 text-xs font-semibold text-red-300">
             <span className={`w-2 h-2 rounded-full ${isNotYetOpen ? 'bg-amber-400' : 'bg-red-500'} animate-ping`} />
@@ -155,7 +155,7 @@ export const RegistrationClosed: React.FC<RegistrationClosedProps> = ({
           </div>
 
           <h3 className="font-display font-extrabold text-xl sm:text-2xl text-white mb-4">
-            Registrations for CRISPR '26 Workshop Are Officially Closed
+            Registrations for SYNORA Workshop Are Officially Closed
           </h3>
 
           <div className="max-w-2xl mx-auto p-4 rounded-xl bg-red-950/20 border border-red-500/20 mb-6 text-xs sm:text-sm text-red-200 leading-relaxed">
@@ -163,7 +163,7 @@ export const RegistrationClosed: React.FC<RegistrationClosedProps> = ({
           </div>
 
           <p className="text-xs sm:text-sm text-gray-300 max-w-xl mx-auto mb-8 leading-relaxed">
-            We sincerely thank all delegates, faculty, and institutions across the country for the tremendous enthusiasm in CRISPR '26 National Level Workshop!
+            We sincerely thank all delegates, faculty, and institutions across the country for the tremendous enthusiasm in SYNORA National Level Workshop!
           </p>
 
           {/* Quick Logistics Bar */}

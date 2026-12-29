@@ -2543,3 +2543,75 @@ export async function fetchAuthOnboardingReadiness(
     return { ...empty, message: err?.message || 'Failed to load auth readiness status.' };
   }
 }
+
+export interface SecurityAlertEntry {
+  id: string;
+  severity: 'info' | 'warning' | 'high' | 'critical';
+  category: string;
+  actor_email: string | null;
+  actor_role: string | null;
+  target_type: string | null;
+  target_id: string | null;
+  summary: string;
+  metadata: Record<string, unknown>;
+  acknowledged: boolean;
+  acknowledged_by: string | null;
+  acknowledged_at: string | null;
+  created_at: string;
+}
+
+export async function setSecurityLockdown(
+  enabled: boolean,
+  reason: string,
+  confirmPhrase: string
+): Promise<{ ok: boolean; securityLockdown?: boolean; missingMigration?: boolean; message: string }> {
+  if (!isSupabaseConfigured || !supabase) {
+    return { ok: false, message: 'Supabase is not configured.' };
+  }
+  const { data, error } = await supabase.rpc('set_security_lockdown', {
+    p_enabled: enabled,
+    p_reason: reason.trim().slice(0, 240) || null,
+    p_confirm_phrase: confirmPhrase.trim(),
+  });
+  if (error) {
+    const missing = error.code === 'PGRST202' || /could not find the function/i.test(error.message || '');
+    return { ok: false, missingMigration: missing, message: missing ? 'Migration 044 is not applied yet.' : error.message };
+  }
+  return {
+    ok: Boolean(data?.ok),
+    securityLockdown: typeof data?.securityLockdown === 'boolean' ? data.securityLockdown : undefined,
+    message: String(data?.message || (data?.ok ? 'Lockdown state updated.' : 'Action denied.')),
+  };
+}
+
+export async function fetchSecurityAlerts(
+  onlyUnacked = false,
+  limit = 50
+): Promise<{ ok: boolean; missingMigration?: boolean; alerts: SecurityAlertEntry[]; message?: string }> {
+  if (!isSupabaseConfigured || !supabase) {
+    return { ok: false, alerts: [], message: 'Supabase is not configured.' };
+  }
+  const { data, error } = await supabase.rpc('list_security_alerts', {
+    p_only_unacked: onlyUnacked,
+    p_limit: limit,
+  });
+  if (error) {
+    const missing = error.code === 'PGRST202' || /could not find the function/i.test(error.message || '');
+    return { ok: false, missingMigration: missing, alerts: [], message: missing ? 'Migration 044 is not applied yet.' : error.message };
+  }
+  const d = (data || {}) as { ok?: boolean; alerts?: SecurityAlertEntry[]; message?: string };
+  return {
+    ok: Boolean(d.ok),
+    alerts: Array.isArray(d.alerts) ? d.alerts : [],
+    message: d.message,
+  };
+}
+
+export async function acknowledgeSecurityAlert(alertId: string): Promise<{ ok: boolean; message: string }> {
+  if (!isSupabaseConfigured || !supabase) {
+    return { ok: false, message: 'Supabase is not configured.' };
+  }
+  const { data, error } = await supabase.rpc('acknowledge_security_alert', { p_alert_id: alertId });
+  if (error) return { ok: false, message: error.message };
+  return { ok: Boolean(data?.ok), message: String(data?.message || '') };
+}

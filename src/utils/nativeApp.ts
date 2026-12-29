@@ -7,6 +7,7 @@ import { Share } from '@capacitor/share';
 import type { SupabaseClient } from '@supabase/supabase-js';
 
 export const NATIVE_OAUTH_REDIRECT_URL = 'com.simats.crispr26://auth/callback';
+export const NATIVE_OAUTH_VIEW_KEY = 'synora_native_oauth_view';
 export const UPDATE_MANIFEST_URL = 'https://synorahackathon.netlify.app/version.json';
 
 export interface AppVersionInfo {
@@ -205,7 +206,12 @@ export function isNativeAndroidApp(): boolean {
  */
 export function getOAuthRedirectUrl(view: 'organizer' | 'team' | 'register' | 'pass'): string {
   if (isNativeAndroidApp()) {
-    return `${NATIVE_OAUTH_REDIRECT_URL}?view=${view}`;
+    try {
+      localStorage.setItem(NATIVE_OAUTH_VIEW_KEY, view);
+    } catch {}
+    // Return exact registered redirect URI (no ?view= query string) so strict allowlist
+    // matching in Supabase never falls back to Site URL inside the Chrome Custom Tab.
+    return NATIVE_OAUTH_REDIRECT_URL;
   }
   return `${window.location.origin}${window.location.pathname}?${view}=1`;
 }
@@ -216,11 +222,11 @@ export function getOAuthRedirectUrl(view: 'organizer' | 'team' | 'register' | 'p
  */
 export async function launchNativeOAuthIfNeeded(oauthUrl?: string | null): Promise<void> {
   if (!isNativeAndroidApp() || !oauthUrl) return;
-  await Browser.open({ url: oauthUrl, windowName: '_self' });
+  await Browser.open({ url: oauthUrl, toolbarColor: '#090514', windowName: '_self' });
 }
 
 /**
- * Registers the deep-link listener for `com.simats.crispr26://auth/callback?code=...&view=...`
+ * Registers the deep-link listener for `com.simats.crispr26://auth/callback?code=...`
  * so PKCE code exchange completes inside the native app after Chrome Custom Tab closes.
  */
 export function registerNativeAuthListener(
@@ -231,6 +237,7 @@ export function registerNativeAuthListener(
 
   let handle: { remove: () => Promise<void> } | null = null;
   let disposed = false;
+  let lastHandledCode = '';
 
   const handleUrl = async (rawUrl: string) => {
     if (!rawUrl || !rawUrl.startsWith(NATIVE_OAUTH_REDIRECT_URL)) return;
@@ -238,9 +245,37 @@ export function registerNativeAuthListener(
       await Browser.close().catch(() => {});
       const parsed = new URL(rawUrl);
       const code = parsed.searchParams.get('code');
-      const viewParam = parsed.searchParams.get('view') || '';
+      const authError = parsed.searchParams.get('error');
+      let storedView = '';
+      try {
+        storedView = localStorage.getItem(NATIVE_OAUTH_VIEW_KEY) || '';
+        localStorage.removeItem(NATIVE_OAUTH_VIEW_KEY);
+      } catch {}
+      const viewParam = parsed.searchParams.get('view') || storedView;
+      if (authError) {
+        window.dispatchEvent(
+          new CustomEvent('synora-oauth-error', {
+            detail: { message: 'Google sign-in was cancelled or denied. Please tap Continue with Google to try again.' },
+          })
+        );
+        return;
+      }
       if (code) {
-        await supabase.auth.exchangeCodeForSession(code);
+        if (code === lastHandledCode) return;
+        lastHandledCode = code;
+        const { error: exchangeError } = await supabase.auth.exchangeCodeForSession(code);
+        if (exchangeError) {
+          // Never replay a consumed/expired single-use PKCE authorization code; prompt a fresh OAuth flow
+          window.dispatchEvent(
+            new CustomEvent('synora-oauth-error', {
+              detail: {
+                message:
+                  'Sign-in link expired or was already used. Please tap Continue with Google to start a new sign-in.',
+              },
+            })
+          );
+          return;
+        }
       }
       if (viewParam === 'organizer' || viewParam === 'team' || viewParam === 'pass') {
         onNavigateView(viewParam);
@@ -248,7 +283,7 @@ export function registerNativeAuthListener(
         onNavigateView('home');
         setTimeout(() => {
           document.getElementById('register')?.scrollIntoView({ behavior: 'smooth' });
-        }, 120);
+        }, 180);
       }
     } catch {
       // Errors surface via Supabase auth state listener

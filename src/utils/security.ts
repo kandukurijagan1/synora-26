@@ -301,21 +301,26 @@ function storeUiSession(
 export async function restoreSupabaseOrganizerSession(): Promise<OrganizerSession | null> {
   if (!isSupabaseConfigured || !supabase) return null;
   try {
-    const { data: sessionData } = await supabase.auth.getSession();
+    const { data: sessionData, error: sessionError } = await supabase.auth.getSession();
+    if (sessionError) return null;
     const authSession = sessionData?.session;
     const email = authSession?.user?.email?.trim().toLowerCase();
-    if (!authSession || !email) return null;
+    const emailVerified =
+      Boolean(authSession?.user?.email_confirmed_at) ||
+      authSession?.user?.user_metadata?.email_verified === true;
+    if (!authSession || !authSession.access_token || !email || !emailVerified) return null;
 
-    const { data: accessRow } = await supabase
+    const { data: accessRow, error: accessError } = await supabase
       .from('organizer_access')
       .select('email, role')
       .eq('email', email)
       .maybeSingle();
 
-    if (!accessRow) return null;
+    if (accessError || !accessRow) return null;
+    if (String(accessRow.email || '').trim().toLowerCase() !== email) return null;
 
     const mappedRole: OrganizerSession['role'] | null =
-      email === PRIMARY_ADMIN_EMAIL || accessRow.role === 'admin'
+      accessRow.role === 'admin'
         ? 'superadmin'
         : accessRow.role === 'reception'
           ? 'reception'

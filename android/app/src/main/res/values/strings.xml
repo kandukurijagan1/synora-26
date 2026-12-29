@@ -1,7 +1,18 @@
 <?xml version='1.0' encoding='utf-8'?>
 <resources>
-    <string name="app_name">CRISPR \'26</string>
-    <string name="title_activity_main">CRISPR \'26</string>
+    <string name="app_name">SYNORA</string>
+    <string name="title_activity_main">SYNORA</string>
     <string name="package_name">com.simats.crispr26</string>
     <string name="custom_url_scheme">com.simats.crispr26</string>
+    <string name="twa_host">synorahackathon.netlify.app</string>
+    <string name="twa_launch_url">https://synorahackathon.netlify.app/?app=1</string>
+    <string name="asset_statements" translatable="false">
+        [{
+            \"relation\": [\"delegate_permission/common.handle_all_urls\"],
+            \"target\": {
+                \"namespace\": \"web\",
+                \"site\": \"https://synorahackathon.netlify.app\"
+            }
+        }]
+    </string>
 </resources>

@@ -85,7 +85,7 @@ export const AppBottomNav: React.FC<AppBottomNavProps> = ({
               <div>
                 <h2 className="text-base font-bold text-white">More Sections</h2>
                 <p className="text-[11px] text-slate-400">
-                  All features synced live with CRISPR &apos;26
+                  All features synced live with SYNORA
                 </p>
               </div>
               <button

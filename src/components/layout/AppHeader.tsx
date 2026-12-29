@@ -11,7 +11,7 @@ interface AppHeaderProps {
 }
 
 const VIEW_TITLES: Record<AppView, string> = {
-  home: "CRISPR '26",
+  home: "SYNORA",
   team: 'Team Portal',
   onboard: 'Login Check',
   pass: 'Digital Pass',
@@ -64,7 +64,7 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
           ) : (
             <img
               src="./logo.jpg"
-              alt="CRISPR '26"
+              alt="SYNORA"
               className="w-8 h-8 rounded-full object-cover border border-orange-400/75 shadow-[0_0_12px_rgba(249,115,22,0.35)] shrink-0"
             />
           )}

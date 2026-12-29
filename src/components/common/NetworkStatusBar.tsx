@@ -105,7 +105,7 @@ export const NetworkStatusBar: React.FC<NetworkStatusBarProps> = ({ onOpenPass, 
       </div>
       <h2 className="font-display font-bold text-2xl text-white">No Internet Connection</h2>
       <p className="text-sm text-slate-400 mt-2 max-w-sm leading-relaxed">
-        CRISPR &apos;26 needs a connection for live registration, Team Portal, and Problem Statement selection. Check Wi-Fi or mobile data and retry.
+        SYNORA needs a connection for live registration, Team Portal, and Problem Statement selection. Check Wi-Fi or mobile data and retry.
       </p>
       <div className="mt-6 flex flex-col gap-2.5 w-full max-w-xs">
         <button

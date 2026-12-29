@@ -1,0 +1,39 @@
+{
+  "project_info": {
+    "project_number": "604281415022",
+    "project_id": "synora-26-c826f",
+    "storage_bucket": "synora-26-c826f.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:604281415022:android:49c2ffbe38dbece9058d7f",
+        "android_client_info": {
+          "package_name": "com.simats.crispr26"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "604281415022-884aahbel874dgqac4t0iitoecj7avas.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyBBJyNOMDmCpV1C6Y-GTW3DxIyv5X2EWDA"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "604281415022-884aahbel874dgqac4t0iitoecj7avas.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
