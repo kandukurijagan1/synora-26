@@ -1158,7 +1158,7 @@ export const TeamPortalView: React.FC<TeamPortalViewProps> = ({ onBackHome, onOp
                       const full = used >= ps.maxTeams;
                       return (
                         <option key={ps.code} value={label} disabled={full}>
-                          {label} [{used}/{ps.maxTeams} {full ? 'FULL' : 'slots'}]
+                          {label}{full ? ' (FULL)' : ''}
                         </option>
                       );
                     })}
