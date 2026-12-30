@@ -161,7 +161,7 @@ export const DigitalPassView: React.FC<DigitalPassViewProps> = ({
         width: 360,
         height: 360,
         type: 'canvas',
-        data: ticket.registrationId || payload,
+        data: ticket.teamId || payload,
         margin: 16,
         qrOptions: {
           typeNumber: 0,

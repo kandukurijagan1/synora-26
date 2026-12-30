@@ -84,6 +84,7 @@ export const TeamPortalView: React.FC<TeamPortalViewProps> = ({ onBackHome, onOp
   const [psOptions, setPsOptions] = useState<ProblemStatementItem[]>([]);
   const [psUsage, setPsUsage] = useState<Record<string, number>>({});
   const [selectedPS, setSelectedPS] = useState('');
+  const [customPSText, setCustomPSText] = useState('');
   const [locking, setLocking] = useState(false);
   const [psMessage, setPsMessage] = useState<string | null>(null);
 
@@ -602,9 +603,18 @@ export const TeamPortalView: React.FC<TeamPortalViewProps> = ({ onBackHome, onOp
 
     const expectedGen = authGenRef.current;
     const expectedTeamId = ticket.teamId;
+    const isOpenPS =
+      (chosenObj?.code || '').toUpperCase().startsWith('OPEN') ||
+      selectedPS.toUpperCase().startsWith('OPEN');
+    const customTrim = customPSText.trim();
+    if (isOpenPS && !customTrim) {
+      setPsMessage('Please enter your own problem statement before locking.');
+      return;
+    }
+    const finalPSLabel = isOpenPS ? `OPEN: ${customTrim}` : selectedPS;
     setLocking(true);
     setPsMessage(null);
-    const res = await lockProblemStatement(ticket, selectedPS, chosenObj?.code);
+    const res = await lockProblemStatement(ticket, finalPSLabel, chosenObj?.code);
     if (authGenRef.current !== expectedGen || activeTeamIdRef.current !== expectedTeamId) return;
     setLocking(false);
     if (res.ok && res.ticket) {
@@ -1153,6 +1163,21 @@ export const TeamPortalView: React.FC<TeamPortalViewProps> = ({ onBackHome, onOp
                       );
                     })}
                   </select>
+                  {selectedPS.toUpperCase().startsWith('OPEN') && (
+                    <div className="space-y-1.5">
+                      <label className="block text-xs font-semibold text-cyan-300">
+                        Enter Your Own Problem Statement *
+                      </label>
+                      <textarea
+                        required
+                        rows={3}
+                        value={customPSText}
+                        onChange={(e) => setCustomPSText(e.target.value)}
+                        placeholder="Describe your custom problem statement title and solution idea..."
+                        className="w-full px-3.5 py-2.5 bg-slate-950 border border-cyan-500/50 rounded-lg text-white text-sm placeholder-slate-500 focus:outline-none focus:border-cyan-400"
+                      />
+                    </div>
+                  )}
                   {psOptions.length === 0 && (
                     <p className="text-xs text-slate-400">
                       Organizers have not published active problem statements right now. Click Refresh after they are added.
