@@ -530,7 +530,9 @@ export class SynoraApi {
       return { ok: false, teams: [] };
     };
 
-    const [sbRes, sheetRes] = await Promise.all([fetchSupabase(), fetchSheet()]);
+    // Fast path: return Supabase immediately (~200ms) instead of blocking on Google Apps Script
+    const sbRes = await fetchSupabase();
+    const sheetRes = sbRes.ok ? { ok: false, teams: [] as TeamTicket[] } : await fetchSheet();
     const sbTeams = sbRes.teams;
     const sheetTeams = sheetRes.teams;
 
