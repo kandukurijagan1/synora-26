@@ -781,7 +781,7 @@ const TEAM_DETAIL_COLUMNS_NO_BLOBS = [
 let teamsCacheData: TeamTicket[] | null = null;
 let teamsCacheTs = 0;
 let teamsInFlight: Promise<TeamTicket[]> | null = null;
-const TEAMS_CACHE_TTL_MS = 30_000;
+const TEAMS_CACHE_TTL_MS = 60_000;
 
 export function invalidateTeamsCache(): void {
   teamsCacheData = null;
