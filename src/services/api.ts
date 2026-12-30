@@ -514,7 +514,7 @@ export class SynoraApi {
     const fetchSheet = async (): Promise<{ ok: boolean; teams: TeamTicket[] }> => {
       try {
         const controller = new AbortController();
-        const timeoutId = setTimeout(() => controller.abort(), 12000);
+        const timeoutId = setTimeout(() => controller.abort(), isSupabaseConfigured ? 3500 : 12000);
         const res = await fetch(`${this.getScriptUrl()}?${params.toString()}`, {
           method: 'GET',
           signal: controller.signal
