@@ -1125,7 +1125,7 @@ test('Migration 023, compact public assets, zero-blob teams insert, and campus-W
   const sbApi = readText('src/services/supabaseApi.ts');
   assert.match(sbApi, /payment_screenshot_base64:\s*null/);
   assert.match(sbApi, /college_id_card_base64:\s*null/);
-  assert.match(sbApi, /const TEAMS_CACHE_TTL_MS = 30_000;/);
+  assert.match(sbApi, /const TEAMS_CACHE_TTL_MS = 60_000;/);
   const listWithAddonBlock = sbApi.slice(
     sbApi.indexOf('const TEAM_LIST_COLUMNS_WITH_ADDON ='),
     sbApi.indexOf('const TEAM_DETAIL_COLUMNS_NO_BLOBS =')

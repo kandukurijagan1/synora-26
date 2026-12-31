@@ -399,20 +399,22 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
     }
   }, [isAnyModalOpen]);
 
-  // Initialize and validate session on mount
+  // Initialize and validate session on mount (fail-closed, cancellation-safe)
   useEffect(() => {
+    let authMountCancelled = false;
     try {
       localStorage.removeItem('crispr26_google_client_id');
     } catch {}
     void (async () => {
       // Check lockout status
       const lock = getLockoutStatus();
-      if (lock.isLocked) {
+      if (lock.isLocked && !authMountCancelled) {
         setLockoutTimer(lock.remainingSeconds);
       }
 
       // Verify signed active session
       const validSession = await validateActiveSession();
+      if (authMountCancelled) return;
       if (validSession) {
         if (window.location.search.includes('organizer=') || window.location.search.includes('code=') || window.location.hash.includes('access_token=')) {
           window.history.replaceState({}, '', `${window.location.pathname}#organizer`);
@@ -421,21 +423,31 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
         setIsAuthenticated(true);
         setOrganizerName(validSession.name);
         void handleSyncSheet(false);
+      } else {
+        setIsAuthenticated(false);
+        setSession(null);
+        setOrganizerName('');
+        setTeams([]);
       }
     })();
 
     let authSub: { unsubscribe: () => void } | undefined;
     if (isSupabaseConfigured && supabase) {
       const { data } = supabase.auth.onAuthStateChange((event, authSession) => {
+        if (authMountCancelled) return;
         if (event === 'SIGNED_OUT') {
+          authMountCancelled = true;
+          terminateSession('Signed out.');
           setIsAuthenticated(false);
           setSession(null);
           setOrganizerName('');
+          setTeams([]);
           return;
         }
         if (event === 'SIGNED_IN' && authSession?.user?.email) {
           void restoreSupabaseOrganizerSession().then((sbSession) => {
-            if (sbSession) {
+            if (authMountCancelled) return;
+            if (sbSession && (sbSession.email || '').toLowerCase() === authSession.user.email?.toLowerCase()) {
               if (window.location.search.includes('organizer=') || window.location.search.includes('code=') || window.location.hash.includes('access_token=')) {
                 window.history.replaceState({}, '', `${window.location.pathname}#organizer`);
               }

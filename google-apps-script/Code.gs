@@ -2719,6 +2719,23 @@ function findTicketByIdOrEmail(ss, query, verifyEmail) {
 }
 
 // ─── FETCH ALL REGISTERED TEAMS (LIVE SYNC) ──────────────────────────
+function getAllTeamsCached_(ss) {
+  var CACHE_KEY = "synora_all_teams_v1";
+  try {
+    var cache = CacheService.getScriptCache();
+    var cached = cache.get(CACHE_KEY);
+    if (cached) return JSON.parse(cached);
+    var teams = getAllTeamsFromRegistrationSheet(ss);
+    var serialized = JSON.stringify(teams);
+    if (serialized.length < 90000) {
+      cache.put(CACHE_KEY, serialized, 45);
+    }
+    return teams;
+  } catch (err) {
+    return getAllTeamsFromRegistrationSheet(ss);
+  }
+}
+
 function getAllTeamsFromRegistrationSheet(ss) {
   ss = getSpreadsheet(ss);
   if (!ss) return [];
@@ -4758,7 +4775,7 @@ function doGet(e) {
     if (action === "getallteams" || action === "getteams" || action === "getall" || action === "sync" || action === "all") {
       var teamAuth = requireAuthorizedRequest(STAFF_ROLES, params, e, null);
       if (!teamAuth.ok) return createJsonResponse({ status: "unauthorized", message: teamAuth.error }, callback);
-      var allTeams = getAllTeamsFromRegistrationSheet(ss);
+      var allTeams = getAllTeamsCached_(ss);
       return createJsonResponse({ status: "success", data: allTeams, total: allTeams.length }, callback);
     }
 
