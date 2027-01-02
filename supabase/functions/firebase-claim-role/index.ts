@@ -1,5 +1,6 @@
 import { serve } from 'https://deno.land/std@0.224.0/http/server.ts';
 import { verifyFirebaseRs256 } from '../_shared/verifyAuthJwt.ts';
+import { guardJsonResponse, recordSecurityAlertRest } from '../_shared/securityGuard.ts';
 
 function buildAllowedOrigins(): Set<string> {
   const set = new Set<string>([
@@ -84,6 +85,22 @@ function bytesToB64Url(bytes: Uint8Array): string {
   let bin = '';
   for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
   return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+// Coalesce bot-blocked alerts via shared guard (max 1 DB row per 60s per isolate)
+async function recordBotBlockedAlert(email: string, uid: string): Promise<void> {
+  const supabaseUrl = String(Deno.env.get('SUPABASE_URL') || '').trim().replace(/\/+$/, '');
+  const serviceKey = String(Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') || '').trim();
+  await recordSecurityAlertRest(supabaseUrl, serviceKey, {
+    severity: 'warning',
+    category: 'bot_login_blocked',
+    actorEmail: email,
+    actorRole: 'unregistered',
+    targetType: 'firebase_claim_role',
+    targetId: uid,
+    summary: 'Blocked unregistered Google account attempting login while registration is closed.',
+    metadata: { code: 'UNREGISTERED_ACCOUNT' },
+  });
 }
 
 // Short 10s isolate cache for non-PII `event_config` registration-open flag
@@ -258,10 +275,7 @@ async function getGoogleAccessToken(sa: { client_email: string; private_key: str
 serve(async (req) => {
   const cors = getCorsHeaders(req);
   const respond = (payload: Record<string, unknown>, status = 200, extraHeaders?: Record<string, string>) =>
-    new Response(JSON.stringify(payload), {
-      status,
-      headers: { ...cors, 'Content-Type': 'application/json', ...(extraHeaders || {}) },
-    });
+    guardJsonResponse(payload, status, cors, extraHeaders);
 
   if (req.method === 'OPTIONS') return new Response('ok', { headers: cors });
   if (req.method !== 'POST') return respond({ ok: false, error: 'Method not allowed' }, 405);
@@ -295,6 +309,7 @@ serve(async (req) => {
     // BEFORE consuming Google OAuth, pacing slots, Identity Toolkit quota, or telemetry DB writes.
     const eligibility = await isClosedEventUnknownAccount(verified.email);
     if (eligibility === 'deny_unregistered') {
+      void recordBotBlockedAlert(verified.email, uid);
       return respond(
         {
           ok: false,

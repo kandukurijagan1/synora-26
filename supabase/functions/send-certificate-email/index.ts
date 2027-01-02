@@ -8,6 +8,7 @@
 
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.49.1';
 import { verifyBearerJwt } from '../_shared/verifyAuthJwt.ts';
+import { guardJsonResponse, recordSecurityAlert } from '../_shared/securityGuard.ts';
 
 const DEFAULT_ALLOWED_ORIGINS = new Set([
   'https://synorahackathon.netlify.app',
@@ -124,10 +125,7 @@ function estimateBase64Bytes(base64: string): number {
 }
 
 function jsonResponse(body: Record<string, unknown>, status: number, corsHeaders: Record<string, string>): Response {
-  return new Response(JSON.stringify(body), {
-    status,
-    headers: { ...corsHeaders, 'Content-Type': 'application/json', 'X-Content-Type-Options': 'nosniff' },
-  });
+  return guardJsonResponse(body, status, corsHeaders);
 }
 
 Deno.serve(async (req: Request) => {
@@ -181,11 +179,27 @@ Deno.serve(async (req: Request) => {
       .maybeSingle();
 
     if (accessErr || !accessRow) {
+      await recordSecurityAlert(adminClient, {
+        severity: 'high',
+        category: 'unauthorized_cert_dispatch',
+        actorEmail,
+        actorRole: 'non_staff',
+        targetType: 'send_certificate_email',
+        summary: 'Blocked unauthorized certificate email dispatch attempt.',
+      });
       return respond({ success: false, message: 'Forbidden: insufficient certificate dispatch permission.' }, 403);
     }
     const actorRole = String(accessRow.role || '').toLowerCase();
     const isAdmin = actorRole === 'admin';
     if (!ALLOWED_ROLES.has(actorRole)) {
+      await recordSecurityAlert(adminClient, {
+        severity: 'high',
+        category: 'unauthorized_cert_dispatch',
+        actorEmail,
+        actorRole,
+        targetType: 'send_certificate_email',
+        summary: `Blocked certificate email dispatch by unauthorized role: ${actorRole}.`,
+      });
       return respond({ success: false, message: 'Forbidden: insufficient certificate dispatch permission.' }, 403);
     }
 
@@ -728,6 +742,18 @@ Deno.serve(async (req: Request) => {
         .from('teams')
         .update({ certificate_emailed_at: new Date().toISOString() })
         .eq('team_id', teamId);
+    }
+    if (sent && (allowIneligible || allowWithoutFeedback || forceResend)) {
+      await recordSecurityAlert(adminClient, {
+        severity: 'warning',
+        category: 'cert_admin_override',
+        actorEmail,
+        actorRole,
+        targetType: 'teams',
+        targetId: teamId,
+        summary: `Admin override used for certificate dispatch on team ${teamId}.`,
+        metadata: { allowIneligible, allowWithoutFeedback, forceResend },
+      });
     }
 
     return respond(

@@ -15,6 +15,7 @@
 
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.49.1';
 import { verifyBearerJwt } from '../_shared/verifyAuthJwt.ts';
+import { guardJsonResponse, recordSecurityAlert } from '../_shared/securityGuard.ts';
 
 const DEFAULT_ALLOWED_ORIGINS = new Set([
   'https://synorahackathon.netlify.app',
@@ -147,10 +148,7 @@ function matchesMagicBytes(bytes: Uint8Array, mimeType: string): boolean {
 }
 
 function jsonResponse(body: Record<string, unknown>, status: number, corsHeaders: Record<string, string>): Response {
-  return new Response(JSON.stringify(body), {
-    status,
-    headers: { ...corsHeaders, 'Content-Type': 'application/json', 'X-Content-Type-Options': 'nosniff' },
-  });
+  return guardJsonResponse(body, status, corsHeaders);
 }
 
 Deno.serve(async (req: Request) => {
@@ -281,6 +279,16 @@ Deno.serve(async (req: Request) => {
         return respond({ ok: false, message: 'Team registration not found.' }, 404);
       }
       if (String(teamRow.leader_email || '').trim().toLowerCase() !== userEmail) {
+        await recordSecurityAlert(adminClient, {
+          severity: 'high',
+          category: 'unauthorized_upload_attempt',
+          actorEmail: userEmail,
+          actorRole: 'participant',
+          targetType: 'teams',
+          targetId: teamId,
+          summary: `Blocked cross-team edit-mode document upload attempt targeting ${teamId}.`,
+          metadata: { docType },
+        });
         return respond({ ok: false, message: 'Forbidden: only the registered Team Leader can upload proof.' }, 403);
       }
       if (teamRow.checked_in === true) {
@@ -315,6 +323,15 @@ Deno.serve(async (req: Request) => {
       p_team_password: teamPassword,
     });
     if (verifyErr || verified !== true) {
+      await recordSecurityAlert(adminClient, {
+        severity: 'warning',
+        category: 'invalid_upload_secret',
+        actorRole: 'unverified',
+        targetType: 'teams',
+        targetId: teamId,
+        summary: `Rejected registration document upload with invalid verification secret for ${teamId}.`,
+        metadata: { docType },
+      });
       return respond({ ok: false, message: 'Unauthorized: invalid team verification secret.' }, 403);
     }
 

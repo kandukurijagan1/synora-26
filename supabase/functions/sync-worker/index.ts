@@ -17,6 +17,7 @@
 
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.49.1';
 import { verifyBearerJwt } from '../_shared/verifyAuthJwt.ts';
+import { guardJsonResponse, readBoundedJson, recordSecurityAlert } from '../_shared/securityGuard.ts';
 
 const DEFAULT_ALLOWED_ORIGINS = new Set([
   'https://kandukurijagan1.github.io',
@@ -154,14 +155,7 @@ function buildGasRegistrationParams(
 Deno.serve(async (req: Request) => {
   const corsHeaders = buildCorsHeaders(req);
   const respond = (data: Record<string, unknown>, status: number) =>
-    new Response(JSON.stringify(data), {
-      status,
-      headers: {
-        ...corsHeaders,
-        'Content-Type': 'application/json',
-        'X-Content-Type-Options': 'nosniff',
-      },
-    });
+    guardJsonResponse(data, status, corsHeaders);
 
   if (req.method === 'OPTIONS') return new Response('ok', { headers: corsHeaders });
   if (req.method !== 'POST') return respond({ ok: false, message: 'Method not allowed.' }, 405);
@@ -186,6 +180,13 @@ Deno.serve(async (req: Request) => {
   if (!authorized) {
     const authHeader = req.headers.get('authorization') || '';
     if (!authHeader.startsWith('Bearer ')) {
+      await recordSecurityAlert(adminClient, {
+        severity: 'high',
+        category: 'unauthorized_sync_trigger',
+        actorRole: 'unverified',
+        targetType: 'sync_worker',
+        summary: 'Blocked unauthorized sync-worker invocation (missing bearer token or secret).',
+      });
       return respond({ ok: false, message: 'Unauthorized.' }, 401);
     }
     const token = authHeader.slice(7).trim();
@@ -195,6 +196,13 @@ Deno.serve(async (req: Request) => {
     });
     const email = verifiedUser?.email || '';
     if (!email) {
+      await recordSecurityAlert(adminClient, {
+        severity: 'high',
+        category: 'unauthorized_sync_trigger',
+        actorRole: 'unverified',
+        targetType: 'sync_worker',
+        summary: 'Blocked sync-worker invocation with invalid bearer token.',
+      });
       return respond({ ok: false, message: 'Invalid session token.' }, 401);
     }
     const { data: accessRow } = await adminClient
@@ -203,6 +211,14 @@ Deno.serve(async (req: Request) => {
       .eq('email', email)
       .maybeSingle();
     if (!accessRow || String(accessRow.role || '').toLowerCase() !== 'admin') {
+      await recordSecurityAlert(adminClient, {
+        severity: 'high',
+        category: 'unauthorized_sync_trigger',
+        actorEmail: email,
+        actorRole: String(accessRow?.role || 'non_staff'),
+        targetType: 'sync_worker',
+        summary: 'Blocked non-admin attempt to trigger sync-worker.',
+      });
       return respond({ ok: false, message: 'Admin access required.' }, 403);
     }
     authorized = true;
@@ -218,12 +234,13 @@ Deno.serve(async (req: Request) => {
   }
 
   let limit = 10;
-  try {
-    const body = await req.json();
-    if (body && typeof body.limit === 'number') {
-      limit = Math.max(1, Math.min(25, Math.floor(body.limit)));
-    }
-  } catch {}
+  const parsedBody = await readBoundedJson<{ limit?: number }>(req, 4 * 1024);
+  if (!parsedBody.ok && parsedBody.status === 413) {
+    return respond({ ok: false, message: parsedBody.error }, 413);
+  }
+  if (parsedBody.ok && typeof parsedBody.data.limit === 'number') {
+    limit = Math.max(1, Math.min(25, Math.floor(parsedBody.data.limit)));
+  }
 
   const workerId = `edge-${crypto.randomUUID().slice(0, 8)}`;
   const { data: claimed, error: claimErr } = await adminClient.rpc('claim_registration_sync_jobs', {

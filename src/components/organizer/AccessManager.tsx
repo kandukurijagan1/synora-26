@@ -20,6 +20,7 @@ import {
   setSecurityLockdown,
 } from '../../services/platformService';
 import { removeAuthorizedOrganizer } from '../../utils/security';
+import { SecurityGuardStatusCard } from './SecurityGuardStatusCard';
 
 interface AccessManagerProps {
   currentUserEmail: string;
@@ -334,6 +335,12 @@ export const AccessManager: React.FC<AccessManagerProps> = ({
           )}
         </div>
       </div>
+
+      {/* 7-Layer Full-Stack Security Guard Posture */}
+      <SecurityGuardStatusCard
+        alertsActive={!alertsNotice}
+        unackedAlerts={alerts.filter((a) => !a.acknowledged).length}
+      />
 
       {/* Emergency Security Lockdown & 2-Step Verification Reminder */}
       <div className="space-y-3 bg-rose-950/30 border border-rose-500/35 rounded-xl p-4">

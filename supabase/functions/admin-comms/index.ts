@@ -19,6 +19,7 @@
 
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.49.1';
 import { verifyBearerJwt } from '../_shared/verifyAuthJwt.ts';
+import { guardJsonResponse, recordSecurityAlert } from '../_shared/securityGuard.ts';
 
 const DEFAULT_ALLOWED_ORIGINS = new Set([
   'https://synorahackathon.netlify.app',
@@ -121,14 +122,7 @@ function jsonResponse(
   status: number,
   corsHeaders: Record<string, string>
 ): Response {
-  return new Response(JSON.stringify(body), {
-    status,
-    headers: {
-      ...corsHeaders,
-      'Content-Type': 'application/json',
-      'X-Content-Type-Options': 'nosniff',
-    },
-  });
+  return guardJsonResponse(body, status, corsHeaders);
 }
 
 function generateTicketCode(): string {
@@ -675,6 +669,15 @@ Deno.serve(async (req: Request) => {
         .eq('email', authUser.email)
         .maybeSingle();
       if (accessErr || !accessRow || !STAFF_ROLES.has(String(accessRow.role || '').toLowerCase())) {
+        await recordSecurityAlert(adminClient, {
+          severity: 'high',
+          category: 'unauthorized_comms_attempt',
+          actorEmail: authUser.email,
+          actorRole: String(accessRow?.role || 'non_staff'),
+          targetType: 'admin_comms',
+          targetId: 'reply_ticket',
+          summary: 'Blocked unauthorized attempt to reply to a support ticket.',
+        });
         return respond({ ok: false, message: 'Forbidden: only Admin or Coordinator can reply to tickets.' }, 403);
       }
 
@@ -800,6 +803,15 @@ Deno.serve(async (req: Request) => {
           .eq('email', authUser.email)
           .maybeSingle();
         if (!accessRow || !STAFF_ROLES.has(String(accessRow.role || '').toLowerCase())) {
+          await recordSecurityAlert(adminClient, {
+            severity: 'high',
+            category: 'unauthorized_comms_attempt',
+            actorEmail: authUser.email,
+            actorRole: String(accessRow?.role || 'non_staff'),
+            targetType: 'admin_comms',
+            targetId: eventType,
+            summary: `Blocked unauthorized staff-only alert trigger: ${eventType}.`,
+          });
           return respond({ ok: false, message: 'Forbidden.' }, 403);
         }
       }
@@ -893,6 +905,15 @@ Deno.serve(async (req: Request) => {
         .eq('email', authUser.email)
         .maybeSingle();
       if (accessErr || !accessRow || !STAFF_ROLES.has(String(accessRow.role || '').toLowerCase())) {
+        await recordSecurityAlert(adminClient, {
+          severity: 'high',
+          category: 'unauthorized_comms_attempt',
+          actorEmail: authUser.email,
+          actorRole: String(accessRow?.role || 'non_staff'),
+          targetType: 'admin_comms',
+          targetId: 'resend_registration_email',
+          summary: 'Blocked unauthorized attempt to resend a registration confirmation email.',
+        });
         return respond({ ok: false, message: 'Only authorized organizers can resend registration emails.' }, 403);
       }
 

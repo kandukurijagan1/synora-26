@@ -81,7 +81,12 @@ export const Hero: React.FC<HeroProps> = ({ onOpenPass, onViewSchedule }) => {
               alt="SYNORA Emblem"
               className="w-full h-full object-cover rounded-full"
               onError={(e) => {
-                (e.target as HTMLElement).parentElement!.innerHTML = '<div class="w-full h-full flex items-center justify-center font-display font-extrabold text-white text-2xl bg-[#090514]">🧬</div>';
+                const parent = (e.target as HTMLElement).parentElement;
+                if (!parent) return;
+                const fallback = document.createElement('div');
+                fallback.className = 'w-full h-full flex items-center justify-center font-display font-extrabold text-white text-2xl bg-[#090514]';
+                fallback.textContent = '🧬';
+                parent.replaceChildren(fallback);
               }}
             />
           </div>

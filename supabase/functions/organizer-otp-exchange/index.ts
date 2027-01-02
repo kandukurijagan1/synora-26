@@ -1,5 +1,12 @@
 import { serve } from 'https://deno.land/std@0.224.0/http/server.ts';
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.49.1';
+import {
+  checkPersistentLimit,
+  extractClientIp,
+  guardJsonResponse,
+  readBoundedJson,
+  recordSecurityAlert,
+} from '../_shared/securityGuard.ts';
 
 // Default pinned Apps Script Web App URL (never accept an untrusted URL from client requests -> zero SSRF)
 const DEFAULT_APPS_SCRIPT_URL =
@@ -135,10 +142,7 @@ async function signFirebaseCustomToken(
 serve(async (req) => {
   const cors = getCorsHeaders(req);
   const respond = (payload: Record<string, unknown>, status = 200) =>
-    new Response(JSON.stringify(payload), {
-      status,
-      headers: { ...cors, 'Content-Type': 'application/json' },
-    });
+    guardJsonResponse(payload, status, cors);
 
   if (req.method === 'OPTIONS') return new Response('ok', { headers: cors });
   if (req.method !== 'POST') return respond({ ok: false, error: 'Method not allowed' }, 405);
@@ -157,10 +161,24 @@ serve(async (req) => {
     }
 
     const sa = JSON.parse(saRaw) as { project_id: string; client_email: string; private_key: string };
-    const body = (await req.json().catch(() => ({}))) as { sessionToken?: string };
-    const sessionToken = String(body.sessionToken || '').trim();
+    const parsedBody = await readBoundedJson<{ sessionToken?: string }>(req, 4 * 1024);
+    if (!parsedBody.ok) {
+      return respond({ ok: false, error: parsedBody.error }, parsedBody.status);
+    }
+    const sessionToken = String(parsedBody.data.sessionToken || '').trim();
     if (!/^SES-[A-Za-z0-9-]{20,100}$/.test(sessionToken)) {
       return respond({ ok: false, error: 'Invalid Apps Script OTP session token format.' }, 400);
+    }
+
+    const adminClient = createClient(supabaseUrl, serviceKey, { auth: { persistSession: false } });
+    const clientIp = extractClientIp(req);
+    const ipLimit = await checkPersistentLimit(adminClient, 'otp_ex_ip', clientIp, 30, 600);
+    if (!ipLimit.ok) {
+      return respond({ ok: false, code: 'RATE_LIMITED', error: ipLimit.message }, ipLimit.status || 429);
+    }
+    const tokLimit = await checkPersistentLimit(adminClient, 'otp_ex_tok', sessionToken, 5, 300);
+    if (!tokLimit.ok) {
+      return respond({ ok: false, code: 'RATE_LIMITED', error: tokLimit.message }, tokLimit.status || 429);
     }
 
     // 1. Verify OTP session server-to-server directly with Google Apps Script (never trust client email/role!)
@@ -183,6 +201,15 @@ serve(async (req) => {
       session?: { email?: string; role?: string; name?: string };
     };
     if (!gasRes.ok || gasData.status !== 'success' || !gasData.session?.email) {
+      await recordSecurityAlert(adminClient, {
+        severity: 'warning',
+        category: 'otp_exchange_invalid',
+        actorRole: 'unverified',
+        targetType: 'organizer_otp_exchange',
+        targetId: clientIp,
+        summary: 'Rejected invalid or expired organizer OTP session exchange token.',
+        metadata: { status: gasData.status || `http_${gasRes.status}` },
+      });
       return respond(
         {
           ok: false,
@@ -197,7 +224,6 @@ serve(async (req) => {
     }
 
     const verifiedEmail = String(gasData.session.email).trim().toLowerCase();
-    const adminClient = createClient(supabaseUrl, serviceKey, { auth: { persistSession: false } });
 
     // 2. Run live PostgreSQL `organizer_access` check + Google OAuth token fetch in parallel
     const [{ data: accessRow, error: accessErr }, accessToken] = await Promise.all([
