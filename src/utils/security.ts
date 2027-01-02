@@ -11,12 +11,145 @@
  */
 
 import { supabase, isSupabaseConfigured, activeAuthProvider } from '../services/supabaseClient';
+import { recordGuardEvent } from './browserSecurityGuard';
 
 const SESSION_STORAGE_KEY = 'synora_organizer_sec_token_v2';
 const AUDIT_LOG_KEY = 'synora_organizer_audit_log_v2';
 const LOCKOUT_KEY = 'synora_organizer_lockout_v2';
 const CUSTOM_ORGANIZERS_KEY = 'synora_custom_authorized_organizers_v1';
 const REMOVED_ORGANIZERS_KEY = 'synora_removed_authorized_organizers_v1';
+const OTP_GUARD_STORAGE_KEY = 'synora_otp_guard_state_v1';
+const OTP_MAX_PER_MINUTE = 2;
+const OTP_MAX_PER_WINDOW = 5;
+const OTP_MINUTE_WINDOW_MS = 60 * 1000;
+const OTP_SPAM_WINDOW_MS = 15 * 60 * 1000;
+const OTP_HIDE_DURATION_MS = 15 * 60 * 1000;
+
+export interface OtpGuardStatus {
+  allowed: boolean;
+  hidden: boolean;
+  reason: 'ok' | 'per_minute' | 'locked';
+  remainingSeconds: number;
+  sentLastMinute: number;
+  sentLast15m: number;
+  lockedUntilMs: number;
+}
+
+interface OtpGuardState {
+  timestamps: number[];
+  lockedUntilMs: number;
+}
+
+function readOtpGuardState(): OtpGuardState {
+  try {
+    if (typeof localStorage === 'undefined') return { timestamps: [], lockedUntilMs: 0 };
+    const raw = localStorage.getItem(OTP_GUARD_STORAGE_KEY);
+    if (!raw) return { timestamps: [], lockedUntilMs: 0 };
+    const parsed = JSON.parse(raw) as Partial<OtpGuardState>;
+    const timestamps = Array.isArray(parsed.timestamps)
+      ? parsed.timestamps.filter((t) => typeof t === 'number' && Number.isFinite(t))
+      : [];
+    const lockedUntilMs =
+      typeof parsed.lockedUntilMs === 'number' && Number.isFinite(parsed.lockedUntilMs)
+        ? parsed.lockedUntilMs
+        : 0;
+    return { timestamps, lockedUntilMs };
+  } catch {
+    return { timestamps: [], lockedUntilMs: 0 };
+  }
+}
+
+function writeOtpGuardState(state: OtpGuardState): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    localStorage.setItem(OTP_GUARD_STORAGE_KEY, JSON.stringify(state));
+  } catch {}
+}
+
+export function getOtpGuardStatus(nowMs = Date.now()): OtpGuardStatus {
+  const state = readOtpGuardState();
+  const recent15m = state.timestamps.filter((ts) => ts >= nowMs - OTP_SPAM_WINDOW_MS).sort((a, b) => a - b);
+  const recent1m = recent15m.filter((ts) => ts >= nowMs - OTP_MINUTE_WINDOW_MS);
+  const activeLockUntil = state.lockedUntilMs > nowMs ? state.lockedUntilMs : 0;
+
+  if (activeLockUntil > nowMs) {
+    return {
+      allowed: false,
+      hidden: true,
+      reason: 'locked',
+      remainingSeconds: Math.max(1, Math.ceil((activeLockUntil - nowMs) / 1000)),
+      sentLastMinute: recent1m.length,
+      sentLast15m: recent15m.length,
+      lockedUntilMs: activeLockUntil,
+    };
+  }
+
+  if (recent1m.length >= OTP_MAX_PER_MINUTE) {
+    const waitMs = Math.max(1000, recent1m[0] + OTP_MINUTE_WINDOW_MS - nowMs);
+    return {
+      allowed: false,
+      hidden: false,
+      reason: 'per_minute',
+      remainingSeconds: Math.max(1, Math.ceil(waitMs / 1000)),
+      sentLastMinute: recent1m.length,
+      sentLast15m: recent15m.length,
+      lockedUntilMs: 0,
+    };
+  }
+
+  return {
+    allowed: true,
+    hidden: false,
+    reason: 'ok',
+    remainingSeconds: 0,
+    sentLastMinute: recent1m.length,
+    sentLast15m: recent15m.length,
+    lockedUntilMs: 0,
+  };
+}
+
+export function lockOtpGuardTemporarily(durationMs = OTP_HIDE_DURATION_MS, nowMs = Date.now()): OtpGuardStatus {
+  const state = readOtpGuardState();
+  const recent15m = state.timestamps.filter((ts) => ts >= nowMs - OTP_SPAM_WINDOW_MS).sort((a, b) => a - b);
+  const nextLockUntil = Math.max(state.lockedUntilMs, nowMs + Math.max(60_000, durationMs));
+  writeOtpGuardState({ timestamps: recent15m, lockedUntilMs: nextLockUntil });
+  return getOtpGuardStatus(nowMs);
+}
+
+export function recordOtpRequestAttempt(nowMs = Date.now()): OtpGuardStatus {
+  const status = getOtpGuardStatus(nowMs);
+  if (status.hidden) return status;
+
+  const state = readOtpGuardState();
+  const recent15m = state.timestamps.filter((ts) => ts >= nowMs - OTP_SPAM_WINDOW_MS).sort((a, b) => a - b);
+  const recent1m = recent15m.filter((ts) => ts >= nowMs - OTP_MINUTE_WINDOW_MS);
+
+  // Attempting MORE than 5 OTPs in 15m (6th request) instantly hides Mail OTP for 15 minutes
+  if (recent15m.length >= OTP_MAX_PER_WINDOW) {
+    const locked = lockOtpGuardTemporarily(OTP_HIDE_DURATION_MS, nowMs);
+    recordGuardEvent({
+      severity: 'high',
+      type: 'LOGIN_DENIED',
+      source: 'otp-guard',
+      detail: 'More than 5 OTPs requested in 15m — temporarily hid Mail OTP sending for 15 minutes.',
+    });
+    return locked;
+  }
+
+  if (recent1m.length >= OTP_MAX_PER_MINUTE) {
+    return getOtpGuardStatus(nowMs);
+  }
+
+  recent15m.push(nowMs);
+  writeOtpGuardState({ timestamps: recent15m, lockedUntilMs: 0 });
+  return getOtpGuardStatus(nowMs);
+}
+
+export function resetOtpGuardForTests(): void {
+  try {
+    if (typeof localStorage !== 'undefined') localStorage.removeItem(OTP_GUARD_STORAGE_KEY);
+  } catch {}
+}
 
 const PRIMARY_ADMIN_EMAIL_DEFAULT = 'kandukurijagan99@gmail.com';
 const PRIMARY_ADMIN_EMAIL =
@@ -395,6 +528,13 @@ export async function authenticateAuthorizedEmail(
       clean,
       'Unverified'
     );
+    recordGuardEvent({
+      severity: 'high',
+      type: 'LOGIN_DENIED',
+      actor: clean,
+      source: 'organizer-auth',
+      detail: 'Email not in Authorized Organizer Directory.',
+    });
     return { success: false, error: errorMsg };
   }
 
@@ -417,7 +557,13 @@ export async function authenticateAuthorizedEmail(
 export async function sendOtpToAuthorizedEmail(
   email: string,
   scriptUrl: string
-): Promise<{ success: boolean; message: string }> {
+): Promise<{
+  success: boolean;
+  message: string;
+  locked?: boolean;
+  rateLimited?: boolean;
+  retryAfterSec?: number;
+}> {
   const clean = email.trim().toLowerCase();
   if (!clean || !clean.includes('@')) {
     return {
@@ -432,10 +578,36 @@ export async function sendOtpToAuthorizedEmail(
     };
   }
 
+  // Client OTP spam guard: max 2/min; >5 in 15m hides Mail OTP instantly for 15m.
+  const preStatus = recordOtpRequestAttempt();
+  if (preStatus.hidden) {
+    return {
+      success: false,
+      locked: true,
+      retryAfterSec: preStatus.remainingSeconds,
+      message: 'Email OTP is temporarily hidden due to repeated requests (>5). Please use Google Sign-In.',
+    };
+  }
+  if (!preStatus.allowed && preStatus.reason === 'per_minute') {
+    return {
+      success: false,
+      rateLimited: true,
+      retryAfterSec: preStatus.remainingSeconds,
+      message: `OTP limit reached (max 2 per minute). Please wait ${preStatus.remainingSeconds}s.`,
+    };
+  }
+
   // Always delegate authorization check strictly to the backend Apps Script endpoint.
   // Never pre-block non-primary organizers against an empty signed-out localStorage cache
   // (which previously broke OTP for ALL coordinators, judges, reception, and verifiers!).
   logAuditEvent('OTP_REQUEST', `Requested server-side OTP for ${clean}`, 'SUCCESS', clean, 'Pending Verification');
+  recordGuardEvent({
+    severity: 'info',
+    type: 'OTP_REQUEST',
+    actor: clean,
+    source: 'organizer-otp',
+    detail: 'Requested server-side 6-digit organizer OTP.',
+  });
 
   try {
     const res = await fetch(scriptUrl, {
@@ -454,6 +626,31 @@ export async function sendOtpToAuthorizedEmail(
         message:
           data.message ||
           'If this email is authorized, a 6-digit security code has been sent to your Gmail inbox.',
+      };
+    }
+    if (data && data.status === 'otp_locked') {
+      const lockSec = Math.max(60, Number(data.retryAfterSec) || 900);
+      lockOtpGuardTemporarily(lockSec * 1000);
+      recordGuardEvent({
+        severity: 'high',
+        type: 'LOGIN_DENIED',
+        actor: clean,
+        source: 'otp-guard',
+        detail: 'Server paused Mail OTP after repeated requests (>5).',
+      });
+      return {
+        success: false,
+        locked: true,
+        retryAfterSec: lockSec,
+        message: data.message || 'Email OTP temporarily hidden due to repeated requests. Please use Google Sign-In.',
+      };
+    }
+    if (data && data.status === 'rate_limited') {
+      return {
+        success: false,
+        rateLimited: true,
+        retryAfterSec: Math.max(1, Number(data.retryAfterSec) || 60),
+        message: data.message || 'OTP limit reached (max 2 per minute). Please wait before retrying.',
       };
     }
     return {
@@ -561,6 +758,13 @@ export async function verifyEmailOtp(
       setLockoutDuration(60);
     }
     logAuditEvent('FAILED_LOGIN', `Invalid OTP attempt for ${clean}`, 'ALERT', clean, 'Unverified');
+    recordGuardEvent({
+      severity: 'high',
+      type: 'LOGIN_DENIED',
+      actor: clean,
+      source: 'organizer-otp',
+      detail: 'Incorrect or expired 6-digit organizer OTP.',
+    });
     return { success: false, error: data?.message || 'Incorrect or expired 6-digit Security Code.' };
   } catch {
     return { success: false, error: 'Unable to reach verification server. Please try again.' };

@@ -137,6 +137,8 @@ const netlifyToml = fs.readFileSync(path.join(ROOT, 'netlify.toml'), 'utf8');
 for (const hdr of [
   'X-Content-Type-Options = "nosniff"',
   'X-Frame-Options = "DENY"',
+  'X-Permitted-Cross-Domain-Policies = "none"',
+  'Cross-Origin-Resource-Policy = "same-origin"',
   'Referrer-Policy = "strict-origin-when-cross-origin"',
   'Strict-Transport-Security',
   'Permissions-Policy',

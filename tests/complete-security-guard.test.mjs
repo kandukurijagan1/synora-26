@@ -141,3 +141,43 @@ test('static security guard check script passes cleanly', () => {
   });
   assert.match(out, /SYNORA Security Guard Check PASSED/);
 });
+
+test('Migration 046, CI security gate, cross-tab logout sync, and headers are wired', () => {
+  const m046 = fs.readFileSync(
+    path.resolve(process.cwd(), 'supabase/migrations/046_live_security_posture_and_tamper_guards.sql'),
+    'utf8'
+  );
+  assert.match(m046, /trg_no_truncate_audit_logs/);
+  assert.match(m046, /public\.get_security_posture\(\)/);
+  assert.match(m046, /public\.auth_has_role\(array\['admin'\]\)/);
+  assert.match(m046, /revoke all on function public\.get_security_posture\(\) from public, anon;/i);
+
+  const ci = fs.readFileSync(
+    path.resolve(process.cwd(), '.github/workflows/static.yml'),
+    'utf8'
+  );
+  assert.match(ci, /npm run typecheck/);
+  assert.match(ci, /npm run security:check/);
+  assert.match(ci, /npm test/);
+  assert.match(ci, /npm audit --omit=dev --audit-level=high/);
+
+  const netlify = fs.readFileSync(path.resolve(process.cwd(), 'netlify.toml'), 'utf8');
+  assert.match(netlify, /X-Permitted-Cross-Domain-Policies = "none"/);
+  assert.match(netlify, /Cross-Origin-Resource-Policy = "same-origin"/);
+  assert.match(netlify, /Cross-Origin-Resource-Policy = "cross-origin"/);
+
+  const portal = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/organizer/OrganizerPortal.tsx'),
+    'utf8'
+  );
+  assert.match(portal, /installCrossTabSessionGuard/);
+  assert.match(portal, /broadcastSessionInvalidation\('organizer_logout'\)/);
+  assert.match(portal, /broadcastSessionInvalidation\('desk_locked'\)/);
+
+  const verifier = fs.readFileSync(
+    path.resolve(process.cwd(), 'scripts/verify-security-posture.sql'),
+    'utf8'
+  );
+  assert.match(verifier, /tables_missing_rls/);
+  assert.match(verifier, /anon_table_write_grants/);
+});

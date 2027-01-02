@@ -2635,3 +2635,171 @@ export async function acknowledgeSecurityAlert(alertId: string): Promise<{ ok: b
   if (error) return { ok: false, message: error.message };
   return { ok: Boolean(data?.ok), message: String(data?.message || '') };
 }
+
+export interface SecurityPostureSnapshot {
+  ok: boolean;
+  missingMigration?: boolean;
+  checkedAt?: string;
+  tablesMissingRls: number;
+  tablesMissingRlsList: string[];
+  permissiveAllPolicies: number;
+  definerWithoutSearchPath: number;
+  teamsInsertPolicyCount: number;
+  anonWriteGrants: number;
+  auditLogsImmutable: boolean;
+  securityAlertsImmutable: boolean;
+  lockdownActive: boolean;
+  registrationOpen: boolean;
+  adminCount: number;
+  unackedCriticalAlerts: number;
+  unackedHighAlerts: number;
+  alertsLast24h: number;
+  message?: string;
+}
+
+export async function fetchSecurityPosture(): Promise<SecurityPostureSnapshot> {
+  const empty: SecurityPostureSnapshot = {
+    ok: false,
+    tablesMissingRls: 0,
+    tablesMissingRlsList: [],
+    permissiveAllPolicies: 0,
+    definerWithoutSearchPath: 0,
+    teamsInsertPolicyCount: 0,
+    anonWriteGrants: 0,
+    auditLogsImmutable: false,
+    securityAlertsImmutable: false,
+    lockdownActive: false,
+    registrationOpen: false,
+    adminCount: 0,
+    unackedCriticalAlerts: 0,
+    unackedHighAlerts: 0,
+    alertsLast24h: 0,
+  };
+  if (!isSupabaseConfigured || !supabase) {
+    return { ...empty, message: 'Supabase is not configured.' };
+  }
+  const { data, error } = await supabase.rpc('get_security_posture');
+  if (error) {
+    const missing = error.code === 'PGRST202' || /could not find the function/i.test(error.message || '');
+    return {
+      ...empty,
+      missingMigration: missing,
+      message: missing ? 'Apply Migration 046 for live DB posture scan.' : error.message,
+    };
+  }
+  const d = (data || {}) as Partial<SecurityPostureSnapshot> & { ok?: boolean };
+  if (!d.ok) {
+    return { ...empty, message: String(d.message || 'Admin permission required.') };
+  }
+  return {
+    ok: true,
+    checkedAt: d.checkedAt,
+    tablesMissingRls: Number(d.tablesMissingRls || 0),
+    tablesMissingRlsList: Array.isArray(d.tablesMissingRlsList) ? d.tablesMissingRlsList : [],
+    permissiveAllPolicies: Number(d.permissiveAllPolicies || 0),
+    definerWithoutSearchPath: Number(d.definerWithoutSearchPath || 0),
+    teamsInsertPolicyCount: Number(d.teamsInsertPolicyCount || 0),
+    anonWriteGrants: Number(d.anonWriteGrants || 0),
+    auditLogsImmutable: Boolean(d.auditLogsImmutable),
+    securityAlertsImmutable: Boolean(d.securityAlertsImmutable),
+    lockdownActive: Boolean(d.lockdownActive),
+    registrationOpen: Boolean(d.registrationOpen),
+    adminCount: Number(d.adminCount || 0),
+    unackedCriticalAlerts: Number(d.unackedCriticalAlerts || 0),
+    unackedHighAlerts: Number(d.unackedHighAlerts || 0),
+    alertsLast24h: Number(d.alertsLast24h || 0),
+  };
+}
+
+export interface BlockedEmailEntry {
+  email: string;
+  reason: string;
+  attempt_count: number;
+  blocked_by: string;
+  blocked_at: string;
+  expires_at: string | null;
+  active: boolean;
+}
+
+export async function reportUnauthorizedOrganizerAttempt(
+  source: 'organizer_google' | 'otp_exchange' | 'organizer_refresh' = 'organizer_google'
+): Promise<{ ok: boolean; blocked: boolean; attemptCount?: number; remainingBeforeBlock?: number; blockedUntil?: string | null }> {
+  if (!isSupabaseConfigured || !supabase) {
+    return { ok: false, blocked: false };
+  }
+  const { data, error } = await supabase.rpc('report_unauthorized_organizer_attempt', {
+    p_source: source,
+  });
+  if (error || !data || typeof data !== 'object') {
+    return { ok: false, blocked: false };
+  }
+  const d = data as {
+    ok?: boolean;
+    blocked?: boolean;
+    attemptCount?: number;
+    remainingBeforeBlock?: number;
+    blockedUntil?: string | null;
+  };
+  return {
+    ok: Boolean(d.ok),
+    blocked: Boolean(d.blocked),
+    attemptCount: typeof d.attemptCount === 'number' ? d.attemptCount : undefined,
+    remainingBeforeBlock: typeof d.remainingBeforeBlock === 'number' ? d.remainingBeforeBlock : undefined,
+    blockedUntil: d.blockedUntil ?? null,
+  };
+}
+
+export async function fetchBlockedEmails(): Promise<{
+  ok: boolean;
+  missingMigration?: boolean;
+  entries: BlockedEmailEntry[];
+  message?: string;
+}> {
+  if (!isSupabaseConfigured || !supabase) {
+    return { ok: false, entries: [], message: 'Supabase is not configured.' };
+  }
+  const { data, error } = await supabase.rpc('list_blocked_emails');
+  if (error) {
+    const missing = error.code === 'PGRST202' || /could not find the function/i.test(error.message || '');
+    return {
+      ok: false,
+      missingMigration: missing,
+      entries: [],
+      message: missing ? 'Apply Migration 047 to enable email spam blocking.' : error.message,
+    };
+  }
+  const d = (data || {}) as { ok?: boolean; entries?: BlockedEmailEntry[]; message?: string };
+  return {
+    ok: Boolean(d.ok),
+    entries: Array.isArray(d.entries) ? d.entries : [],
+    message: d.message,
+  };
+}
+
+export async function adminBlockEmail(
+  email: string,
+  reason: string,
+  hours = 24
+): Promise<{ ok: boolean; message: string }> {
+  if (!isSupabaseConfigured || !supabase) {
+    return { ok: false, message: 'Supabase is not configured.' };
+  }
+  const { data, error } = await supabase.rpc('admin_block_email', {
+    p_email: email.trim().toLowerCase(),
+    p_reason: reason.trim().slice(0, 240) || null,
+    p_hours: hours,
+  });
+  if (error) return { ok: false, message: error.message };
+  return { ok: Boolean(data?.ok), message: String(data?.message || '') };
+}
+
+export async function adminUnblockEmail(email: string): Promise<{ ok: boolean; message: string }> {
+  if (!isSupabaseConfigured || !supabase) {
+    return { ok: false, message: 'Supabase is not configured.' };
+  }
+  const { data, error } = await supabase.rpc('admin_unblock_email', {
+    p_email: email.trim().toLowerCase(),
+  });
+  if (error) return { ok: false, message: error.message };
+  return { ok: Boolean(data?.ok), message: String(data?.message || '') };
+}

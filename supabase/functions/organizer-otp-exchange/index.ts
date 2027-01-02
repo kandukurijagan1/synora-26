@@ -225,8 +225,9 @@ serve(async (req) => {
 
     const verifiedEmail = String(gasData.session.email).trim().toLowerCase();
 
-    // 2. Run live PostgreSQL `organizer_access` check + Google OAuth token fetch in parallel
-    const [{ data: accessRow, error: accessErr }, accessToken] = await Promise.all([
+    // 2. Check server-side blocked_emails + live organizer_access + Google OAuth token in parallel
+    const [{ data: blockedFlag }, { data: accessRow, error: accessErr }, accessToken] = await Promise.all([
+      adminClient.rpc('is_email_blocked', { p_email: verifiedEmail }),
       adminClient
         .from('organizer_access')
         .select('email, role')
@@ -234,6 +235,26 @@ serve(async (req) => {
         .maybeSingle(),
       getGoogleAccessToken(sa),
     ]);
+
+    if (blockedFlag === true) {
+      await recordSecurityAlert(adminClient, {
+        severity: 'high',
+        category: 'email_auto_blocked',
+        actorEmail: verifiedEmail,
+        actorRole: 'blocked',
+        targetType: 'organizer_otp_exchange',
+        targetId: verifiedEmail,
+        summary: `Blocked OTP exchange attempt by banned email: ${verifiedEmail}`,
+      });
+      return respond(
+        {
+          ok: false,
+          code: 'EMAIL_BLOCKED',
+          error: 'This email address has been blocked due to repeated unauthorized Organizer Desk attempts.',
+        },
+        403
+      );
+    }
 
     const dbRole = String(accessRow?.role || '').trim().toLowerCase();
     if (accessErr || !accessRow || !ALLOWED_STAFF_ROLES.has(dbRole)) {
@@ -247,12 +268,12 @@ serve(async (req) => {
       });
       await adminClient.from('security_alerts').insert({
         severity: 'high',
-        category: 'unauthorized_attempt',
+        category: 'unknown_organizer_login',
         actor_email: verifiedEmail,
         actor_role: 'unverified',
         target_type: 'organizer_access',
         target_id: verifiedEmail,
-        summary: `Rejected OTP session exchange for unauthorized email: ${verifiedEmail}`,
+        summary: `Unknown email attempted Organizer Desk OTP exchange: ${verifiedEmail}`,
         metadata: { reason: accessErr ? 'db_error' : 'not_in_organizer_access' },
       });
       return respond(

@@ -134,7 +134,14 @@ serve(async (req) => {
   const severity = String(record.severity || 'warning').toLowerCase();
   const category = String(record.category || 'security_event').slice(0, 60);
   const summary = String(record.summary || 'Suspicious or privileged event recorded.').slice(0, 280);
-  const actor = redactEmail(record.actor_email);
+  // Share exact offending email strictly to the private admin-only Telegram chat for
+  // unknown Organizer Desk login attempts & spam auto-blocks; redact emails everywhere else.
+  const shareFullEmailCategories = new Set(['unknown_organizer_login', 'email_auto_blocked']);
+  const rawActorEmail = String(record.actor_email || '').trim().toLowerCase().slice(0, 120);
+  const actor =
+    shareFullEmailCategories.has(category) && rawActorEmail.includes('@')
+      ? rawActorEmail
+      : redactEmail(record.actor_email);
   const actorRole = String(record.actor_role || 'unknown').slice(0, 32);
   const targetType = String(record.target_type || '').slice(0, 40);
   const targetId = String(record.target_id || '').slice(0, 64);

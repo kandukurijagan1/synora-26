@@ -103,6 +103,31 @@ async function recordBotBlockedAlert(email: string, uid: string): Promise<void> 
   });
 }
 
+async function isEmailBlockedOnServer(email: string): Promise<boolean> {
+  const cleanEmail = email.trim().toLowerCase();
+  if (!cleanEmail || !cleanEmail.includes('@')) return false;
+  const supabaseUrl = String(Deno.env.get('SUPABASE_URL') || '').trim().replace(/\/+$/, '');
+  const serviceKey = String(Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') || '').trim();
+  if (!supabaseUrl || !serviceKey) return false;
+  try {
+    const res = await fetch(
+      `${supabaseUrl}/rest/v1/blocked_emails?select=email,expires_at&email=eq.${encodeURIComponent(cleanEmail)}&active=eq.true&limit=1`,
+      {
+        headers: { apikey: serviceKey, Authorization: `Bearer ${serviceKey}` },
+        signal: AbortSignal.timeout(2500),
+      }
+    );
+    if (!res.ok) return false;
+    const rows = (await res.json()) as Array<{ email?: string; expires_at?: string | null }>;
+    const row = rows?.[0];
+    if (!row) return false;
+    if (!row.expires_at) return true;
+    return Date.parse(String(row.expires_at)) > Date.now();
+  } catch {
+    return false;
+  }
+}
+
 // Short 10s isolate cache for non-PII `event_config` registration-open flag
 let cachedRegClosed: { closed: boolean; expiresAtMs: number } | null = null;
 const ALLOWED_STAFF_ROLES = new Set([
@@ -295,6 +320,31 @@ serve(async (req) => {
     const verified = await verifyFirebaseRs256(token, sa.project_id);
     if (!verified) {
       return respond({ ok: false, error: 'Invalid, expired, or unverified Firebase ID token' }, 401);
+    }
+
+    // Server-side blocked-email enforcement (blocks spammers even before idempotent fast path)
+    if (await isEmailBlockedOnServer(verified.email)) {
+      await recordSecurityAlertRest(
+        String(Deno.env.get('SUPABASE_URL') || '').trim(),
+        String(Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') || '').trim(),
+        {
+          severity: 'high',
+          category: 'email_auto_blocked',
+          actorEmail: verified.email,
+          actorRole: 'blocked',
+          targetType: 'firebase_claim_role',
+          targetId: verified.id,
+          summary: `Blocked sign-in attempt by banned email: ${verified.email}`,
+        }
+      );
+      return respond(
+        {
+          ok: false,
+          code: 'EMAIL_BLOCKED',
+          error: 'This email address has been blocked due to repeated unauthorized login attempts.',
+        },
+        403
+      );
     }
 
     // Idempotent fast path: bypass Google Identity Toolkit entirely if claim is already set

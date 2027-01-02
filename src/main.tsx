@@ -4,9 +4,9 @@ import App from './App';
 import './index.css';
 
 import { isNativeAndroidApp } from './utils/nativeApp';
-import { scrubInjectedPrivilegedStorageKeys } from './utils/securityGuard';
+import { startBrowserSecurityGuard } from './utils/browserSecurityGuard';
 
-scrubInjectedPrivilegedStorageKeys();
+startBrowserSecurityGuard();
 
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>

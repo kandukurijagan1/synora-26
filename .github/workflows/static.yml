@@ -39,6 +39,13 @@ jobs:
       - name: Install dependencies
         run: npm ci --legacy-peer-deps || npm install --legacy-peer-deps
 
+      - name: Run security & quality gate
+        run: |
+          npm run typecheck
+          npm run security:check
+          npm test
+          npm audit --omit=dev --audit-level=high
+
       - name: Verify frontend Supabase config
         env:
           VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL || vars.VITE_SUPABASE_URL }}

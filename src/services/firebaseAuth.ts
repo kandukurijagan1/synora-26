@@ -23,6 +23,7 @@
  */
 
 import { initializeApp, getApps, type FirebaseApp } from 'firebase/app';
+import { recordGuardEvent } from '../utils/browserSecurityGuard';
 import {
   getAuth,
   GoogleAuthProvider,
@@ -583,6 +584,13 @@ export async function signInWithFirebaseGoogle(
   if (!claimOk) {
     const lastErr = claimLastErrorByUid.get(signedInUser.uid);
     if (lastErr?.code === 'CANCELLED' || options?.signal?.aborted) {
+      recordGuardEvent({
+        severity: 'info',
+        type: 'LOGIN_DENIED',
+        actor: signedInUser.email,
+        source: 'firebase-google',
+        detail: 'Sign-in activation cancelled.',
+      });
       return {
         ok: false,
         cancelled: true,
@@ -591,6 +599,13 @@ export async function signInWithFirebaseGoogle(
       };
     }
     if (lastErr?.code === 'CLAIM_RATE_LIMITED') {
+      recordGuardEvent({
+        severity: 'warning',
+        type: 'LOGIN_DENIED',
+        actor: signedInUser.email,
+        source: 'firebase-google',
+        detail: 'CLAIM_RATE_LIMITED (HTTP 429) during burst.',
+      });
       return {
         ok: false,
         code: 'CLAIM_RATE_LIMITED',
@@ -599,6 +614,13 @@ export async function signInWithFirebaseGoogle(
           'High login traffic is still clearing. Please keep this tab open and tap Continue with Google again — your Google login is saved.',
       };
     }
+    recordGuardEvent({
+      severity: 'warning',
+      type: 'LOGIN_DENIED',
+      actor: signedInUser.email,
+      source: 'firebase-google',
+      detail: `CLAIM_ROLE_FAILED (status ${lastErr?.status || 'unknown'}).`,
+    });
     return {
       ok: false,
       code: 'CLAIM_ROLE_FAILED',
@@ -607,6 +629,13 @@ export async function signInWithFirebaseGoogle(
     };
   }
 
+  recordGuardEvent({
+    severity: 'info',
+    type: 'LOGIN_SUCCESS',
+    actor: signedInUser.email,
+    source: 'firebase-google',
+    detail: 'Verified Google login completed.',
+  });
   return { ok: true, user: signedInUser };
 }
 
@@ -640,9 +669,22 @@ export async function signInWithFirebaseCustomToken(customToken: string): Promis
         };
       }
     }
+    recordGuardEvent({
+      severity: 'info',
+      type: 'LOGIN_SUCCESS',
+      actor: user.email,
+      source: 'firebase-otp',
+      detail: 'Organizer OTP custom-token session established.',
+    });
     return { ok: true, user };
   } catch (err: unknown) {
     const errAny = err as { code?: string; message?: string };
+    recordGuardEvent({
+      severity: 'warning',
+      type: 'LOGIN_DENIED',
+      source: 'firebase-otp',
+      detail: `Custom token sign-in failed (${String(errAny?.code || 'CUSTOM_TOKEN_ERROR')}).`,
+    });
     return {
       ok: false,
       code: String(errAny?.code || 'CUSTOM_TOKEN_ERROR'),
@@ -763,10 +805,18 @@ export function subscribeFirebaseAsSupabaseAuth(callback: AuthChangeCallback): (
 export async function signOutFirebase(): Promise<void> {
   const auth = getFirebaseAuthInstance();
   const uid = auth?.currentUser?.uid;
+  const email = auth?.currentUser?.email;
   if (uid) {
     claimFailedCooldownUntilByUid.delete(uid);
     claimLastErrorByUid.delete(uid);
   }
+  recordGuardEvent({
+    severity: 'info',
+    type: 'LOGOUT',
+    actor: email,
+    source: 'firebase',
+    detail: 'User signed out and cleared client auth caches.',
+  });
   claimFailedCooldownUntilByUid.clear();
   claimLastErrorByUid.clear();
   lastRedirectUser = null;

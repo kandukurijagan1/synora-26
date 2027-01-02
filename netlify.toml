@@ -17,6 +17,8 @@
   [headers.values]
     X-Content-Type-Options = "nosniff"
     X-Frame-Options = "DENY"
+    X-Permitted-Cross-Domain-Policies = "none"
+    Cross-Origin-Resource-Policy = "same-origin"
     Referrer-Policy = "strict-origin-when-cross-origin"
     Strict-Transport-Security = "max-age=31536000; includeSubDomains; preload"
     Permissions-Policy = "camera=(self), microphone=(), geolocation=(), payment=()"
@@ -48,6 +50,7 @@
   [headers.values]
     Cache-Control = "no-cache, no-store, must-revalidate"
     Access-Control-Allow-Origin = "*"
+    Cross-Origin-Resource-Policy = "cross-origin"
 
 [[headers]]
   for = "/.well-known/assetlinks.json"
@@ -55,6 +58,7 @@
     Content-Type = "application/json"
     Cache-Control = "public, max-age=3600"
     Access-Control-Allow-Origin = "*"
+    Cross-Origin-Resource-Policy = "cross-origin"
 
 [[headers]]
   for = "/assets/*"
@@ -65,13 +69,16 @@
   for = "/*.png"
   [headers.values]
     Cache-Control = "public, max-age=86400, stale-while-revalidate=604800"
+    Cross-Origin-Resource-Policy = "cross-origin"
 
 [[headers]]
   for = "/*.jpg"
   [headers.values]
     Cache-Control = "public, max-age=86400, stale-while-revalidate=604800"
+    Cross-Origin-Resource-Policy = "cross-origin"
 
 [[headers]]
   for = "/*.ico"
   [headers.values]
     Cache-Control = "public, max-age=604800"
+    Cross-Origin-Resource-Policy = "cross-origin"

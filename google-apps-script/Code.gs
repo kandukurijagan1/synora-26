@@ -3953,28 +3953,75 @@ function handleSendAdminOtp(ss, params, callback) {
   }
 
   var cache = CacheService.getScriptCache();
+  var nowMs = new Date().getTime();
   var globalKey = "otp_global_rl";
   var globalCount = parseInt(cache.get(globalKey) || "0", 10);
   if (globalCount >= 60) {
     return createJsonResponse({
       status: "rate_limited",
-      message: "Too many OTP requests. Please wait 15 minutes before trying again."
+      retryAfterSec: 900,
+      message: "Too many OTP requests across the portal. Please wait 15 minutes or sign in with Google."
     }, callback);
   }
-  cache.put(globalKey, String(globalCount + 1), 900);
 
   var emailHash = sha256Hex(email);
-  var rateKey = "otp_rl_" + emailHash;
-  var cooldownKey = "otp_cd_" + emailHash;
-  var reqCount = parseInt(cache.get(rateKey) || "0", 10);
-  if (reqCount >= 5 || cache.get(cooldownKey)) {
+  var lockKey = "otp_lock_" + emailHash;
+  var lockUntilRaw = cache.get(lockKey);
+  if (lockUntilRaw) {
+    var lockUntilMs = parseInt(lockUntilRaw, 10) || (nowMs + 900 * 1000);
+    var lockRemSec = Math.max(1, Math.ceil((lockUntilMs - nowMs) / 1000));
+    if (lockUntilMs > nowMs) {
+      return createJsonResponse({
+        status: "otp_locked",
+        locked: true,
+        retryAfterSec: lockRemSec,
+        message: "Email OTP is temporarily hidden for " + Math.ceil(lockRemSec / 60) + " min due to repeated requests (>5). Please sign in with Google."
+      }, callback);
+    }
+  }
+
+  // Sliding windows per email hash: max 2 OTPs per 60s, max 5 OTPs per 15 min (6th locks for 15 min)
+  var histKey = "otp_hist_" + emailHash;
+  var hist = [];
+  try {
+    var rawHist = cache.get(histKey);
+    if (rawHist) {
+      var parsedHist = JSON.parse(rawHist);
+      if (Array.isArray(parsedHist)) hist = parsedHist;
+    }
+  } catch (e) {
+    hist = [];
+  }
+  var cutoff15m = nowMs - 900 * 1000;
+  var cutoff1m = nowMs - 60 * 1000;
+  var recent15m = hist.filter(function(ts) { return typeof ts === "number" && ts >= cutoff15m; });
+  var recent1m = recent15m.filter(function(ts) { return ts >= cutoff1m; });
+
+  if (recent15m.length >= 5) {
+    var newLockUntil = nowMs + 900 * 1000;
+    cache.put(lockKey, String(newLockUntil), 900);
+    cache.put(histKey, JSON.stringify(recent15m), 900);
     return createJsonResponse({
-      status: "rate_limited",
-      message: "Too many OTP requests. Please wait before trying again."
+      status: "otp_locked",
+      locked: true,
+      retryAfterSec: 900,
+      message: "Email OTP temporarily disabled for 15 minutes (more than 5 OTPs requested). Please sign in with Google."
     }, callback);
   }
-  cache.put(rateKey, String(reqCount + 1), 900);
-  cache.put(cooldownKey, "1", 60);
+
+  if (recent1m.length >= 2) {
+    var oldestInMin = recent1m[0];
+    var waitSec = Math.max(1, Math.ceil((oldestInMin + 60 * 1000 - nowMs) / 1000));
+    return createJsonResponse({
+      status: "rate_limited",
+      retryAfterSec: waitSec,
+      message: "OTP limit reached (max 2 per minute). Please wait " + waitSec + "s before requesting again."
+    }, callback);
+  }
+
+  recent15m.push(nowMs);
+  cache.put(histKey, JSON.stringify(recent15m), 900);
+  cache.put(globalKey, String(globalCount + 1), 900);
 
   // Prevent user enumeration: never reveal whether the email is on the allowlist
   if (!isAuthorizedAdminEmail(email)) {

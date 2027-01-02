@@ -14,8 +14,12 @@ import {
   unlockProblemStatement,
 } from '../../services/supabaseApi';
 import {
+  BlockedEmailEntry,
   SecurityAlertEntry,
   acknowledgeSecurityAlert,
+  adminBlockEmail,
+  adminUnblockEmail,
+  fetchBlockedEmails,
   fetchSecurityAlerts,
   setSecurityLockdown,
 } from '../../services/platformService';
@@ -43,16 +47,21 @@ export const AccessManager: React.FC<AccessManagerProps> = ({
   const [updatingEmail, setUpdatingEmail] = useState<string | null>(null);
   const [alerts, setAlerts] = useState<SecurityAlertEntry[]>([]);
   const [alertsNotice, setAlertsNotice] = useState<string | null>(null);
+  const [blockedEntries, setBlockedEntries] = useState<BlockedEmailEntry[]>([]);
+  const [blockedNotice, setBlockedNotice] = useState<string | null>(null);
+  const [blockEmailInput, setBlockEmailInput] = useState('');
+  const [blockReasonInput, setBlockReasonInput] = useState('');
   const [lockdownReason, setLockdownReason] = useState('');
   const [lockdownPhrase, setLockdownPhrase] = useState('');
 
   const isOwner = isPrimaryAdmin(currentUserEmail);
 
   const loadList = async () => {
-    const [list, liveTeams, alertRes] = await Promise.all([
+    const [list, liveTeams, alertRes, blockedRes] = await Promise.all([
       fetchAccessList(),
       listTeamsFromSupabase(),
       fetchSecurityAlerts(false, 25),
+      fetchBlockedEmails(),
     ]);
     setEntries(list);
     setSbTeams(liveTeams);
@@ -62,6 +71,13 @@ export const AccessManager: React.FC<AccessManagerProps> = ({
     } else if (alertRes.missingMigration) {
       setAlerts([]);
       setAlertsNotice('Apply Migration 044 to enable live security alerts and emergency lockdown.');
+    }
+    if (blockedRes.ok) {
+      setBlockedEntries(blockedRes.entries);
+      setBlockedNotice(null);
+    } else if (blockedRes.missingMigration) {
+      setBlockedEntries([]);
+      setBlockedNotice('Apply Migration 047 to enable unknown Organizer email auto-blocking.');
     }
     await syncAccessListToLocalSecurity(list);
   };
@@ -153,6 +169,30 @@ export const AccessManager: React.FC<AccessManagerProps> = ({
       await loadList();
     } else if (res.message) {
       setFeedback(res.message);
+    }
+  };
+
+  const handleManualBlockEmail = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!blockEmailInput.trim()) return;
+    setLoading(true);
+    const res = await adminBlockEmail(blockEmailInput, blockReasonInput || 'Blocked manually from Organizer Desk', 24);
+    setLoading(false);
+    setFeedback(res.message);
+    if (res.ok) {
+      setBlockEmailInput('');
+      setBlockReasonInput('');
+      await loadList();
+    }
+  };
+
+  const handleUnblockEmail = async (targetEmail: string) => {
+    setLoading(true);
+    const res = await adminUnblockEmail(targetEmail);
+    setLoading(false);
+    setFeedback(res.message);
+    if (res.ok) {
+      await loadList();
     }
   };
 
@@ -435,6 +475,76 @@ export const AccessManager: React.FC<AccessManagerProps> = ({
                 )}
               </div>
             ))}
+          </div>
+        )}
+      </div>
+
+      {/* Blocked Emails (Auto-blocks spam after 3 unknown Organizer Desk attempts in 10m) */}
+      <div className="space-y-3 bg-slate-900/70 border border-rose-500/30 rounded-xl p-4">
+        <div className="flex items-center justify-between gap-2 flex-wrap">
+          <h4 className="text-white font-semibold text-sm flex items-center gap-2">
+            <Lock className="w-4 h-4 text-rose-400" />
+            Blocked Emails (Spam Auto-Block)
+          </h4>
+          <span className="text-[11px] font-mono text-slate-400">
+            {blockedEntries.filter((b) => b.active).length} active · auto-blocks at 3 tries / 10m
+          </span>
+        </div>
+
+        <form onSubmit={handleManualBlockEmail} className="flex flex-col sm:flex-row gap-2">
+          <input
+            type="email"
+            required
+            value={blockEmailInput}
+            onChange={(e) => setBlockEmailInput(e.target.value)}
+            placeholder="spammer@example.com"
+            className="flex-1 px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white text-xs"
+          />
+          <input
+            type="text"
+            value={blockReasonInput}
+            onChange={(e) => setBlockReasonInput(e.target.value)}
+            placeholder="Reason (optional)"
+            className="sm:w-56 px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white text-xs"
+          />
+          <button
+            type="submit"
+            disabled={loading}
+            className="px-3 py-2 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-semibold text-xs disabled:opacity-50"
+          >
+            Block 24h
+          </button>
+        </form>
+
+        {blockedNotice ? (
+          <div className="text-xs text-slate-400 bg-slate-950/60 border border-slate-800 rounded-lg px-3 py-2.5">
+            {blockedNotice}
+          </div>
+        ) : blockedEntries.filter((b) => b.active).length === 0 ? (
+          <div className="text-xs text-slate-500 px-3 py-3 text-center">No blocked emails right now.</div>
+        ) : (
+          <div className="bg-slate-950/60 border border-slate-800 rounded-xl divide-y divide-slate-800 max-h-60 overflow-y-auto">
+            {blockedEntries
+              .filter((b) => b.active)
+              .map((entry) => (
+                <div key={entry.email} className="px-3 py-2.5 flex items-center justify-between gap-3 text-xs">
+                  <div className="min-w-0">
+                    <div className="text-white font-mono break-all">{entry.email}</div>
+                    <div className="text-[11px] text-slate-400">
+                      {entry.reason} · {entry.attempt_count} attempt(s)
+                      {entry.expires_at ? ` · until ${new Date(entry.expires_at).toLocaleString('en-IN')}` : ' · permanent'}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={loading}
+                    onClick={() => void handleUnblockEmail(entry.email)}
+                    className="px-2.5 py-1 rounded bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/30 text-xs font-semibold shrink-0 disabled:opacity-50"
+                  >
+                    Unblock
+                  </button>
+                </div>
+              ))}
           </div>
         )}
       </div>

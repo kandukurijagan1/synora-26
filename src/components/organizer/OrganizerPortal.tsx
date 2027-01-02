@@ -98,6 +98,7 @@ import {
   getSupportTicketBadge,
   notifyAdminEvent,
   requeueFailedSyncJobs,
+  reportUnauthorizedOrganizerAttempt,
   resendRegistrationConfirmationEmail,
   signInWithSupabaseGoogleOAuth,
   signOutSupabaseAuth,
@@ -111,6 +112,8 @@ import { decodeQrFromImageFile } from '../../utils/qrDecoder';
 import {
   sendOtpToAuthorizedEmail,
   verifyEmailOtp,
+  getOtpGuardStatus,
+  OtpGuardStatus,
   getAllAuthorizedOrganizers,
   addAuthorizedOrganizer,
   removeAuthorizedOrganizer,
@@ -129,6 +132,8 @@ import {
 } from '../../utils/security';
 import { TeamTicket } from '../../types';
 import { soundFX } from '../../utils/audio';
+import { broadcastSessionInvalidation, installCrossTabSessionGuard } from '../../utils/securityGuard';
+import { recordGuardEvent } from '../../utils/browserSecurityGuard';
 
 interface OrganizerPortalProps {
   onBackToHome: () => void;
@@ -177,6 +182,7 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
   const [otpInput, setOtpInput] = useState('');
   const [isSendingOtp, setIsSendingOtp] = useState(false);
   const [otpFeedback, setOtpFeedback] = useState<string | null>(null);
+  const [otpGuard, setOtpGuard] = useState<OtpGuardStatus>(() => getOtpGuardStatus());
 
   // Anti-AI Agent & Bot Proof-of-Humanity Challenge State
   const [humanChallenge, setHumanChallenge] = useState<AntiAgentVerification | null>(null);
@@ -445,7 +451,7 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
           return;
         }
         if (event === 'SIGNED_IN' && authSession?.user?.email) {
-          void restoreSupabaseOrganizerSession().then((sbSession) => {
+          void restoreSupabaseOrganizerSession().then(async (sbSession) => {
             if (authMountCancelled) return;
             if (sbSession && (sbSession.email || '').toLowerCase() === authSession.user.email?.toLowerCase()) {
               if (window.location.search.includes('organizer=') || window.location.search.includes('code=') || window.location.hash.includes('access_token=')) {
@@ -457,14 +463,33 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
               setAuthError(null);
               void handleSyncSheet(false);
             } else {
+              // Report verified offending email BEFORE terminating session so PostgreSQL
+              // derives the exact email from `auth.jwt() ->> 'email'` (zero spoofing/framing)
+              const report = await reportUnauthorizedOrganizerAttempt('organizer_google').catch(() => ({
+                ok: false,
+                blocked: false,
+                remainingBeforeBlock: undefined as number | undefined,
+              }));
+              recordGuardEvent({
+                severity: report.blocked ? 'critical' : 'high',
+                type: 'LOGIN_DENIED',
+                actor: authSession.user.email,
+                source: 'organizer-google',
+                detail: report.blocked
+                  ? 'Account auto-blocked after repeated unauthorized Organizer Desk attempts.'
+                  : 'Unauthorized Google account attempted Organizer Desk login.',
+              });
               terminateSession('Unauthorized account attempted Organizer Desk login.');
+              if (authMountCancelled) return;
               setIsAuthenticated(false);
               setSession(null);
               setOrganizerName('');
               setTeams([]);
               setIsAuthenticating(false);
               setAuthError(
-                'Access Denied — This account is not authorized to access the Organizer Desk'
+                report.blocked
+                  ? 'Access Blocked — Repeated unauthorized attempts detected. This email has been blocked for 24 hours.'
+                  : 'Access Denied — This account is not authorized to access the Organizer Desk'
               );
             }
           });
@@ -491,6 +516,24 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
       return () => clearInterval(interval);
     }
   }, [lockoutTimer]);
+
+  // Live OTP rate/hide guard countdown (max 2/min; hides Mail OTP if >5 requests in 15m)
+  useEffect(() => {
+    if (otpGuard.hidden && loginMode === 'otp') {
+      setLoginMode('google');
+      setOtpFeedback(null);
+      setOtpInput('');
+    }
+    if (otpGuard.allowed && !otpGuard.hidden) return;
+    const timer = window.setInterval(() => {
+      const next = getOtpGuardStatus();
+      setOtpGuard(next);
+      if (next.hidden && loginMode === 'otp') {
+        setLoginMode('google');
+      }
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [otpGuard.allowed, otpGuard.hidden, otpGuard.remainingSeconds, loginMode]);
 
   // Session Time Remaining Calculation (Interval)
   useEffect(() => {
@@ -524,12 +567,36 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
 
     const lockNow = () => {
       soundFX.playClick();
+      recordGuardEvent({
+        severity: 'warning',
+        type: 'IDLE_LOCK',
+        actor: session?.email,
+        source: 'organizer-desk',
+        detail: 'Desk auto-locked after 10 minutes of inactivity.',
+      });
       terminateSession('Desk auto-locked due to 10 minutes of inactivity');
+      broadcastSessionInvalidation('idle_lock');
       void signOutSupabaseAuth();
+      setTeams([]);
       setIsAuthenticated(false);
       setSession(null);
       setAuthError(lockMsg);
     };
+
+    const stopCrossTabGuard = installCrossTabSessionGuard((reason) => {
+      recordGuardEvent({
+        severity: 'warning',
+        type: 'CROSS_TAB_LOGOUT',
+        actor: session?.email,
+        source: 'organizer-desk',
+        detail: `Session ended in another tab (${reason}).`,
+      });
+      terminateSession('Session ended in another browser tab');
+      setTeams([]);
+      setIsAuthenticated(false);
+      setSession(null);
+      setAuthError('🔒 Signed out from another tab. Please sign in again.');
+    });
 
     const resetIdle = () => {
       clearTimeout(idleTimer);
@@ -543,6 +610,7 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
     resetIdle();
 
     return () => {
+      stopCrossTabGuard();
       clearTimeout(idleTimer);
       events.forEach((evt) => window.removeEventListener(evt, resetIdle));
       window.removeEventListener('synora-idle-logout', onGlobalIdle);
@@ -955,6 +1023,8 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
     // handler (never pre-block non-primary organizers against signed-out localStorage cache).
     try {
       const res = await sendOtpToAuthorizedEmail(cleanEmail, SynoraApi.getScriptUrl());
+      const nextGuard = getOtpGuardStatus();
+      setOtpGuard(nextGuard);
       if (res.success) {
         soundFX.playSuccess();
         setLoginMode('otp');
@@ -962,9 +1032,15 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
         setOtpInput('');
       } else {
         soundFX.playClick();
+        if (res.locked || nextGuard.hidden) {
+          setLoginMode('google');
+          setOtpFeedback(null);
+          setOtpInput('');
+        }
         setAuthError(res.message);
       }
     } catch (err) {
+      setOtpGuard(getOtpGuardStatus());
       setAuthError('Could not connect to the email verification service.');
     } finally {
       setIsSendingOtp(false);
@@ -1322,7 +1398,9 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
   const handleLockScreen = (reason = 'Desk locked') => {
     soundFX.playClick();
     terminateSession(reason);
+    broadcastSessionInvalidation('desk_locked');
     void signOutSupabaseAuth();
+    setTeams([]);
     setIsAuthenticated(false);
     setSession(null);
     setAuthError('🔒 Desk locked. Please log in to resume.');
@@ -1330,8 +1408,17 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
 
   const handleLogout = () => {
     soundFX.playClick();
+    recordGuardEvent({
+      severity: 'info',
+      type: 'LOGOUT',
+      actor: session?.email,
+      source: 'organizer-desk',
+      detail: 'Organizer logged out manually.',
+    });
     terminateSession('Organizer clicked logout');
+    broadcastSessionInvalidation('organizer_logout');
     void signOutSupabaseAuth();
+    setTeams([]);
     setIsAuthenticated(false);
     setSession(null);
     setAuthError(null);
@@ -1989,23 +2076,39 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
                   <span>Google Sign-In</span>
                 </button>
 
-                <button
-                  type="button"
-                  onClick={() => {
-                    soundFX.playClick();
-                    setLoginMode('otp');
-                    setAuthError(null);
-                  }}
-                  className={`flex-1 py-2.5 rounded-xl text-xs font-bold transition flex items-center justify-center gap-2 cursor-pointer ${
-                    loginMode === 'otp'
-                      ? 'bg-gradient-to-r from-red-600 to-orange-600 text-white shadow-lg shadow-red-500/20'
-                      : 'text-stone-400 hover:text-white'
-                  }`}
-                >
-                  <Mail className="w-4 h-4" />
-                  <span>Email Login Code</span>
-                </button>
+                {!otpGuard.hidden && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      soundFX.playClick();
+                      setLoginMode('otp');
+                      setAuthError(null);
+                    }}
+                    className={`flex-1 py-2.5 rounded-xl text-xs font-bold transition flex items-center justify-center gap-2 cursor-pointer ${
+                      loginMode === 'otp'
+                        ? 'bg-gradient-to-r from-red-600 to-orange-600 text-white shadow-lg shadow-red-500/20'
+                        : 'text-stone-400 hover:text-white'
+                    }`}
+                  >
+                    <Mail className="w-4 h-4" />
+                    <span>Email Login Code</span>
+                  </button>
+                )}
               </div>
+
+              {otpGuard.hidden && (
+                <div className="mb-3 p-3 rounded-xl bg-amber-950/40 border border-amber-500/40 text-amber-200 text-[11px] flex items-center gap-2">
+                  <ShieldAlert className="w-4 h-4 text-amber-400 shrink-0" />
+                  <span>
+                    Email OTP is temporarily hidden for{' '}
+                    <strong className="font-mono">
+                      {String(Math.floor(otpGuard.remainingSeconds / 60)).padStart(2, '0')}:
+                      {String(otpGuard.remainingSeconds % 60).padStart(2, '0')}
+                    </strong>{' '}
+                    due to repeated OTP requests (&gt;5). Please use Google Sign-In.
+                  </span>
+                </div>
+              )}
 
               {/* OPTION 1: GOOGLE SIGN-IN */}
               {loginMode === 'google' && (
@@ -2063,7 +2166,7 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
               )}
 
               {/* OPTION 2: EMAIL LOGIN CODE (GMAIL 6-DIGIT CODE) */}
-              {loginMode === 'otp' && (
+              {loginMode === 'otp' && !otpGuard.hidden && (
                 <div className="space-y-4 animate-in fade-in duration-200">
                   <form onSubmit={otpFeedback ? handleVerifyOtp : handleSendOtp} className="space-y-4">
                     <div>
@@ -2138,10 +2241,12 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
                           <button
                             type="button"
                             onClick={handleSendOtp}
-                            disabled={isSendingOtp}
-                            className="text-xs text-orange-400 hover:text-orange-300 underline cursor-pointer"
+                            disabled={isSendingOtp || !otpGuard.allowed}
+                            className="text-xs text-orange-400 hover:text-orange-300 underline cursor-pointer disabled:opacity-50 disabled:no-underline"
                           >
-                            Resend Code
+                            {!otpGuard.allowed && otpGuard.reason === 'per_minute'
+                              ? `Resend in ${otpGuard.remainingSeconds}s`
+                              : 'Resend Code'}
                           </button>
                           <button
                             type="button"
@@ -2188,7 +2293,7 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
 
                         <button
                           type="submit"
-                          disabled={lockoutTimer > 0 || isSendingOtp}
+                          disabled={lockoutTimer > 0 || isSendingOtp || !otpGuard.allowed}
                           className="w-full py-3 rounded-xl font-bold text-sm bg-gradient-to-r from-red-600 via-orange-600 to-red-600 hover:from-red-500 hover:to-red-500 text-white shadow-[0_0_20px_rgba(239,68,68,0.4)] disabled:opacity-50 transition cursor-pointer flex items-center justify-center gap-2"
                         >
                           {isSendingOtp ? (
@@ -2196,6 +2301,8 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
                               <RefreshCw className="w-4 h-4 animate-spin" />
                               <span>Sending code to Gmail...</span>
                             </>
+                          ) : !otpGuard.allowed && otpGuard.reason === 'per_minute' ? (
+                            <span>Wait {otpGuard.remainingSeconds}s (max 2 OTPs/min)</span>
                           ) : (
                             <>
                               <Send className="w-4 h-4 text-orange-300" />
@@ -2203,6 +2310,9 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
                             </>
                           )}
                         </button>
+                        <p className="text-[10px] text-center text-stone-400">
+                          Limit: max 2 OTPs/min · Mail OTP hides temporarily after 5 requests / 15 min.
+                        </p>
                       </div>
                     )}
                   </form>
