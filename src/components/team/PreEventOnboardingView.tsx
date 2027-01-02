@@ -184,7 +184,15 @@ export const PreEventOnboardingView: React.FC<PreEventOnboardingViewProps> = ({ 
 
     try {
       const run = await executeWithBoundedRetry(
-        () => signInForOnboardingWithGoogleOAuth(),
+        () =>
+          signInForOnboardingWithGoogleOAuth({
+            signal: abortCtrl.signal,
+            onClaimProgress: (state) => {
+              if (!abortCtrl.signal.aborted) {
+                setLoginBurstUi(state);
+              }
+            },
+          }),
         {
           maxAttempts: 4,
           signal: abortCtrl.signal,

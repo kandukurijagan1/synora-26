@@ -537,7 +537,15 @@ export const TeamPortalView: React.FC<TeamPortalViewProps> = ({ onBackHome, onOp
     let keepWebNavLock = false;
     try {
       const run = await executeWithBoundedRetry(
-        () => signInTeamLeaderWithGoogleOAuth(),
+        () =>
+          signInTeamLeaderWithGoogleOAuth({
+            signal: abortCtrl.signal,
+            onClaimProgress: (state) => {
+              if (!abortCtrl.signal.aborted) {
+                setLoginBurstUi(state);
+              }
+            },
+          }),
         {
           maxAttempts: 4,
           signal: abortCtrl.signal,

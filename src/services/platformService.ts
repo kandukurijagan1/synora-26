@@ -1334,7 +1334,17 @@ export async function signInWithSupabaseGoogleOAuth(): Promise<{
   return { ok: true };
 }
 
-export async function signInTeamLeaderWithGoogleOAuth(): Promise<{
+export async function signInTeamLeaderWithGoogleOAuth(options?: {
+  signal?: AbortSignal;
+  onClaimProgress?: (state: {
+    phase: 'waiting_retry' | 'bootstrapping';
+    attempt: number;
+    maxAttempts: number;
+    retryInSec: number;
+    message: string;
+    isRateLimited: boolean;
+  }) => void;
+}): Promise<{
   ok: boolean;
   cancelled?: boolean;
   code?: string;
@@ -1349,7 +1359,7 @@ export async function signInTeamLeaderWithGoogleOAuth(): Promise<{
   } catch {}
   if (activeAuthProvider === 'firebase') {
     const { signInWithFirebaseGoogle } = await import('./firebaseAuth');
-    const res = await signInWithFirebaseGoogle();
+    const res = await signInWithFirebaseGoogle(options);
     return {
       ok: res.ok,
       cancelled: res.cancelled,
@@ -2362,7 +2372,17 @@ export async function requeueFailedBackgroundJobs(
   }
 }
 
-export async function signInForOnboardingWithGoogleOAuth(): Promise<{
+export async function signInForOnboardingWithGoogleOAuth(options?: {
+  signal?: AbortSignal;
+  onClaimProgress?: (state: {
+    phase: 'waiting_retry' | 'bootstrapping';
+    attempt: number;
+    maxAttempts: number;
+    retryInSec: number;
+    message: string;
+    isRateLimited: boolean;
+  }) => void;
+}): Promise<{
   ok: boolean;
   cancelled?: boolean;
   code?: string;
@@ -2377,7 +2397,7 @@ export async function signInForOnboardingWithGoogleOAuth(): Promise<{
   } catch {}
   if (activeAuthProvider === 'firebase') {
     const { signInWithFirebaseGoogle } = await import('./firebaseAuth');
-    const res = await signInWithFirebaseGoogle();
+    const res = await signInWithFirebaseGoogle(options);
     return {
       ok: res.ok,
       cancelled: res.cancelled,

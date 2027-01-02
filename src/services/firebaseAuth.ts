@@ -37,6 +37,20 @@ import {
   type User,
 } from 'firebase/auth';
 
+export interface ClaimProgressState {
+  phase: 'waiting_retry' | 'bootstrapping';
+  attempt: number;
+  maxAttempts: number;
+  retryInSec: number;
+  message: string;
+  isRateLimited: boolean;
+}
+
+export interface FirebaseSignInOptions {
+  signal?: AbortSignal;
+  onClaimProgress?: (state: ClaimProgressState) => void;
+}
+
 export interface FirebaseSignInResult {
   ok: boolean;
   cancelled?: boolean;
@@ -93,8 +107,99 @@ let redirectChecked = false;
 let lastRedirectUser: User | null = null;
 
 const claimInFlightByUid = new Map<string, Promise<boolean>>();
+const claimProgressListenersByUid = new Map<string, Set<(state: ClaimProgressState) => void>>();
+const claimLastErrorByUid = new Map<string, { code: string; status?: number }>();
 const claimFailedCooldownUntilByUid = new Map<string, number>();
 const CLAIM_FAILURE_COOLDOWN_MS = 30_000;
+const CLAIM_MAX_ATTEMPTS = 10;
+const CLAIM_RATE_LIMIT_MESSAGE =
+  'High login traffic — activating your account automatically when capacity opens. Please keep this page open.';
+
+function emitClaimProgress(uid: string, state: ClaimProgressState): void {
+  const listeners = claimProgressListenersByUid.get(uid);
+  if (!listeners) return;
+  for (const fn of listeners) {
+    try {
+      fn(state);
+    } catch {}
+  }
+}
+
+export function parseClaimRetryDelayMs(
+  retryAfterHeader: string | null,
+  bodyRetryAfterSec: number | undefined,
+  attempt: number,
+  isRateLimited: boolean,
+  rng: () => number = Math.random
+): number {
+  const r = Math.min(1, Math.max(0, rng()));
+  const rawSec =
+    (retryAfterHeader && Number.isFinite(Number(retryAfterHeader)) && Number(retryAfterHeader) > 0
+      ? Number(retryAfterHeader)
+      : undefined) ??
+    (typeof bodyRetryAfterSec === 'number' && Number.isFinite(bodyRetryAfterSec) && bodyRetryAfterSec > 0
+      ? bodyRetryAfterSec
+      : undefined);
+
+  if (rawSec !== undefined) {
+    // Honor server Retry-After (capped to 48s) with up to +15% jitter to prevent synchronized waves
+    const baseMs = Math.min(48_000, Math.round(rawSec * 1000));
+    const jitterMs = Math.round(Math.min(2500, baseMs * 0.15) * r);
+    return baseMs + jitterMs;
+  }
+
+  if (isRateLimited) {
+    // Wide decorrelated backoff when 500 new users arrive concurrently (keeps aggregate <=10 req/s)
+    const exp = Math.min(45_000, 4000 * Math.pow(1.6, Math.max(0, attempt - 1)));
+    return Math.max(2500, Math.round(exp * (0.4 + 0.6 * r)));
+  }
+
+  const exp = Math.min(10_000, 800 * Math.pow(2, Math.max(0, attempt - 1)));
+  return Math.max(450, Math.round(exp * (0.5 + 0.5 * r)));
+}
+
+async function sleepWithProgress(
+  uid: string,
+  totalMs: number,
+  attempt: number,
+  maxAttempts: number,
+  isRateLimited: boolean,
+  signal?: AbortSignal
+): Promise<boolean> {
+  let remainingMs = totalMs;
+  while (remainingMs > 0) {
+    if (signal?.aborted) return false;
+    emitClaimProgress(uid, {
+      phase: 'waiting_retry',
+      attempt,
+      maxAttempts,
+      retryInSec: Math.max(1, Math.ceil(remainingMs / 1000)),
+      message: isRateLimited
+        ? CLAIM_RATE_LIMIT_MESSAGE
+        : 'Temporary connection issue — retrying session activation automatically.',
+      isRateLimited,
+    });
+    const step = Math.min(1000, remainingMs);
+    const completed = await new Promise<boolean>((resolve) => {
+      if (signal?.aborted) {
+        resolve(false);
+        return;
+      }
+      const timer = setTimeout(() => {
+        signal?.removeEventListener('abort', onAbort);
+        resolve(true);
+      }, step);
+      const onAbort = () => {
+        clearTimeout(timer);
+        resolve(false);
+      };
+      signal?.addEventListener('abort', onAbort, { once: true });
+    });
+    if (!completed) return false;
+    remainingMs -= step;
+  }
+  return true;
+}
 
 function getFirebaseAuthInstance(): Auth | null {
   if (!isFirebaseAuthEnabled) return null;
@@ -160,31 +265,106 @@ async function sleepMs(ms: number): Promise<void> {
  * Ensures the signed-in Firebase user carries `role: 'authenticated'` in their ID token.
  * Idempotent fast path: users who already have `role === 'authenticated'` bypass the
  * Edge Function completely (zero extra latency during the 500-team event-day login burst).
+ *
+ * Under a 500-user FIRST-TIME login burst, Firebase Spark caps `accounts:update` at
+ * 10 req/s per project. Instead of failing after 1.6s and locking users out for 30s,
+ * this honors HTTP 429 + `Retry-After` with decorrelated jitter across up to 10 attempts,
+ * multiplexing progress ticks to all callers sharing the UID's in-flight promise.
  */
-export async function ensureAuthenticatedRoleClaim(user: User): Promise<boolean> {
+export async function ensureAuthenticatedRoleClaim(
+  user: User,
+  options?: FirebaseSignInOptions
+): Promise<boolean> {
   const tokenResult = await user.getIdTokenResult();
   if (tokenResult.claims?.role === 'authenticated') {
     claimFailedCooldownUntilByUid.delete(user.uid);
+    claimLastErrorByUid.delete(user.uid);
     return true;
   }
 
   const cooldownUntil = claimFailedCooldownUntilByUid.get(user.uid) || 0;
   if (Date.now() < cooldownUntil) return false;
 
+  if (options?.onClaimProgress) {
+    let set = claimProgressListenersByUid.get(user.uid);
+    if (!set) {
+      set = new Set();
+      claimProgressListenersByUid.set(user.uid, set);
+    }
+    set.add(options.onClaimProgress);
+  }
+
+  const cleanupListener = () => {
+    if (!options?.onClaimProgress) return;
+    const set = claimProgressListenersByUid.get(user.uid);
+    if (set) {
+      set.delete(options.onClaimProgress);
+      if (set.size === 0) claimProgressListenersByUid.delete(user.uid);
+    }
+  };
+
   const existing = claimInFlightByUid.get(user.uid);
-  if (existing) return await existing;
+  if (existing) {
+    try {
+      if (!options?.signal) return await existing;
+      return await new Promise<boolean>((resolve) => {
+        if (options.signal!.aborted) {
+          claimLastErrorByUid.set(user.uid, { code: 'CANCELLED' });
+          resolve(false);
+          return;
+        }
+        const onAbort = () => {
+          claimLastErrorByUid.set(user.uid, { code: 'CANCELLED' });
+          resolve(false);
+        };
+        options.signal!.addEventListener('abort', onAbort, { once: true });
+        existing.then(
+          (ok) => {
+            options.signal!.removeEventListener('abort', onAbort);
+            resolve(ok);
+          },
+          () => {
+            options.signal!.removeEventListener('abort', onAbort);
+            resolve(false);
+          }
+        );
+      });
+    } finally {
+      cleanupListener();
+    }
+  }
 
   const supabaseUrl = cleanEnv(import.meta.env?.VITE_SUPABASE_URL).replace(/\/+$/, '');
   const supabaseKey = cleanEnv(import.meta.env?.VITE_SUPABASE_PUBLISHABLE_KEY);
-  if (!supabaseUrl || !supabaseKey) return false;
+  if (!supabaseUrl || !supabaseKey) {
+    cleanupListener();
+    return false;
+  }
 
   const promise = (async (): Promise<boolean> => {
-    const maxAttempts = 3;
-    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    claimLastErrorByUid.delete(user.uid);
+    for (let attempt = 1; attempt <= CLAIM_MAX_ATTEMPTS; attempt++) {
+      if (options?.signal?.aborted) {
+        claimLastErrorByUid.set(user.uid, { code: 'CANCELLED' });
+        return false;
+      }
+      let isRateLimited = false;
+      let retryAfterHeader: string | null = null;
+      let bodyRetryAfterSec: number | undefined;
+
       try {
+        emitClaimProgress(user.uid, {
+          phase: 'bootstrapping',
+          attempt,
+          maxAttempts: CLAIM_MAX_ATTEMPTS,
+          retryInSec: 0,
+          message: 'Activating your secure session...',
+          isRateLimited: false,
+        });
         const idToken = await user.getIdToken();
         const res = await fetch(`${supabaseUrl}/functions/v1/firebase-claim-role`, {
           method: 'POST',
+          signal: options?.signal,
           headers: {
             'Content-Type': 'application/json',
             apikey: supabaseKey,
@@ -195,38 +375,81 @@ export async function ensureAuthenticatedRoleClaim(user: User): Promise<boolean>
           const refreshed = await user.getIdTokenResult(true);
           if (refreshed.claims?.role === 'authenticated') {
             claimFailedCooldownUntilByUid.delete(user.uid);
+            claimLastErrorByUid.delete(user.uid);
             return true;
           }
-          // One extra force refresh in case of brief propagation lag
-          await sleepMs(250);
+          // One extra force refresh after short jitter in case of brief propagation lag
+          await sleepMs(200 + Math.floor(Math.random() * 200));
           const refreshed2 = await user.getIdTokenResult(true);
           if (refreshed2.claims?.role === 'authenticated') {
             claimFailedCooldownUntilByUid.delete(user.uid);
+            claimLastErrorByUid.delete(user.uid);
             return true;
           }
+          claimLastErrorByUid.set(user.uid, { code: 'CLAIM_ROLE_FAILED' });
           return false;
         }
         // Short-circuit permanent auth/account errors (never retry storm)
         if (res.status === 401 || res.status === 403 || res.status === 404) {
+          claimLastErrorByUid.set(user.uid, { code: 'CLAIM_ROLE_FAILED', status: res.status });
           claimFailedCooldownUntilByUid.set(user.uid, Date.now() + CLAIM_FAILURE_COOLDOWN_MS);
           return false;
         }
-      } catch {
-        // Transient network error — retry below
+        isRateLimited = res.status === 429;
+        retryAfterHeader = res.headers?.get?.('Retry-After') ?? null;
+        try {
+          const body = (await res.json()) as { code?: string; retryAfterSec?: number; error?: string };
+          if (body?.code === 'RATE_LIMITED' || String(body?.error || '').toUpperCase().includes('QUOTA_EXCEEDED')) {
+            isRateLimited = true;
+          }
+          if (typeof body?.retryAfterSec === 'number') {
+            bodyRetryAfterSec = body.retryAfterSec;
+          }
+        } catch {}
+      } catch (err) {
+        if (options?.signal?.aborted || (err as { name?: string })?.name === 'AbortError') {
+          claimLastErrorByUid.set(user.uid, { code: 'CANCELLED' });
+          return false;
+        }
+        // Transient network error — retry below with jitter
       }
-      if (attempt < maxAttempts) {
-        const jitter = Math.floor(Math.random() * 350);
-        await sleepMs(attempt === 1 ? 450 + jitter : 1200 + jitter);
+
+      if (attempt < CLAIM_MAX_ATTEMPTS) {
+        const delayMs = parseClaimRetryDelayMs(retryAfterHeader, bodyRetryAfterSec, attempt, isRateLimited);
+        const slept = await sleepWithProgress(
+          user.uid,
+          delayMs,
+          attempt,
+          CLAIM_MAX_ATTEMPTS,
+          isRateLimited,
+          options?.signal
+        );
+        if (!slept) {
+          claimLastErrorByUid.set(user.uid, { code: 'CANCELLED' });
+          return false;
+        }
+      } else {
+        claimLastErrorByUid.set(user.uid, {
+          code: isRateLimited ? 'CLAIM_RATE_LIMITED' : 'CLAIM_ROLE_FAILED',
+          status: isRateLimited ? 429 : undefined,
+        });
+        if (!isRateLimited) {
+          claimFailedCooldownUntilByUid.set(user.uid, Date.now() + CLAIM_FAILURE_COOLDOWN_MS);
+        }
       }
     }
-    claimFailedCooldownUntilByUid.set(user.uid, Date.now() + CLAIM_FAILURE_COOLDOWN_MS);
     return false;
   })().finally(() => {
     claimInFlightByUid.delete(user.uid);
+    claimProgressListenersByUid.delete(user.uid);
   });
 
   claimInFlightByUid.set(user.uid, promise);
-  return await promise;
+  try {
+    return await promise;
+  } finally {
+    cleanupListener();
+  }
 }
 
 function toSupabaseLikeSession(
@@ -273,7 +496,9 @@ function toSupabaseLikeSession(
   };
 }
 
-export async function signInWithFirebaseGoogle(): Promise<FirebaseSignInResult> {
+export async function signInWithFirebaseGoogle(
+  options?: FirebaseSignInOptions
+): Promise<FirebaseSignInResult> {
   const auth = getFirebaseAuthInstance();
   if (!auth) {
     return { ok: false, code: 'UNAUTHENTICATED', message: 'Firebase Auth is not configured.' };
@@ -352,12 +577,32 @@ export async function signInWithFirebaseGoogle(): Promise<FirebaseSignInResult> 
     };
   }
 
-  // Assign `role: 'authenticated'` immediately so the very first DB query succeeds with zero 401s
-  const claimOk = await ensureAuthenticatedRoleClaim(signedInUser);
+  // Assign `role: 'authenticated'` immediately so the very first DB query succeeds with zero 401s.
+  // Under a 500-user first-time burst, honors HTTP 429 + Retry-After with live progress ticks.
+  const claimOk = await ensureAuthenticatedRoleClaim(signedInUser, options);
   if (!claimOk) {
+    const lastErr = claimLastErrorByUid.get(signedInUser.uid);
+    if (lastErr?.code === 'CANCELLED' || options?.signal?.aborted) {
+      return {
+        ok: false,
+        cancelled: true,
+        code: 'CANCELLED',
+        message: 'Sign-in activation cancelled.',
+      };
+    }
+    if (lastErr?.code === 'CLAIM_RATE_LIMITED') {
+      return {
+        ok: false,
+        code: 'CLAIM_RATE_LIMITED',
+        status: 429,
+        message:
+          'High login traffic is still clearing. Please keep this tab open and tap Continue with Google again — your Google login is saved.',
+      };
+    }
     return {
       ok: false,
       code: 'CLAIM_ROLE_FAILED',
+      status: lastErr?.status,
       message: 'Signed in with Google, but could not activate your access session. Please click Sign In again in a few seconds.',
     };
   }
@@ -520,8 +765,10 @@ export async function signOutFirebase(): Promise<void> {
   const uid = auth?.currentUser?.uid;
   if (uid) {
     claimFailedCooldownUntilByUid.delete(uid);
+    claimLastErrorByUid.delete(uid);
   }
   claimFailedCooldownUntilByUid.clear();
+  claimLastErrorByUid.clear();
   lastRedirectUser = null;
   try {
     const { isNativeAndroidApp } = await import('../utils/nativeApp');

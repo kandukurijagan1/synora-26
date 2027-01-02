@@ -32,9 +32,52 @@ function getCorsHeaders(req: Request): Record<string, string> {
   return {
     'Access-Control-Allow-Origin': allowed,
     'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
+    'Access-Control-Expose-Headers': 'Retry-After',
     'Access-Control-Allow-Methods': 'POST, OPTIONS',
     Vary: 'Origin',
   };
+}
+
+// Per-isolate pacing for Google Identity Toolkit `accounts:update` (project cap: 10 req/s)
+// Keeps a single warm isolate safely under the cap and spreads bursts via HTTP 429 + Retry-After.
+const UPDATE_MIN_INTERVAL_MS = 120; // ~8.3 req/s max per isolate
+const MAX_IN_ISOLATE_QUEUE_WAIT_MS = 1800;
+let nextUpdateSlotMs = 0;
+let lastQuotaExceededAtMs = 0;
+
+function isIdentityToolkitQuotaError(status: number, errMessage = ''): boolean {
+  if (status === 429 || status === 503) return true;
+  const upper = errMessage.toUpperCase();
+  return (
+    upper.includes('QUOTA_EXCEEDED') ||
+    upper.includes('RESOURCE_EXHAUSTED') ||
+    upper.includes('TOO_MANY_ATTEMPTS') ||
+    upper.includes('RATE_LIMIT')
+  );
+}
+
+function computeSpreadRetryAfterSec(): number {
+  const recentlySaturated = Date.now() - lastQuotaExceededAtMs < 15_000;
+  if (recentlySaturated) {
+    // Decorrelated spread across 6..48s so 500 simultaneous new users pace smoothly at ~10 req/s
+    return 6 + Math.floor(Math.random() * 43);
+  }
+  return 3 + Math.floor(Math.random() * 10);
+}
+
+function reserveUpdateSlot(): number | null {
+  const now = Date.now();
+  const slot = Math.max(now, nextUpdateSlotMs);
+  const waitMs = slot - now;
+  if (waitMs > MAX_IN_ISOLATE_QUEUE_WAIT_MS) {
+    return null;
+  }
+  nextUpdateSlotMs = slot + UPDATE_MIN_INTERVAL_MS;
+  return waitMs;
+}
+
+async function sleepMs(ms: number): Promise<void> {
+  if (ms > 0) await new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 function bytesToB64Url(bytes: Uint8Array): string {
@@ -135,10 +178,10 @@ async function getGoogleAccessToken(sa: { client_email: string; private_key: str
 
 serve(async (req) => {
   const cors = getCorsHeaders(req);
-  const respond = (payload: Record<string, unknown>, status = 200) =>
+  const respond = (payload: Record<string, unknown>, status = 200, extraHeaders?: Record<string, string>) =>
     new Response(JSON.stringify(payload), {
       status,
-      headers: { ...cors, 'Content-Type': 'application/json' },
+      headers: { ...cors, 'Content-Type': 'application/json', ...(extraHeaders || {}) },
     });
 
   if (req.method === 'OPTIONS') return new Response('ok', { headers: cors });
@@ -170,6 +213,19 @@ serve(async (req) => {
     const uid = verified.id;
     const accessToken = await getGoogleAccessToken(sa);
 
+    // Reserve a paced slot BEFORE calling Google Identity Toolkit so bursts never slam >10 req/s
+    const slotWaitMs = reserveUpdateSlot();
+    if (slotWaitMs === null) {
+      lastQuotaExceededAtMs = Date.now();
+      const retryAfterSec = computeSpreadRetryAfterSec();
+      return respond(
+        { ok: false, error: 'High login traffic — please wait to retry', code: 'RATE_LIMITED', retryAfterSec },
+        429,
+        { 'Retry-After': String(retryAfterSec) }
+      );
+    }
+    if (slotWaitMs > 0) await sleepMs(slotWaitMs);
+
     // Lookup account status + existing customAttributes; FAIL CLOSED on lookup errors
     const lookupRes = await fetch(
       `https://identitytoolkit.googleapis.com/v1/projects/${sa.project_id}/accounts:lookup`,
@@ -180,6 +236,20 @@ serve(async (req) => {
       }
     );
     if (!lookupRes.ok) {
+      let lookupErrMsg = '';
+      try {
+        const errBody = (await lookupRes.json()) as { error?: { message?: string } };
+        lookupErrMsg = String(errBody?.error?.message || '').replace(/[^A-Za-z0-9_.: -]/g, '').slice(0, 120);
+      } catch {}
+      if (isIdentityToolkitQuotaError(lookupRes.status, lookupErrMsg)) {
+        lastQuotaExceededAtMs = Date.now();
+        const retryAfterSec = computeSpreadRetryAfterSec();
+        return respond(
+          { ok: false, error: 'High login traffic — lookup rate limited', code: 'RATE_LIMITED', retryAfterSec },
+          429,
+          { 'Retry-After': String(retryAfterSec) }
+        );
+      }
       await recordOnboardingTelemetry(verified.email, uid, 'failed', `lookup_failed_${lookupRes.status}`);
       return respond({ ok: false, error: `Identity Toolkit lookup failed: ${lookupRes.status}` }, 502);
     }
@@ -233,12 +303,22 @@ serve(async (req) => {
       }
     );
     if (!updateRes.ok) {
-      let errCode = `update_failed_${updateRes.status}`;
+      let rawCode = '';
       try {
         const errBody = (await updateRes.json()) as { error?: { message?: string } };
-        const rawCode = String(errBody?.error?.message || '').replace(/[^A-Za-z0-9_.: -]/g, '').slice(0, 120);
-        if (rawCode) errCode = `${errCode}_${rawCode}`;
+        rawCode = String(errBody?.error?.message || '').replace(/[^A-Za-z0-9_.: -]/g, '').slice(0, 120);
       } catch {}
+      if (isIdentityToolkitQuotaError(updateRes.status, rawCode)) {
+        lastQuotaExceededAtMs = Date.now();
+        const retryAfterSec = computeSpreadRetryAfterSec();
+        // Skip telemetry write during quota storms so we never add extra DB load
+        return respond(
+          { ok: false, error: 'High login traffic — account claim update queued', code: 'RATE_LIMITED', retryAfterSec },
+          429,
+          { 'Retry-After': String(retryAfterSec) }
+        );
+      }
+      const errCode = rawCode ? `update_failed_${updateRes.status}_${rawCode}` : `update_failed_${updateRes.status}`;
       await recordOnboardingTelemetry(verified.email, uid, 'failed', errCode);
       return respond({ ok: false, error: `Identity Toolkit update failed: ${updateRes.status}` }, 502);
     }

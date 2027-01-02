@@ -4950,7 +4950,7 @@ function doPost(e) {
     if (action === "getallteams" || action === "getteams" || action === "getall" || action === "sync" || action === "all") {
       var teamAuth = requireAuthorizedRequest(STAFF_ROLES, mergedParams, e, postJson);
       if (!teamAuth.ok) return createJsonResponse({ status: "unauthorized", message: teamAuth.error });
-      var allTeams = getAllTeamsFromRegistrationSheet(ss);
+      var allTeams = getAllTeamsCached_(ss);
       return createJsonResponse({ status: "success", data: allTeams, total: allTeams.length });
     }
 
