@@ -189,3 +189,17 @@ test('TeamPortalView and PreEventOnboardingView wire live onClaimProgress and Ab
   assert.match(onboard, /onClaimProgress:/);
   assert.match(onboard, /signal:\s*abortCtrl\.signal/);
 });
+
+test('firebase-claim-role bot quota-shield blocks unregistered emails with 403 when registration is closed BEFORE consuming quota', () => {
+  const fn = readText('supabase/functions/firebase-claim-role/index.ts');
+  assert.match(fn, /isClosedEventUnknownAccount/);
+  assert.match(fn, /registration_lock_mode === 'emergency_lock'/);
+  assert.match(fn, /deleted_at=is\.null/);
+  assert.match(fn, /code:\s*'UNREGISTERED_ACCOUNT'/);
+  assert.match(fn, /,\s*403\s*\)/);
+  // Must run BEFORE `await getGoogleAccessToken(sa)` and `reserveUpdateSlot()`
+  const eligIdx = fn.indexOf('isClosedEventUnknownAccount(verified.email)');
+  const tokenIdx = fn.indexOf('await getGoogleAccessToken(sa)');
+  const slotIdx = fn.indexOf('reserveUpdateSlot()', eligIdx);
+  assert.ok(eligIdx > 0 && eligIdx < tokenIdx && eligIdx < slotIdx, 'Bot guard must run before OAuth token & update slot');
+});

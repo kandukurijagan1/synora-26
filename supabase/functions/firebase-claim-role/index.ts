@@ -86,6 +86,85 @@ function bytesToB64Url(bytes: Uint8Array): string {
   return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
 
+// Short 10s isolate cache for non-PII `event_config` registration-open flag
+let cachedRegClosed: { closed: boolean; expiresAtMs: number } | null = null;
+const ALLOWED_STAFF_ROLES = new Set([
+  'admin',
+  'organizer',
+  'coordinator',
+  'verifier',
+  'reception',
+  'judge',
+  'mentor',
+]);
+
+async function isClosedEventUnknownAccount(email: string): Promise<'allow' | 'deny_unregistered'> {
+  const cleanEmail = email.trim().toLowerCase();
+  if (!cleanEmail || !cleanEmail.includes('@')) return 'deny_unregistered';
+  const supabaseUrl = String(Deno.env.get('SUPABASE_URL') || '').trim().replace(/\/+$/, '');
+  const serviceKey = String(Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') || '').trim();
+  if (!supabaseUrl || !serviceKey) return 'allow';
+
+  const headers = { apikey: serviceKey, Authorization: `Bearer ${serviceKey}` };
+  try {
+    let regClosed: boolean;
+    if (cachedRegClosed && Date.now() < cachedRegClosed.expiresAtMs) {
+      regClosed = cachedRegClosed.closed;
+    } else {
+      const cfgRes = await fetch(
+        `${supabaseUrl}/rest/v1/event_config?select=registration_open,registration_closes_at,registration_lock_mode&id=eq.default&limit=1`,
+        { headers, signal: AbortSignal.timeout(3000) }
+      );
+      if (!cfgRes.ok) return 'allow';
+      const cfgRows = (await cfgRes.json()) as Array<{
+        registration_open?: boolean;
+        registration_closes_at?: string | null;
+        registration_lock_mode?: string | null;
+      }>;
+      const cfg = cfgRows?.[0];
+      if (!cfg) return 'allow';
+      const deadlinePassed =
+        Boolean(cfg.registration_closes_at) && Date.now() >= Date.parse(String(cfg.registration_closes_at));
+      regClosed =
+        cfg.registration_open === false ||
+        cfg.registration_lock_mode === 'emergency_lock' ||
+        deadlinePassed;
+      cachedRegClosed = { closed: regClosed, expiresAtMs: Date.now() + 10_000 };
+    }
+
+    // While registration is OPEN, allow verified Google accounts so new teams can register.
+    if (!regClosed) return 'allow';
+
+    // When registration is CLOSED, allow ONLY registered team leaders or active staff
+    // so bots / unknown Gmail accounts cannot burn Google's 10 req/s accounts:update quota.
+    const encoded = encodeURIComponent(cleanEmail);
+    const [teamRes, orgRes] = await Promise.all([
+      fetch(
+        `${supabaseUrl}/rest/v1/teams?select=team_id&leader_email=eq.${encoded}&deleted_at=is.null&limit=1`,
+        { headers, signal: AbortSignal.timeout(3000) }
+      ),
+      fetch(
+        `${supabaseUrl}/rest/v1/organizer_access?select=email,role&email=eq.${encoded}&limit=1`,
+        { headers, signal: AbortSignal.timeout(3000) }
+      ),
+    ]);
+
+    // Fail open only if Supabase itself errors transiently (never lock out real teams on hiccup)
+    if (!teamRes.ok || !orgRes.ok) return 'allow';
+
+    const teams = (await teamRes.json()) as Array<{ team_id?: string }>;
+    if (Array.isArray(teams) && teams.length > 0) return 'allow';
+
+    const orgRows = (await orgRes.json()) as Array<{ role?: string }>;
+    const role = String(orgRows?.[0]?.role || '').trim().toLowerCase();
+    if (orgRows.length > 0 && ALLOWED_STAFF_ROLES.has(role)) return 'allow';
+
+    return 'deny_unregistered';
+  } catch {
+    return 'allow';
+  }
+}
+
   // Per-isolate cache for Google OAuth2 access token (~50 min TTL)
 let cachedGoogleToken: { token: string; clientEmail: string; expiresAtMs: number } | null = null;
 
@@ -211,6 +290,21 @@ serve(async (req) => {
 
     // Target UID comes EXCLUSIVELY from verified JWT `sub` (never from client body)
     const uid = verified.id;
+
+    // Bot quota-shield: when registration is closed, block unregistered Gmail accounts
+    // BEFORE consuming Google OAuth, pacing slots, Identity Toolkit quota, or telemetry DB writes.
+    const eligibility = await isClosedEventUnknownAccount(verified.email);
+    if (eligibility === 'deny_unregistered') {
+      return respond(
+        {
+          ok: false,
+          code: 'UNREGISTERED_ACCOUNT',
+          error: 'Registration is closed. Only registered Team Leaders and authorized organizers can sign in.',
+        },
+        403
+      );
+    }
+
     const accessToken = await getGoogleAccessToken(sa);
 
     // Reserve a paced slot BEFORE calling Google Identity Toolkit so bursts never slam >10 req/s
