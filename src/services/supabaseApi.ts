@@ -349,6 +349,9 @@ export async function registerTeamInSupabase(
 
   invalidateTeamsCache();
   invalidateMyRegisteredTeamCache();
+  void import('./platformService')
+    .then((m) => m.invalidateProblemStatementUsageCache())
+    .catch(() => {});
   return {
     success: true,
     teamId,
@@ -916,6 +919,144 @@ export async function fetchTeamProofsFromSupabase(teamId: string): Promise<{
   };
 }
 
+function isAuthOrPolicyError(err: { code?: string; message?: string } | null | undefined): boolean {
+  const code = String(err?.code || '').trim();
+  const msg = String(err?.message || '').toUpperCase();
+  return (
+    code === '42501' ||
+    code === 'PGRST301' ||
+    code === '401' ||
+    code === '403' ||
+    msg.includes('JWT') ||
+    msg.includes('UNAUTHORIZED') ||
+    msg.includes('FORBIDDEN') ||
+    msg.includes('ROW-LEVEL SECURITY') ||
+    msg.includes('SECURITY_LOCKDOWN') ||
+    msg.includes('COLUMN_FORBIDDEN') ||
+    msg.includes('SOFT_DELETED') ||
+    msg.includes('INVALID_SIGNATURE') ||
+    msg.includes('PASS_REVOKED') ||
+    msg.includes('SIGNATURE_REQUIRED')
+  );
+}
+
+export async function issueSignedQrPassInSupabase(teamId: string): Promise<{
+  ok: boolean;
+  payload?: string;
+  keyId?: string;
+  issuedAt?: number;
+  code?: string;
+  message?: string;
+}> {
+  if (!isSupabaseConfigured || !supabase) {
+    return { ok: false, code: 'UNCONFIGURED', message: 'Supabase is not configured.' };
+  }
+  const cleanId = String(teamId || '').trim().toUpperCase();
+  if (!cleanId) return { ok: false, code: 'INVALID_TEAM', message: 'Valid team ID required.' };
+  const { data, error } = await supabase.rpc('issue_signed_qr_pass', { p_team_id: cleanId });
+  if (error) {
+    return { ok: false, code: error.code || 'RPC_ERROR', message: error.message };
+  }
+  if (!data || typeof data !== 'object' || (data as any).ok !== true) {
+    return {
+      ok: false,
+      code: (data as any)?.code || 'ISSUE_FAILED',
+      message: (data as any)?.message || 'Unable to issue signed QR pass.',
+    };
+  }
+  return {
+    ok: true,
+    payload: String((data as any).payload || ''),
+    keyId: String((data as any).keyId || ''),
+    issuedAt: Number((data as any).issuedAt || 0),
+  };
+}
+
+export async function recordAttendanceAtomicInSupabase(
+  qrOrTeamId: string,
+  requireSignature = false
+): Promise<{
+  ok: boolean;
+  alreadyCheckedIn?: boolean;
+  verificationMethod?: string;
+  team?: TeamTicket;
+  code?: string;
+  message?: string;
+}> {
+  if (!isSupabaseConfigured || !supabase) {
+    return { ok: false, code: 'UNCONFIGURED', message: 'Supabase is not configured.' };
+  }
+  const raw = String(qrOrTeamId || '').trim();
+  if (!raw) return { ok: false, code: 'INVALID_PASS', message: 'QR payload or Team ID is required.' };
+  const isSignedV3 = raw.startsWith('SYN26Q3.');
+  const { data, error } = await supabase.rpc('record_attendance_atomic', {
+    p_qr_or_team_id: raw,
+    p_require_signature: requireSignature,
+  });
+  if (error) {
+    const missingRpc =
+      error.code === 'PGRST202' ||
+      error.message.toLowerCase().includes('could not find the function') ||
+      error.message.toLowerCase().includes('does not exist');
+    if (missingRpc && !isSignedV3 && !requireSignature) {
+      const legacy = await setTeamCheckinPartialInSupabase(raw, true, 'verified_staff');
+      return {
+        ok: legacy.ok,
+        verificationMethod: 'legacy_team_id_fallback',
+        message: legacy.message,
+      };
+    }
+    return { ok: false, code: error.code || 'RPC_ERROR', message: error.message };
+  }
+  if (!data || typeof data !== 'object' || (data as any).ok !== true) {
+    return {
+      ok: false,
+      code: (data as any)?.code || 'REJECTED',
+      message: (data as any)?.message || 'Attendance verification rejected.',
+    };
+  }
+  invalidateTeamsCache();
+  return {
+    ok: true,
+    alreadyCheckedIn: Boolean((data as any).alreadyCheckedIn),
+    verificationMethod: String((data as any).verificationMethod || 'hmac_sha256_v3'),
+    team: (data as any).team ? mapRowToTeamTicket((data as any).team) : undefined,
+  };
+}
+
+export async function unmarkAttendanceAtomicInSupabase(
+  teamId: string
+): Promise<{ ok: boolean; team?: TeamTicket; code?: string; message?: string }> {
+  if (!isSupabaseConfigured || !supabase) {
+    return { ok: false, code: 'UNCONFIGURED', message: 'Supabase is not configured.' };
+  }
+  const cleanId = String(teamId || '').trim().toUpperCase();
+  const { data, error } = await supabase.rpc('unmark_attendance_atomic', { p_team_id: cleanId });
+  if (error) {
+    const missingRpc =
+      error.code === 'PGRST202' ||
+      error.message.toLowerCase().includes('could not find the function') ||
+      error.message.toLowerCase().includes('does not exist');
+    if (missingRpc) {
+      const legacy = await setTeamCheckinPartialInSupabase(cleanId, false, '');
+      return { ok: legacy.ok, message: legacy.message };
+    }
+    return { ok: false, code: error.code || 'RPC_ERROR', message: error.message };
+  }
+  if (!data || typeof data !== 'object' || (data as any).ok !== true) {
+    return {
+      ok: false,
+      code: (data as any)?.code || 'REJECTED',
+      message: (data as any)?.message || 'Unable to revert attendance.',
+    };
+  }
+  invalidateTeamsCache();
+  return {
+    ok: true,
+    team: (data as any).team ? mapRowToTeamTicket((data as any).team) : undefined,
+  };
+}
+
 export async function setCheckinInSupabase(
   teamId: string,
   checkedIn: boolean,
@@ -932,7 +1073,7 @@ export async function setCheckinInSupabase(
       verifiedBy,
       queuedAt: new Date().toISOString(),
     });
-    return { ok: true, queued: true, message: 'Queued offline for sync.' };
+    return { ok: false, queued: true, message: 'Offline: attendance queued for sync (NOT confirmed yet).' };
   }
 
   const { error } = await supabase
@@ -945,6 +1086,9 @@ export async function setCheckinInSupabase(
     .eq('team_id', teamId);
 
   if (error) {
+    if (isAuthOrPolicyError(error)) {
+      return { ok: false, queued: false, message: error.message };
+    }
     enqueueOfflineCheckin({
       teamId,
       checkedIn,
@@ -1536,10 +1680,28 @@ export async function bulkSetTeamCheckinInSupabase(
     checkin_time: checkedIn ? nowIso : null,
     verified_by: checkedIn ? (verifiedBy || null) : null,
   };
-  // Chunk to <= 50 rows per statement to comply with Migration 044 mass-update guard
+  // Chunk to <= 50 rows per statement to comply with Migration 044/049 atomic batch cap
   const CHUNK_SIZE = 50;
   for (let i = 0; i < cleanIds.length; i += CHUNK_SIZE) {
     const batch = cleanIds.slice(i, i + CHUNK_SIZE);
+    const { data, error: rpcErr } = await supabase.rpc('bulk_set_attendance_atomic', {
+      p_team_ids: batch,
+      p_checked_in: checkedIn,
+    });
+    if (!rpcErr && data && typeof data === 'object') {
+      if ((data as any).ok !== true) {
+        return { ok: false, count: i, message: (data as any).message || 'Atomic batch rejected.' };
+      }
+      continue;
+    }
+    const missingRpc =
+      rpcErr &&
+      (rpcErr.code === 'PGRST202' ||
+        rpcErr.message.toLowerCase().includes('could not find the function') ||
+        rpcErr.message.toLowerCase().includes('does not exist'));
+    if (!missingRpc) {
+      return { ok: false, count: i, message: rpcErr?.message || 'Atomic batch failed.' };
+    }
     const { error } = await supabase.from('teams').update(payload).in('team_id', batch);
     if (error) return { ok: false, count: i, message: error.message };
     await supabase
@@ -2190,10 +2352,14 @@ export async function lockProblemStatement(
         if (!gRes.data.ok) {
           return { ok: false, message: gRes.data.message || 'Could not lock problem statement.' };
         }
-        // Migration 033 returns sanitized `team` inline (zero extra post-lock refetch RPC)
+        // Migration 033 returns sanitized `team` inline (zero extra post-lock refetch RPC).
+        // Merge with existing ticket so payment/fee/certificateEmail metadata aren't wiped.
         let nextTicket: TeamTicket;
         if (gRes.data.team && typeof gRes.data.team === 'object') {
-          nextTicket = mapRowToTeamTicket(gRes.data.team);
+          nextTicket = {
+            ...ticket,
+            ...mapRowToTeamTicket(gRes.data.team),
+          };
           invalidateMyRegisteredTeamCache();
         } else {
           const refreshed = await fetchMyLeaderTeamFromSupabase();
@@ -2206,7 +2372,14 @@ export async function lockProblemStatement(
           SynoraApi.saveTicketToCache(nextTicket);
         } catch {}
         return { ok: true, ticket: nextTicket, message: gRes.data.message || 'Problem statement locked!' };
+      } else {
+        return { ok: false, message: 'No response from server while locking problem statement.' };
       }
+    } else {
+      return {
+        ok: false,
+        message: 'Your Google sign-in session expired. Please sign in again to lock your problem statement.',
+      };
     }
   } catch {}
 
@@ -2336,20 +2509,40 @@ export function setLocalTeamCertificateReleased(teamId: string, issued: boolean)
 
 export async function issueCertificateInSupabase(
   teamOrId: string | TeamTicket,
-  issued: boolean
+  issued: boolean,
+  allowIneligible = false
 ): Promise<{ ok: boolean; message?: string }> {
   const teamId = typeof teamOrId === 'string' ? teamOrId : teamOrId.teamId;
+  const cleanId = String(teamId || '').trim().toUpperCase();
   setLocalTeamCertificateReleased(teamId, issued);
 
   if (!isSupabaseConfigured || !supabase) {
     return { ok: false, message: 'Supabase is not configured.' };
   }
 
-  // Update only certificate_status on existing row (never full-row upsert slim tickets)
+  // Prefer audited server-side RPC (Migration 048) when issuing certificates
+  if (issued) {
+    const { data, error: rpcErr } = await supabase.rpc('issue_team_certificate', {
+      p_team_id: cleanId,
+      p_allow_ineligible: allowIneligible,
+    });
+    if (!rpcErr) {
+      const res = (data || {}) as { ok?: boolean; message?: string };
+      if (!res.ok) return { ok: false, message: res.message || 'Certificate issuance denied.' };
+      invalidateTeamsCache();
+      return { ok: true };
+    }
+    const missingRpc = rpcErr.code === 'PGRST202' || /could not find the function/i.test(rpcErr.message || '');
+    if (!missingRpc) {
+      return { ok: false, message: rpcErr.message };
+    }
+  }
+
+  // Update only certificate_status on existing row (reverting to pending or pre-048 fallback)
   const { error } = await supabase
     .from('teams')
     .update({ certificate_status: issued ? 'issued' : 'pending' })
-    .eq('team_id', String(teamId || '').trim().toUpperCase());
+    .eq('team_id', cleanId);
 
   if (error) return { ok: false, message: error.message };
   invalidateTeamsCache();
@@ -2586,6 +2779,11 @@ export async function unlockProblemStatement(
     return { ok: false, message: 'Supabase is not configured.' };
   }
 
+  const cleanTeamId = String(teamId || '').trim().toUpperCase();
+  if (!cleanTeamId) {
+    return { ok: false, message: 'Valid team ID is required.' };
+  }
+
   const { error } = await supabase
     .from('teams')
     .update({
@@ -2594,13 +2792,19 @@ export async function unlockProblemStatement(
       problem_statement: null,
       problem_statement_code: null,
     })
-    .eq('team_id', teamId);
+    .eq('team_id', cleanTeamId);
 
   if (error) return { ok: false, message: error.message };
 
+  invalidateTeamsCache();
+  invalidateMyRegisteredTeamCache();
+  void import('./platformService')
+    .then((m) => m.invalidateProblemStatementUsageCache())
+    .catch(() => {});
+
   try {
     const { SynoraApi } = await import('./api');
-    const cached = SynoraApi.getAllTeams().find((t) => t.teamId === teamId);
+    const cached = SynoraApi.getAllTeams().find((t) => t.teamId === cleanTeamId);
     if (cached) {
       SynoraApi.saveTicketToCache({
         ...cached,
@@ -2615,7 +2819,7 @@ export async function unlockProblemStatement(
 
   return {
     ok: true,
-    message: `Unlocked Problem Statement for ${teamId}. Team can now select a new one in /#team.`,
+    message: `Unlocked Problem Statement for ${cleanTeamId}. Team can now select a new one in /#team.`,
   };
 }
 
@@ -3281,6 +3485,9 @@ export async function deleteTeamRegistrationInSupabase(team: {
 
   invalidateTeamsCache();
   invalidateMyRegisteredTeamCache();
+  void import('./platformService')
+    .then((m) => m.invalidateProblemStatementUsageCache())
+    .catch(() => {});
   return {
     ok: true,
     usedRpc: deletedViaRpc,

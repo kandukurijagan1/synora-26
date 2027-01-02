@@ -107,7 +107,7 @@ import { supabase, isSupabaseConfigured, activeAuthProvider } from '../../servic
 import { getSignedStorageUrl, StorageBucket } from '../../services/storageService';
 import type { Html5Qrcode } from 'html5-qrcode';
 import confetti from 'canvas-confetti';
-import { SynoraApi, extractTeamIdFromQr, reconstructTicketFromQr } from '../../services/api';
+import { SynoraApi, extractTeamIdFromQr, isSignedQrV3Payload } from '../../services/api';
 import { decodeQrFromImageFile } from '../../utils/qrDecoder';
 import {
   sendOtpToAuthorizedEmail,
@@ -1456,12 +1456,11 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
           (t.leaderPhone && t.leaderPhone.replace(/\D/g, '') === extractedId.replace(/\D/g, ''))
       );
 
-      // 2. Try reconstruct directly from scanned self-contained payload if present
-      if (!hit) {
-        hit = reconstructTicketFromQr(raw);
-      }
+      // 2. NEVER trust unverified offline QR JSON payloads.
+      //    If signed v3 QR token, go straight to authoritative server verification below.
+      const isSignedV3 = isSignedQrV3Payload(raw) || raw.toUpperCase().startsWith('SYN26Q3.');
 
-      // 3. If not found in local memory, query Google Sheets backend live
+      // 3. If not found in local memory, query authoritative backend live
       if (!hit) {
         hit = await SynoraApi.getTicket(extractedId);
       }
@@ -1481,15 +1480,20 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
         const originalVerifiedBy = liveTicket.verifiedBy;
         let initialTicket: TeamTicket = liveTicket;
 
-        if (!wasAlreadyCheckedIn) {
-          const res = await SynoraApi.markAttendance(liveTicket.teamId, organizerName);
+        if (!wasAlreadyCheckedIn || isSignedV3) {
+          const res = await SynoraApi.markAttendance(isSignedV3 ? raw : liveTicket.teamId, organizerName);
+          if (!res.success) {
+            soundFX.playWarning();
+            setScanFeedback(`❌ Check-in rejected: ${res.message}`);
+            return;
+          }
           loadAttendanceData();
           initialTicket = {
             ...liveTicket,
             ...(res.ticket || {}),
             checkedIn: true,
-            checkinTime: res.ticket?.checkinTime || new Date().toISOString(),
-            verifiedBy: res.ticket?.verifiedBy || organizerName,
+            checkinTime: res.ticket?.checkinTime || originalCheckinTime || new Date().toISOString(),
+            verifiedBy: res.ticket?.verifiedBy || originalVerifiedBy || organizerName,
           };
         }
 
@@ -1852,9 +1856,14 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
           setSyncFeedback(`Already checked in! Team ${hit.teamName} was verified earlier.`);
           return;
         }
-        soundFX.playSuccess();
         const actorLabel = session?.name || session?.email || organizerName;
         const res = await SynoraApi.markAttendance(hit.teamId, actorLabel);
+        if (!res.success) {
+          soundFX.playWarning();
+          setSyncFeedback(`❌ Check-in rejected: ${res.message}`);
+          return;
+        }
+        soundFX.playSuccess();
         loadAttendanceData();
         setSelectedTeam(res.ticket || hit);
         setIsDetailModalOpen(true);
@@ -1872,23 +1881,33 @@ export const OrganizerPortal: React.FC<OrganizerPortalProps> = ({
     }
   };
 
-  // Toggle Attendance Check-in for a team
+  // Toggle Attendance Check-in for a team (authoritative backend confirmation required)
   const toggleAttendance = async (team: TeamTicket) => {
     soundFX.playClick();
     if (team.checkedIn) {
       const res = await SynoraApi.unmarkAttendance(team.teamId);
+      if (!res.success) {
+        soundFX.playWarning();
+        setSyncFeedback(`❌ ${res.message}`);
+        return;
+      }
       loadAttendanceData();
-      if (selectedTeam && selectedTeam.teamId === team.teamId) {
+      if (selectedTeam && selectedTeam.teamId === team.teamId && res.ticket) {
         setSelectedTeam({ ...res.ticket });
       }
     } else {
       const res = await SynoraApi.markAttendance(team.teamId, organizerName);
+      if (!res.success) {
+        soundFX.playWarning();
+        setSyncFeedback(`❌ ${res.message}`);
+        return;
+      }
       loadAttendanceData();
       soundFX.playSuccess();
       try {
         confetti({ particleCount: 70, spread: 60, origin: { y: 0.6 } });
       } catch {}
-      if (selectedTeam && selectedTeam.teamId === team.teamId) {
+      if (selectedTeam && selectedTeam.teamId === team.teamId && res.ticket) {
         setSelectedTeam({ ...res.ticket });
       }
     }

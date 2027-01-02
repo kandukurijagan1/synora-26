@@ -131,6 +131,7 @@ export const TeamPortalView: React.FC<TeamPortalViewProps> = ({ onBackHome, onOp
   const activeUserIdRef = useRef<string | null>(null);
   const activeLeaderEmailRef = useRef<string | null>(null);
   const activeTeamIdRef = useRef<string | null>(null);
+  const ticketLockedRef = useRef(false);
 
   const clearPortalIdentityState = (errorMessage: string | null = null) => {
     authGenRef.current++;
@@ -464,6 +465,7 @@ export const TeamPortalView: React.FC<TeamPortalViewProps> = ({ onBackHome, onOp
   }, []);
 
   useEffect(() => {
+    ticketLockedRef.current = Boolean(ticket?.problemStatementLocked);
     if (!ticket) {
       emitLiveStage('team-login');
     } else if (!ticket.problemStatementLocked) {
@@ -626,7 +628,10 @@ export const TeamPortalView: React.FC<TeamPortalViewProps> = ({ onBackHome, onOp
     if (authGenRef.current !== expectedGen || activeTeamIdRef.current !== expectedTeamId) return;
     setLocking(false);
     if (res.ok && res.ticket) {
-      setTicket(res.ticket);
+      setTicket((prev) =>
+        prev && prev.teamId === res.ticket!.teamId ? { ...prev, ...res.ticket! } : res.ticket!
+      );
+      setCustomPSText('');
       setPsMessage(
         projectSubmissionEnabled
           ? 'Problem statement locked! Project Submission Hub is now unlocked below.'
@@ -635,6 +640,8 @@ export const TeamPortalView: React.FC<TeamPortalViewProps> = ({ onBackHome, onOp
       void fetchProblemStatementUsage(true).then(setPsUsage);
     } else {
       setPsMessage(res.message);
+      // Always refresh live quotas on lock failure (e.g. PS_FULL race condition)
+      void fetchProblemStatementUsage(true).then(setPsUsage);
     }
   };
 
@@ -745,6 +752,8 @@ export const TeamPortalView: React.FC<TeamPortalViewProps> = ({ onBackHome, onOp
             latest.certificateStatus !== 'issued'
         );
         // Server-authoritative merge (do NOT retain stale checkedIn:true if organizer unchecked!)
+        const justUnlocked = Boolean(ticketLockedRef.current && !latest.problemStatementLocked);
+        ticketLockedRef.current = Boolean(latest.problemStatementLocked);
         setTicket((prev) =>
           prev && prev.teamId === latest.teamId
             ? {
@@ -758,9 +767,10 @@ export const TeamPortalView: React.FC<TeamPortalViewProps> = ({ onBackHome, onOp
             : latest
         );
         if (!latest.problemStatementLocked || showSpinner) {
+          const forceFreshUsage = showSpinner || justUnlocked;
           const [freshPs, freshUsage] = await Promise.all([
-            fetchProblemStatements(showSpinner),
-            fetchProblemStatementUsage(showSpinner),
+            fetchProblemStatements(forceFreshUsage),
+            fetchProblemStatementUsage(forceFreshUsage),
           ]);
           if (authGenRef.current === expectedGen && activeLeaderEmailRef.current === expectedEmail) {
             const activePs = freshPs.filter((p) => p.active);
@@ -852,7 +862,7 @@ export const TeamPortalView: React.FC<TeamPortalViewProps> = ({ onBackHome, onOp
   }, [ticket]);
 
   const handleDownloadCertificate = async () => {
-    if (!ticket || !isTeamQualified) return;
+    if (!ticket || !certsReleased) return;
     if (activeTeamIdRef.current !== ticket.teamId) return;
     const expectedGen = authGenRef.current;
     const expectedTeamId = ticket.teamId;
@@ -882,8 +892,8 @@ export const TeamPortalView: React.FC<TeamPortalViewProps> = ({ onBackHome, onOp
   const certsReleased = Boolean(
     storageTick >= 0 &&
       ticket &&
-      isTeamQualified &&
-      ticket.certificateStatus === 'issued'
+      ticket.certificateStatus === 'issued' &&
+      feedbackGateSatisfied
   );
 
   return (
@@ -1179,11 +1189,15 @@ export const TeamPortalView: React.FC<TeamPortalViewProps> = ({ onBackHome, onOp
                       <textarea
                         required
                         rows={3}
+                        maxLength={300}
                         value={customPSText}
                         onChange={(e) => setCustomPSText(e.target.value)}
                         placeholder="Describe your custom problem statement title and solution idea..."
                         className="w-full px-3.5 py-2.5 bg-slate-950 border border-cyan-500/50 rounded-lg text-white text-sm placeholder-slate-500 focus:outline-none focus:border-cyan-400"
                       />
+                      <div className="text-[10px] text-slate-500 text-right font-mono">
+                        {customPSText.length}/300
+                      </div>
                     </div>
                   )}
                   {psOptions.length === 0 && (
@@ -1411,13 +1425,15 @@ export const TeamPortalView: React.FC<TeamPortalViewProps> = ({ onBackHome, onOp
                   <div>
                     <h3 className="text-white font-semibold">Event Certificate</h3>
                     <p className="text-xs text-slate-400">
-                      {!isCoreQualified
-                        ? 'Complete Attendance + Problem Statement + Judge Evaluation + Feedback to become eligible.'
-                        : !feedbackGateSatisfied
+                      {certsReleased
+                        ? 'Your official certificates are ready to download!'
+                        : !feedbackGateSatisfied && ticket.certificateStatus === 'issued'
                           ? 'Almost done! Submit Event & Website feedback above to unlock your official certificates.'
-                          : certsReleased
-                            ? 'Your team is qualified and your official certificates are ready to download!'
-                            : 'All steps completed! Certificates are pending organizer release.'}
+                          : !isCoreQualified
+                            ? 'Complete Attendance + Problem Statement + Judge Evaluation + Feedback to become eligible.'
+                            : !feedbackGateSatisfied
+                              ? 'Almost done! Submit Event & Website feedback above to unlock your official certificates.'
+                              : 'All steps completed! Certificates are pending organizer release.'}
                     </p>
                   </div>
                 </div>

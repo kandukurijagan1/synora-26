@@ -19,7 +19,7 @@
 import { serve } from 'https://deno.land/std@0.224.0/http/server.ts';
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.49.4';
 import { verifyBearerJwt } from '../_shared/verifyAuthJwt.ts';
-import { guardJsonResponse, timingSafeEqual } from '../_shared/securityGuard.ts';
+import { buildGuardCorsHeaders, guardJsonResponse, timingSafeEqual } from '../_shared/securityGuard.ts';
 
 const lastSentByCategory = new Map<string, { ts: number; suppressed: number }>();
 const NON_CRITICAL_COOLDOWN_MS = 60_000;
@@ -65,9 +65,13 @@ async function sendTelegramMessage(botToken: string, chatId: string, html: strin
 }
 
 serve(async (req) => {
+  const corsHeaders = buildGuardCorsHeaders(req, {
+    extraAllowHeaders: ['x-synora-webhook-secret'],
+  });
   const respond = (payload: Record<string, unknown>, status = 200) =>
-    guardJsonResponse(payload, status);
+    guardJsonResponse(payload, status, corsHeaders);
 
+  if (req.method === 'OPTIONS') return new Response('ok', { headers: corsHeaders });
   if (req.method !== 'POST') return respond({ ok: false, error: 'Method not allowed' }, 405);
 
   const botToken = String(Deno.env.get('TELEGRAM_BOT_TOKEN') || '').trim();

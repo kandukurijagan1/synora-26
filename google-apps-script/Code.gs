@@ -2235,7 +2235,7 @@ function renderStateMachinePassHtml(data) {
   if (safeLeaderDesig) leaderMetaParts.push(safeLeaderDesig);
   if (safeLeaderEmail) leaderMetaParts.push(safeLeaderEmail);
   if (safeLeaderPhone) leaderMetaParts.push(safeLeaderPhone);
-  var sitePassUrl = "https://kandukurijagan1.github.io/synora-26/?id=" + encodeURIComponent(String(data.teamId || "")) + "#pass";
+  var sitePassUrl = "https://synorahackathon.netlify.app/?id=" + encodeURIComponent(String(data.teamId || "")) + "#pass";
 
   return `
     <!DOCTYPE html>
@@ -2572,7 +2572,7 @@ function renderStateMachinePassHtml(data) {
               <a class="btn btn-primary" href="${sitePassUrl}" target="_blank" rel="noopener">🪪 Full Digital Pass</a>
               <a class="btn btn-wa" href="${WHATSAPP_GROUP_LINK}" target="_blank" rel="noopener">💬 WhatsApp Group</a>
             ` : `
-              <a class="btn btn-primary" href="https://kandukurijagan1.github.io/synora-26/#pass" target="_blank" rel="noopener">Open Digital Pass Lookup</a>
+              <a class="btn btn-primary" href="https://synorahackathon.netlify.app/#pass" target="_blank" rel="noopener">Open Digital Pass Lookup</a>
             `}
           </div>
         </div>
@@ -2598,7 +2598,66 @@ function renderStateMachinePassHtml(data) {
   `;
 }
 
-// ─── PASS LOOKUP FROM REGISTRATION SHEET ─────────────────────────────
+// ─── PUBLIC EXACT-PASS-ID LOOKUP (NO EMAIL/PHONE/NAME/CELL ENUMERATION) ─
+function findTicketByExactTeamId_(ss, query) {
+  var cleanQuery = String(query || "").trim().toUpperCase();
+  if (!/^SYN(?:26)?-[A-Z0-9]{3,5}-[A-Z0-9]{3,5}$/.test(cleanQuery) && !/^SYN-\d{4}$/.test(cleanQuery)) {
+    return null;
+  }
+  ss = getSpreadsheet(ss);
+  if (!ss) return null;
+  var meta = findRegistrationSheetAndColumnMap(ss);
+  if (!meta || !meta.sheet) return null;
+  var sheet = meta.sheet;
+  var colMap = meta.colMap;
+  var data = sheet.getDataRange().getValues();
+  if (data.length <= 1) return null;
+  var presentMap = getPresentTeamIdsMap(ss);
+
+  for (var i = 1; i < data.length; i++) {
+    var row = data[i];
+    var rowTeamId = String(row[colMap.teamId] || "").trim().toUpperCase();
+    if (rowTeamId !== cleanQuery) continue;
+
+    var leaderName = String(row[colMap.leaderName] || "").trim();
+    var college = String(row[colMap.college] || "SIMATS Engineering").trim();
+    var track = colMap.track !== undefined && row[colMap.track] ? String(row[colMap.track]) : "CRISPR Gene Editing Technologies";
+    var category = colMap.category !== undefined && row[colMap.category] ? String(row[colMap.category]) : "student";
+    var collegeType = colMap.collegeType !== undefined && row[colMap.collegeType] ? String(row[colMap.collegeType]) : "external";
+    var leaderDesignation = colMap.leaderDesignation !== undefined ? String(row[colMap.leaderDesignation] || "") : "";
+    var member1 = colMap.member1Name !== undefined ? String(row[colMap.member1Name] || "").trim() : (row[7] ? String(row[7]).trim() : "");
+    var member2 = colMap.member2Name !== undefined ? String(row[colMap.member2Name] || "").trim() : (row[10] ? String(row[10]).trim() : "");
+    var member3 = colMap.member3Name !== undefined ? String(row[colMap.member3Name] || "").trim() : (row[13] ? String(row[13]).trim() : "");
+    var members = [member1, member2, member3].filter(Boolean);
+    if (members.length === 0 && colMap.members !== undefined && row[colMap.members]) {
+      members = String(row[colMap.members] || "").trim().split(/[,;\n]/).map(function(s) { return s.trim(); }).filter(Boolean);
+    }
+    var isPresent = presentMap[rowTeamId] !== undefined || (colMap.attendanceStatus !== undefined && String(row[colMap.attendanceStatus] || "").toUpperCase() === "PRESENT");
+    return {
+      teamId: rowTeamId,
+      teamName: String(row[colMap.teamName] || "Registered Team").trim(),
+      track: track,
+      participantCategory: category,
+      college: college,
+      collegeType: collegeType,
+      leaderName: leaderName,
+      leaderEmail: String(row[colMap.leaderEmail] || ""),
+      leaderPhone: String(row[colMap.leaderMobile] || ""),
+      leaderDesignation: leaderDesignation,
+      members: members,
+      memberDetails: [
+        member1 ? { name: member1, designation: colMap.member1Designation !== undefined ? String(row[colMap.member1Designation] || "") : "", role: "Member 2" } : null,
+        member2 ? { name: member2, designation: "", role: "Member 3" } : null,
+        member3 ? { name: member3, designation: "", role: "Member 4" } : null
+      ].filter(Boolean),
+      checkedIn: isPresent,
+      status: isPresent ? "Checked-In" : "Registered"
+    };
+  }
+  return null;
+}
+
+// ─── PASS LOOKUP FROM REGISTRATION SHEET (STAFF-ONLY MULTI-FIELD) ──────
 function findTicketByIdOrEmail(ss, query, verifyEmail) {
   ss = getSpreadsheet(ss);
   if (!ss) return null;
@@ -4561,7 +4620,7 @@ function handleRegistration(ss, params, e, postJson) {
   var unlimitedList = unlimitedRaw
     ? unlimitedRaw.split(',').map(function(x) { return x.trim().toLowerCase(); }).filter(Boolean)
     : [];
-  var isUnlimitedWhitelisted = unlimitedList.indexOf(rawLeaderEmail) !== -1;
+  var isUnlimitedWhitelisted = Boolean(isVerifiedAdmin) && unlimitedList.indexOf(rawLeaderEmail) !== -1;
 
   var reqEmails = [
     rawLeaderEmail,
@@ -4769,37 +4828,60 @@ function handleRegistration(ss, params, e, postJson) {
   }
 }
 
-// ─── GET REQUEST ROUTER (REST & JSONP) ───────────────────────────────
+// ─── GET REQUEST ROUTER (READ-ONLY; NO CREDENTIALS OR MUTATIONS IN URL) ─
 function doGet(e) {
   try {
     var params = (e && e.parameter) ? e.parameter : {};
     var action = (params.action || "").toLowerCase().trim();
-    var query = (params.id || params.teamId || params.email || params.phone || "").trim();
+    var query = (params.id || params.teamId || "").trim();
     var callback = params.callback;
-    var ss = getSpreadsheet();
-    var STAFF_ROLES = ["superadmin", "admin", "coordinator", "reception", "verifier", "judge"];
-    var CHECKIN_ROLES = ["superadmin", "admin", "coordinator", "reception"];
-    var ADMIN_ROLES = ["superadmin", "admin"];
-    var EVAL_READ_ROLES = ["superadmin", "admin", "coordinator", "verifier", "judge"];
-    var EVAL_WRITE_ROLES = ["superadmin", "admin", "judge"];
 
-    // 1. ACTION: PASS LOOKUP (Data-minimized unless verified staff)
-    if (action === "getticket" || action === "getpass" || action === "ticket") {
-      var ticket = findTicketByIdOrEmail(ss, query, params.email);
-      if (ticket) {
-        var staffAuth = requireAuthorizedRequest(STAFF_ROLES, params, e, null);
-        return createJsonResponse({
-          status: "success",
-          data: staffAuth.ok ? ticket : minimizeTicketForPublic(ticket)
-        }, callback);
-      } else {
-        return createJsonResponse({ status: "not_found", message: "Pass not found." }, callback);
-      }
+    // Security invariant: NEVER accept session/admin credentials in URL query strings.
+    if (params.sessionToken || params.authToken || params.adminKey || params.passcode || params.key || params.token) {
+      return createJsonResponse({
+        status: "method_not_allowed",
+        code: "CREDENTIALS_IN_URL_FORBIDDEN",
+        message: "Do not send credentials or session tokens in GET URLs. Use HTTP POST."
+      }, callback);
     }
 
-    // 2. ACTION: 4-STAGE DYNAMIC HTML PASS RENDERER (Masked public view; never fakes verified status)
+    // Security invariant: Default-deny allowlist on GET — only read-only public health & exact-ID pass view.
+    // ALL state-changing, authentication, OTP, and staff endpoints MUST use HTTP POST with body credentials.
+    var PUBLIC_GET_ACTIONS = {
+      "": true,
+      ping: true,
+      health: true,
+      getticket: true,
+      getpass: true,
+      ticket: true,
+      pass: true,
+      verify: true
+    };
+    if (!PUBLIC_GET_ACTIONS[action]) {
+      return createJsonResponse({
+        status: "method_not_allowed",
+        code: "USE_POST",
+        message: "This endpoint requires HTTP POST with verified authorization in the request body."
+      }, callback);
+    }
+
+    var ss = getSpreadsheet();
+
+    // 1. ACTION: PUBLIC EXACT-ID PASS LOOKUP (strictly data-minimized; no email/phone/name enumeration)
+    if (action === "getticket" || action === "getpass" || action === "ticket") {
+      var ticket = findTicketByExactTeamId_(ss, query);
+      if (ticket) {
+        return createJsonResponse({
+          status: "success",
+          data: minimizeTicketForPublic(ticket)
+        }, callback);
+      }
+      return createJsonResponse({ status: "not_found", message: "Pass not found." }, callback);
+    }
+
+    // 2. ACTION: PUBLIC HTML PASS VIEWER (exact Pass ID only, masked PII, anti-clickjacking DEFAULT)
     if (action === "pass" || action === "verify" || (!action && query && !callback)) {
-      var matchedData = findTicketByIdOrEmail(ss, query, params.email);
+      var matchedData = findTicketByExactTeamId_(ss, query);
       matchedData = matchedData ? minimizeTicketForPublic(matchedData) : {
         teamId: query || "INVALID",
         teamName: "Pass Not Found",
@@ -4814,146 +4896,8 @@ function doGet(e) {
       };
       return HtmlService.createHtmlOutput(renderStateMachinePassHtml(matchedData))
         .setTitle("CRISPR '26 · Entry Pass - " + String(matchedData.teamName || "Pass").replace(/[<>]/g, "") + " [" + String(matchedData.teamId || "ID").replace(/[<>]/g, "") + "]")
-        .setXFrameOptionsMode(HtmlService.XFrameOptionsMode.ALLOWALL)
+        .setXFrameOptionsMode(HtmlService.XFrameOptionsMode.DEFAULT)
         .addMetaTag('viewport', 'width=device-width, initial-scale=1.0');
-    }
-
-    // 3. ACTION: GET ALL REGISTERED TEAMS (Protected: Organizer/Staff)
-    if (action === "getallteams" || action === "getteams" || action === "getall" || action === "sync" || action === "all") {
-      var teamAuth = requireAuthorizedRequest(STAFF_ROLES, params, e, null);
-      if (!teamAuth.ok) return createJsonResponse({ status: "unauthorized", message: teamAuth.error }, callback);
-      var allTeams = getAllTeamsCached_(ss);
-      return createJsonResponse({ status: "success", data: allTeams, total: allTeams.length }, callback);
-    }
-
-    // 4. ACTION: CHECK-IN (Protected: Reception / Coordinator / Admin)
-    if (action === "checkin" || action === "markattendance") {
-      var checkinAuth = requireAuthorizedRequest(CHECKIN_ROLES, params, e, null);
-      if (!checkinAuth.ok) return createJsonResponse({ status: "unauthorized", message: checkinAuth.error }, callback);
-      return handleCheckIn(ss, Object.assign({}, params, { verifiedBy: checkinAuth.session.name || params.verifiedBy }), callback);
-    }
-
-    // 5. ACTION: UNCHECK / UNDO ATTENDANCE (Protected: Admin only)
-    if (action === "uncheck" || action === "unmarkattendance") {
-      var uncheckAuth = requireAuthorizedRequest(ADMIN_ROLES, params, e, null);
-      if (!uncheckAuth.ok) return createJsonResponse({ status: "unauthorized", message: uncheckAuth.error }, callback);
-      return handleUncheck(ss, params);
-    }
-
-    // 6. ACTION: GET ALL PRESENT TEAMS (Protected: Staff)
-    if (action === "getattendance" || action === "getpresentteams") {
-      var attAuth = requireAuthorizedRequest(STAFF_ROLES, params, e, null);
-      if (!attAuth.ok) return createJsonResponse({ status: "unauthorized", message: attAuth.error }, callback);
-      try {
-        var cachedAtt = CacheService.getScriptCache().get("cache_attendance_v2");
-        if (cachedAtt && params.forceRefresh !== "true") {
-          return createJsonResponse(JSON.parse(cachedAtt), callback);
-        }
-      } catch (e) {}
-
-      var attendanceData = getAttendanceList(ss);
-      var attResp = { status: "success", data: attendanceData };
-      try { CacheService.getScriptCache().put("cache_attendance_v2", JSON.stringify(attResp), 30); } catch (e) {}
-      return createJsonResponse(attResp, callback);
-    }
-
-    // 7. ACTION: DESK STATS (Aggregate counts only; protected for Staff)
-    if (action === "getstats") {
-      var statsAuth = requireAuthorizedRequest(STAFF_ROLES, params, e, null);
-      if (!statsAuth.ok) return createJsonResponse({ status: "unauthorized", message: statsAuth.error }, callback);
-      try {
-        var cachedStats = CacheService.getScriptCache().get("cache_stats_v2");
-        if (cachedStats && params.forceRefresh !== "true") {
-          return createJsonResponse(JSON.parse(cachedStats), callback);
-        }
-      } catch (e) {}
-
-      var meta = findRegistrationSheetAndColumnMap(ss);
-      var attSheet = getOrCreateSheet(ss, CONFIG.ATTENDANCE_SHEET);
-      var totalReg = (meta && meta.sheet) ? Math.max(0, meta.sheet.getLastRow() - 1) : 0;
-      var totalCheckedIn = attSheet ? Math.max(0, attSheet.getLastRow() - 1) : 0;
-      var statsData = {
-        status: "success",
-        totalRegistered: totalReg,
-        totalCheckedIn: totalCheckedIn,
-        totalPending: Math.max(0, totalReg - totalCheckedIn)
-      };
-      try { CacheService.getScriptCache().put("cache_stats_v2", JSON.stringify(statsData), 30); } catch (e) {}
-      return createJsonResponse(statsData, callback);
-    }
-
-    // 8. ACTION: PROCESS SCHEDULED EMAILS (Protected: Admin only)
-    if (action === "processemails" || action === "sendpendingemails" || action === "triggeremails") {
-      var mailQueueAuth = requireAuthorizedRequest(ADMIN_ROLES, params, e, null);
-      if (!mailQueueAuth.ok) return createJsonResponse({ status: "unauthorized", message: mailQueueAuth.error }, callback);
-      var processed = processPendingRegistrationEmails();
-      return createJsonResponse({
-        status: "success",
-        message: "Email dispatch queue executed.",
-        processedCount: processed
-      }, callback);
-    }
-
-    // 9. ACTION: SEND / VERIFY ORGANIZER LOGIN OTP (Server-side CSPRNG & hashed)
-    if (action === "sendadminotp" || action === "sendotp" || action === "adminotp") {
-      return handleSendAdminOtp(ss, params, callback);
-    }
-    if (action === "verifyadminotp" || action === "verifyotp") {
-      return handleVerifyAdminOtp(ss, params, callback);
-    }
-
-    // 10. ACTION: AUTO-REPAIR SHEET COLUMNS (Protected: Admin only)
-    if (action === "repairsheet" || action === "repair" || action === "fixcolumns") {
-      var repairAuth = requireAuthorizedRequest(ADMIN_ROLES, params, e, null);
-      if (!repairAuth.ok) return createJsonResponse({ status: "unauthorized", message: repairAuth.error }, callback);
-      var fixedCount = repairSheetColumnsAndTimestamps();
-      return createJsonResponse({ status: "success", message: "Repaired " + fixedCount + " row(s) in Sheet1.", repaired: fixedCount }, callback);
-    }
-
-    // 11. ACTION: JURY EVALUATIONS (Strictly Authenticated & Role-Scoped)
-    if (action === "submitevaluation" || action === "submiteval" || action === "score") {
-      var evalWriteAuth = requireAuthorizedRequest(EVAL_WRITE_ROLES, params, e, null);
-      if (!evalWriteAuth.ok) return createJsonResponse({ status: "unauthorized", message: evalWriteAuth.error }, callback);
-      return handleSubmitEvaluation(ss, params, callback, evalWriteAuth.session);
-    }
-
-    if (action === "getevaluations" || action === "getevals" || action === "scores") {
-      var evalReadAuth = requireAuthorizedRequest(EVAL_READ_ROLES, params, e, null);
-      if (!evalReadAuth.ok) return createJsonResponse({ status: "unauthorized", message: evalReadAuth.error }, callback);
-      return handleGetEvaluations(ss, params, callback, evalReadAuth.session);
-    }
-
-    if (action === "recalculaterounds" || action === "recalculatesummary" || action === "recalc") {
-      var recalcAuth = requireAuthorizedRequest(ADMIN_ROLES, params, e, null);
-      if (!recalcAuth.ok) return createJsonResponse({ status: "unauthorized", message: recalcAuth.error }, callback);
-      return createJsonResponse(recalculateAllRoundsAndSummary(ss), callback);
-    }
-
-    // 12. ACTION: ADMIN LOGIN & EVALUATOR DATABASE MANAGEMENT
-    if (action === "adminlogin" || action === "evaluatoradminlogin") {
-      return handleAdminLogin(ss, params, callback);
-    }
-
-    if (action === "getevaluators" || action === "evaluators" || action === "judges") {
-      var listEvalAuth = requireAuthorizedRequest(ADMIN_ROLES, params, e, null);
-      if (!listEvalAuth.ok) return createJsonResponse({ status: "unauthorized", message: listEvalAuth.error }, callback);
-      return handleGetEvaluators(ss, params, callback);
-    }
-
-    if (action === "addevaluator" || action === "createevaluator" || action === "saveevaluator") {
-      var addEvalAuth = requireAuthorizedRequest(ADMIN_ROLES, params, e, null);
-      if (!addEvalAuth.ok) return createJsonResponse({ status: "unauthorized", message: addEvalAuth.error }, callback);
-      return handleAddEvaluator(ss, params, callback);
-    }
-
-    if (action === "deleteevaluator" || action === "removeevaluator") {
-      var delEvalAuth = requireAuthorizedRequest(ADMIN_ROLES, params, e, null);
-      if (!delEvalAuth.ok) return createJsonResponse({ status: "unauthorized", message: delEvalAuth.error }, callback);
-      return handleDeleteEvaluator(ss, params, callback);
-    }
-
-    if (action === "verifyevaluatorlogin" || action === "verifylogin" || action === "judgelogin") {
-      return handleVerifyEvaluatorLogin(ss, params, callback);
     }
 
     Logger.log("ℹ️ doGet executed with health check status.");
@@ -4993,7 +4937,22 @@ function doPost(e) {
     var EVAL_READ_ROLES = ["superadmin", "admin", "coordinator", "verifier", "judge"];
     var EVAL_WRITE_ROLES = ["superadmin", "admin", "judge"];
 
-    // 1. PROTECTED READS
+    // 1. PROTECTED READS & PASS LOOKUP (POST body only for credentials)
+    if (action === "getticket" || action === "getpass" || action === "ticket") {
+      var postQuery = String(mergedParams.id || mergedParams.teamId || mergedParams.email || "").trim();
+      var staffTicketAuth = requireAuthorizedRequest(STAFF_ROLES, mergedParams, e, postJson);
+      var postTicket = staffTicketAuth.ok
+        ? findTicketByIdOrEmail(ss, postQuery, mergedParams.email)
+        : findTicketByExactTeamId_(ss, postQuery);
+      if (postTicket) {
+        return createJsonResponse({
+          status: "success",
+          data: staffTicketAuth.ok ? postTicket : minimizeTicketForPublic(postTicket)
+        });
+      }
+      return createJsonResponse({ status: "not_found", message: "Pass not found." });
+    }
+
     if (action === "getallteams" || action === "getteams" || action === "getall" || action === "sync" || action === "all") {
       var teamAuth = requireAuthorizedRequest(STAFF_ROLES, mergedParams, e, postJson);
       if (!teamAuth.ok) return createJsonResponse({ status: "unauthorized", message: teamAuth.error });

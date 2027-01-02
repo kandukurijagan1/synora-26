@@ -1034,9 +1034,8 @@ export const RegistrationSection: React.FC<RegistrationSectionProps> = ({
 
       const cleanLEmail = verifiedGoogleEmail.trim().toLowerCase();
       const cleanLPhone = cleanPhone.slice(-10);
-      const isLeaderWhitelisted = cleanLEmail === 'kandukurijagan99@gmail.com';
 
-      if (!isLeaderWhitelisted) {
+      {
         const existingTeams = SynoraApi.getAllTeams();
         for (const t of existingTeams) {
           if (!t) continue;
@@ -1088,9 +1087,7 @@ export const RegistrationSection: React.FC<RegistrationSectionProps> = ({
         return false;
       }
 
-      const isWhitelisted = cleanLEmail === 'kandukurijagan99@gmail.com';
-
-      if (!isWhitelisted) {
+      {
         const existingTeams = SynoraApi.getAllTeams();
         for (const t of existingTeams) {
           if (!t) continue;
@@ -1134,7 +1131,7 @@ export const RegistrationSection: React.FC<RegistrationSectionProps> = ({
           return false;
         }
 
-        if (!isWhitelisted) {
+        {
           const existingTeams = SynoraApi.getAllTeams();
           for (const t of existingTeams) {
             if (!t) continue;
@@ -1179,7 +1176,7 @@ export const RegistrationSection: React.FC<RegistrationSectionProps> = ({
           return false;
         }
 
-        if (!isWhitelisted) {
+        {
           const existingTeams = SynoraApi.getAllTeams();
           for (const t of existingTeams) {
             if (!t) continue;

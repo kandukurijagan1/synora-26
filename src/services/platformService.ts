@@ -716,6 +716,11 @@ export async function saveProblemStatement(
   return { ok: true, message: `Saved ${cleanCode} locally.` };
 }
 
+export function invalidateProblemStatementUsageCache(): void {
+  psUsageCache.clear();
+  problemStatementsCache.clear();
+}
+
 export async function deleteProblemStatement(
   actorEmail: string,
   code: string
@@ -725,6 +730,19 @@ export async function deleteProblemStatement(
   }
   const cleanCode = code.trim().toUpperCase();
   if (isSupabaseConfigured && supabase) {
+    // Prevent deleting a problem statement that active teams have already locked
+    const { count: lockedTeamCount, error: countErr } = await supabase
+      .from('teams')
+      .select('team_id', { count: 'exact', head: true })
+      .eq('problem_statement_locked', true)
+      .is('deleted_at', null)
+      .ilike('problem_statement_code', cleanCode);
+    if (!countErr && typeof lockedTeamCount === 'number' && lockedTeamCount > 0) {
+      return {
+        ok: false,
+        message: `Cannot delete ${cleanCode}: ${lockedTeamCount} active team(s) have locked it. Unlock those teams or deactivate instead.`,
+      };
+    }
     const { error } = await supabase.from('problem_statements').delete().eq('code', cleanCode);
     if (error) {
       return { ok: false, message: `Failed to delete ${cleanCode} from Supabase (${error.message})` };
@@ -774,7 +792,8 @@ export async function fetchProblemStatementUsage(
       const { data, error } = await supabase
         .from('teams')
         .select('problem_statement, problem_statement_code')
-        .eq('problem_statement_locked', true);
+        .eq('problem_statement_locked', true)
+        .is('deleted_at', null);
       if (!error && data) {
         data.forEach((row: any) => {
           const label = String(row.problem_statement || '');

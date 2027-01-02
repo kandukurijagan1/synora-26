@@ -35,7 +35,7 @@ import { emitLiveStage } from '../../utils/liveStage';
 import { getGoogleCalendarUrl, downloadIcsWithReminders } from '../../utils/calendarHelper';
 import { openContactAdminModal } from '../common/ContactAdminModal';
 import { supabase, isSupabaseConfigured } from '../../services/supabaseClient';
-import { fetchMyRegisteredTeamFromSupabase } from '../../services/supabaseApi';
+import { fetchMyRegisteredTeamFromSupabase, issueSignedQrPassInSupabase } from '../../services/supabaseApi';
 import { signInForPassLookupWithGoogleOAuth } from '../../services/platformService';
 
 interface DigitalPassViewProps {
@@ -154,57 +154,70 @@ export const DigitalPassView: React.FC<DigitalPassViewProps> = ({
     let cancelled = false;
     setPassQrDataUrl('');
     if (ticket) {
-      const payload = generateSelfContainedQrPayload(ticket);
-
-      // Simple, high-contrast black-on-white QR code for instant scanning
-      const qrStyling = new QRCodeStyling({
-        width: 360,
-        height: 360,
-        type: 'canvas',
-        data: ticket.teamId || payload,
-        margin: 16,
-        qrOptions: {
-          typeNumber: 0,
-          mode: 'Byte',
-          errorCorrectionLevel: 'M'
-        },
-        dotsOptions: {
-          type: 'square',
-          color: '#000000'
-        },
-        cornersSquareOptions: {
-          type: 'square',
-          color: '#000000'
-        },
-        cornersDotOptions: {
-          type: 'square',
-          color: '#000000'
-        },
-        backgroundOptions: {
-          color: '#ffffff'
+      const renderQr = async () => {
+        // Request server-signed, PII-free v3 QR pass when caller is signed in; fall back to bare teamId (NEVER PII JSON).
+        let qrData = generateSelfContainedQrPayload(ticket);
+        if (isSupabaseConfigured && supabase && ticket.teamId) {
+          try {
+            const signed = await issueSignedQrPassInSupabase(ticket.teamId);
+            if (signed.ok && signed.payload) {
+              qrData = signed.payload;
+            }
+          } catch {}
         }
-      });
+        if (cancelled) return;
 
-      qrStyling.getRawData('png')
-        .then((blob) => {
-          if (cancelled || !blob) return;
-          const reader = new FileReader();
-          reader.onloadend = () => {
-            if (!cancelled) setPassQrDataUrl(reader.result as string);
-          };
-          reader.readAsDataURL(blob as Blob);
-        })
-        .catch(() => {
-          // Fallback to standard QR if styling canvas fails
-          QRCode.toDataURL(payload, {
-            width: 350,
-            margin: 1,
-            color: { dark: '#000000', light: '#ffffff' },
+        // Simple, high-contrast black-on-white QR code for instant scanning
+        const qrStyling = new QRCodeStyling({
+          width: 360,
+          height: 360,
+          type: 'canvas',
+          data: qrData,
+          margin: 16,
+          qrOptions: {
+            typeNumber: 0,
+            mode: 'Byte',
             errorCorrectionLevel: 'M'
-          }).then((url) => {
-            if (!cancelled) setPassQrDataUrl(url);
-          }).catch(console.error);
+          },
+          dotsOptions: {
+            type: 'square',
+            color: '#000000'
+          },
+          cornersSquareOptions: {
+            type: 'square',
+            color: '#000000'
+          },
+          cornersDotOptions: {
+            type: 'square',
+            color: '#000000'
+          },
+          backgroundOptions: {
+            color: '#ffffff'
+          }
         });
+
+        qrStyling.getRawData('png')
+          .then((blob) => {
+            if (cancelled || !blob) return;
+            const reader = new FileReader();
+            reader.onloadend = () => {
+              if (!cancelled) setPassQrDataUrl(reader.result as string);
+            };
+            reader.readAsDataURL(blob as Blob);
+          })
+          .catch(() => {
+            // Fallback to standard QR with PII-free data only
+            QRCode.toDataURL(qrData, {
+              width: 350,
+              margin: 1,
+              color: { dark: '#000000', light: '#ffffff' },
+              errorCorrectionLevel: 'M'
+            }).then((url) => {
+              if (!cancelled) setPassQrDataUrl(url);
+            }).catch(console.error);
+          });
+      };
+      void renderQr();
     }
     return () => {
       cancelled = true;
@@ -521,8 +534,8 @@ export const DigitalPassView: React.FC<DigitalPassViewProps> = ({
     doc.setTextColor(148, 163, 184);
     doc.setFontSize(9);
     doc.setFont('helvetica', 'normal');
-    doc.text(`Email: ${ticket.leaderEmail || 'Registered'}`, cardX + 15, cardY + 84);
-    doc.text(`Phone: ${ticket.leaderPhone || 'Verified'}`, cardX + 15, cardY + 89);
+    doc.text(`Email: ${maskEmail(ticket.leaderEmail || '') || 'Registered'}`, cardX + 15, cardY + 84);
+    doc.text(`Phone: ${maskPhone(ticket.leaderPhone || '') || 'Verified'}`, cardX + 15, cardY + 89);
 
     // QR Code Box (Right Side)
     doc.setFillColor(255, 255, 255);
@@ -531,10 +544,10 @@ export const DigitalPassView: React.FC<DigitalPassViewProps> = ({
       doc.addImage(passQrDataUrl, 'PNG', cardX + cardW - 42.5, cardY + 67.5, 30, 30);
     }
     
-    // Hash text under QR
+    // Server verification label under QR
     doc.setTextColor(148, 163, 184);
     doc.setFontSize(5);
-    doc.text(`HASH: ${ticket.securityHash || 'SEC-SHIELD-9A4B'}`, cardX + cardW - 27.5, cardY + 103, { align: 'center' });
+    doc.text('SERVER-VERIFIED QR PASS', cardX + cardW - 27.5, cardY + 103, { align: 'center' });
 
     // Event Date/Venue Box
     doc.setFillColor(20, 10, 40);
@@ -606,7 +619,7 @@ export const DigitalPassView: React.FC<DigitalPassViewProps> = ({
     doc.text('3. Digital Entry Badge Verification:', 20, currentY);
     doc.setFont('helvetica', 'normal');
     doc.text('Present this digital pass (either printed on A4 or on your phone screen) at the registration desk.', 25, currentY + 6);
-    doc.text('The QR code contains an encrypted security hash to prevent counterfeit passes.', 25, currentY + 11);
+    doc.text('The QR code carries a server-signed, PII-free token verified live at the desk.', 25, currentY + 11);
     currentY += 21;
     
     // Prerequisites

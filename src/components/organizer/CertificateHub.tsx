@@ -273,11 +273,21 @@ export const CertificateHub: React.FC<CertificateHubProps> = ({
   const hasSubmittedFeedback = (teamId?: string): boolean =>
     feedbackIds.has(String(teamId || '').toUpperCase());
 
+  // Organizer-only: verified-paid external teams qualify for participation certificates
+  // even without locking PS / completing all judging rounds (never winner rankings!).
+  const isExternalPaidEligible = (t: TeamTicket): boolean =>
+    String(t.collegeType || '').trim().toLowerCase() === 'external' &&
+    Boolean(t.checkedIn) &&
+    String(t.paymentStatus || '').trim().toLowerCase() === 'verified' &&
+    Number(t.totalFee || 0) > 0 &&
+    Boolean(String(t.txnId || '').trim());
+
+  const isStandardCompleted = (t: TeamTicket): boolean =>
+    Boolean(t.checkedIn && t.problemStatementLocked && (scoresMap[t.teamId] || topRankMap[t.teamId]));
+
   const isTeamQualified = (t: TeamTicket) =>
     Boolean(
-      t.checkedIn &&
-        t.problemStatementLocked &&
-        (scoresMap[t.teamId] || topRankMap[t.teamId]) &&
+      (isStandardCompleted(t) || isExternalPaidEligible(t)) &&
         (!feedbackRequired || hasSubmittedFeedback(t.teamId))
     );
 
@@ -1099,6 +1109,14 @@ export const CertificateHub: React.FC<CertificateHubProps> = ({
                   <td className="px-4 py-3">
                     <div className="flex flex-wrap items-center gap-1.5">
                       <span className="font-medium text-white">{team.teamName}</span>
+                      {!isStandardCompleted(team) && isExternalPaidEligible(team) && (
+                        <span
+                          className="inline-flex items-center px-1.5 py-0.5 rounded text-[9px] font-bold font-mono bg-cyan-500/15 text-cyan-300 border border-cyan-500/35"
+                          title="Organizer-only: paid & verified external team eligible for participation certificate"
+                        >
+                          EXT · PAID
+                        </span>
+                      )}
                       {topRankMap[team.teamId] && (
                         <span
                           className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-bold border ${

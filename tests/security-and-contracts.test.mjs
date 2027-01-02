@@ -681,7 +681,7 @@ test('Migration 019 and edit-mode upload enforce server-side fee recomputation, 
   assert.match(orgSrc, /lastScannedTeam/);
   assert.match(orgSrc, /Full Details &amp; Proofs/);
   assert.match(orgSrc, /Your team attendance is already marked!/);
-  assert.match(orgSrc, /if \(!wasAlreadyCheckedIn\) \{[\s\S]{0,200}SynoraApi\.markAttendance/);
+  assert.match(orgSrc, /if \(!wasAlreadyCheckedIn \|\| isSignedV3\) \{[\s\S]{0,200}SynoraApi\.markAttendance/);
   assert.match(orgSrc, /fetchTeamStatusFromSupabase/);
   assert.match(readText('src/utils/audio.ts'), /public playWarning\(\)/);
   assert.match(readText('src/components/pass/DigitalPassView.tsx'), /Your team attendance is marked!/);
@@ -1414,7 +1414,7 @@ test('Audit hardening: safeExternalUrl, CSV formula neutralization, tel sanitiza
   assert.match(certSrc, /\[teams, scoresMap, topRankMap, feedbackIds, feedbackRequired\]/);
   assert.match(certSrc, /\[teams, releasedAllFlag, scoresMap, topRankMap, feedbackIds, feedbackRequired\]/);
   assert.match(certSrc, /\[teams, scoresMap, topRankMap, emailedMap, feedbackIds, feedbackRequired\]/);
-  assert.match(readText('src/components/team/TeamPortalView.tsx'), /if \(!ticket \|\| !isTeamQualified\) return;/);
+  assert.match(readText('src/components/team/TeamPortalView.tsx'), /if \(!ticket \|\| !certsReleased\) return;/);
 
   // Pass-4 audit: CSP allows Supabase private PDF iframe previews + blocks object plugins + SW never caches sw.js
   for (const cfgFile of ['index.html', 'netlify.toml', 'public/_headers']) {

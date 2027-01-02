@@ -890,6 +890,9 @@ export function terminateSession(reason = 'Organizer logged out'): void {
   } catch {}
   try {
     sessionStorage.removeItem(SESSION_STORAGE_KEY);
+    sessionStorage.removeItem('synora_tickets_cache_v2');
+    sessionStorage.removeItem('synora_last_registered_team_v2');
+    sessionStorage.removeItem('synora_attendance_teams_v6');
     const ssKeys: string[] = [];
     for (let i = 0; i < sessionStorage.length; i++) {
       const k = sessionStorage.key(i);
@@ -904,6 +907,7 @@ export function terminateSession(reason = 'Organizer logged out'): void {
     localStorage.removeItem('synora_attendance_teams_v5');
     localStorage.removeItem('synora_tickets_cache');
     localStorage.removeItem('synora_last_registered_team');
+    localStorage.removeItem('synora_team_passwords_v1');
     localStorage.removeItem('synora_score_lock_overrides_v1');
   } catch {}
   if (isSupabaseConfigured && supabase) {

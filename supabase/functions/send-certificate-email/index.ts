@@ -8,7 +8,7 @@
 
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.49.1';
 import { verifyBearerJwt } from '../_shared/verifyAuthJwt.ts';
-import { guardJsonResponse, recordSecurityAlert } from '../_shared/securityGuard.ts';
+import { checkPersistentLimit, guardJsonResponse, recordSecurityAlert } from '../_shared/securityGuard.ts';
 
 const DEFAULT_ALLOWED_ORIGINS = new Set([
   'https://synorahackathon.netlify.app',
@@ -223,9 +223,29 @@ Deno.serve(async (req: Request) => {
     const attachments = Array.isArray(body?.attachments) ? body.attachments : [];
     const eventName = String(body?.eventName || "CRISPR '26").trim().slice(0, 80);
     // Strict server-side RBAC: ONLY admin role may override eligibility, feedback gate, or resend cooldown
+    const requestedPrivilegedOverride =
+      Boolean(body?.allowIneligible) ||
+      Boolean((body as Record<string, unknown>)?.allowWithoutFeedback) ||
+      Boolean(body?.forceResend);
+    if (requestedPrivilegedOverride && !isAdmin) {
+      await recordSecurityAlert(adminClient, {
+        severity: 'warning',
+        category: 'unauthorized_cert_override',
+        actorEmail,
+        actorRole,
+        targetType: 'send_certificate_email',
+        summary: `Non-admin (${actorRole}) attempted privileged certificate override flags.`,
+      });
+    }
     const allowIneligible = Boolean(body?.allowIneligible) && isAdmin;
     const allowWithoutFeedback = Boolean((body as Record<string, unknown>)?.allowWithoutFeedback) && isAdmin;
     const forceResend = Boolean(body?.forceResend) && isAdmin;
+
+    // Rate-limit certificate dispatch per authenticated staff member (allows 2-worker bulk runs)
+    const actorRate = await checkPersistentLimit(adminClient, 'cert_mail_actor', actorEmail, 40, 60);
+    if (!actorRate.ok) {
+      return respond({ success: false, message: actorRate.message }, actorRate.status || 429);
+    }
 
     if (!/^[A-Z0-9-]{4,32}$/.test(teamId) || attachments.length === 0) {
       return respond({ success: false, message: 'Missing valid teamId or certificate attachments.' }, 400);
@@ -264,44 +284,64 @@ Deno.serve(async (req: Request) => {
       });
     }
 
-    // 4. Fetch authoritative team record & verify eligibility
+    // 4. Fetch authoritative team record & verify eligibility (reject soft-deleted teams!)
     const { data: teamRow, error: teamErr } = await adminClient
       .from('teams')
-      .select('team_id, team_name, college, leader_name, leader_email, members, checked_in, problem_statement_locked, certificate_status, certificate_emailed_at')
+      .select('team_id, team_name, college, college_type, payment_status, total_fee, txn_id, deleted_at, leader_name, leader_email, members, checked_in, problem_statement_locked, certificate_status, certificate_emailed_at')
       .eq('team_id', teamId)
       .maybeSingle();
 
     if (teamErr || !teamRow) {
       return respond({ success: false, message: 'Team record not found.' }, 404);
     }
+    if (teamRow.deleted_at) {
+      return respond({ success: false, code: 'SOFT_DELETED', message: 'Cannot dispatch certificates for a deleted team.' }, 409);
+    }
 
-    const isTeamEligible =
+    // Fetch event policy once (checks both emergency lockdown and feedback gate fail-closed)
+    const { data: cfgRow, error: cfgErr } = await adminClient
+      .from('event_config')
+      .select('feedback_required_for_certificates, security_lockdown')
+      .eq('id', 'default')
+      .maybeSingle();
+    if (cfgErr || !cfgRow) {
+      return respond({
+        success: false,
+        code: 'CONFIG_UNAVAILABLE',
+        message: 'Could not verify event security policy right now. Please retry shortly.',
+      }, 503);
+    }
+    if (Boolean(cfgRow.security_lockdown) && !isAdmin) {
+      return respond({
+        success: false,
+        code: 'SECURITY_LOCKDOWN',
+        message: 'Emergency security lockdown is active. Non-admin certificate dispatch is paused.',
+      }, 403);
+    }
+
+    const isStandardEligible =
       Boolean(teamRow.checked_in) &&
       Boolean(teamRow.problem_statement_locked) &&
       teamRow.certificate_status === 'issued';
+    const isExternalPaidEligible =
+      String(teamRow.college_type || 'external').trim().toLowerCase() === 'external' &&
+      Boolean(teamRow.checked_in) &&
+      String(teamRow.payment_status || 'pending').trim().toLowerCase() === 'verified' &&
+      Number(teamRow.total_fee || 0) > 0 &&
+      Boolean(String(teamRow.txn_id || '').trim()) &&
+      teamRow.certificate_status === 'issued';
+    const isTeamEligible = isStandardEligible || isExternalPaidEligible;
 
     if (!isTeamEligible && !allowIneligible) {
       return respond({
         success: false,
         code: 'NOT_ELIGIBLE',
-        message: 'Team is not eligible for certificate email dispatch (requires check-in, locked problem statement, and issued certificate). Admins can enable "Allow Non-Eligible" to override.',
+        message: 'Team is not eligible for certificate email dispatch. Admins can enable "Allow Non-Eligible" to override.',
       }, 409);
     }
 
     // Hard FAIL-CLOSED server-side Event & Website Feedback gate before releasing certificates
     if (!allowWithoutFeedback) {
-      const { data: cfgRow, error: cfgErr } = await adminClient
-        .from('event_config')
-        .select('feedback_required_for_certificates')
-        .eq('id', 'default')
-        .maybeSingle();
-      if (cfgErr || !cfgRow) {
-        return respond({
-          success: false,
-          code: 'CONFIG_UNAVAILABLE',
-          message: 'Could not verify feedback policy right now. Please retry shortly.',
-        }, 503);
-      }
       const feedbackRequired = Boolean(cfgRow.feedback_required_for_certificates);
       if (feedbackRequired) {
         const { data: fbRow, error: fbErr } = await adminClient
@@ -720,6 +760,7 @@ Deno.serve(async (req: Request) => {
     }
 
     const auditFlags = [
+      !isStandardEligible && isExternalPaidEligible ? 'ext_paid' : '',
       !isTeamEligible && allowIneligible ? 'override' : '',
       forceResend ? 'resend' : '',
     ].filter(Boolean);

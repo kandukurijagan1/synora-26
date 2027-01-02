@@ -304,9 +304,21 @@ export function canvasToPdfBlob(canvas: HTMLCanvasElement): Blob {
 }
 
 export function getTeamParticipants(team: TeamTicket): string[] {
-  const members = Array.isArray(team.members) ? team.members : [];
-  const raw = [team.leaderName, ...members].map((n) => cleanText(n)).filter(Boolean);
-  return Array.from(new Set(raw));
+  const detailsNames = Array.isArray(team.memberDetails)
+    ? team.memberDetails.map((m) => cleanText(m?.name)).filter(Boolean)
+    : [];
+  const members = Array.isArray(team.members) ? team.members.map((n) => cleanText(n)).filter(Boolean) : [];
+  const raw = [cleanText(team.leaderName), ...members, ...detailsNames].filter(Boolean);
+  const seen = new Set<string>();
+  const unique: string[] = [];
+  for (const name of raw) {
+    const key = name.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      unique.push(name);
+    }
+  }
+  return unique;
 }
 
 export async function buildTeamCertificatesZip(

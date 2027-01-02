@@ -8,6 +8,8 @@ import {
   registerTeamInSupabase,
   fetchTicketFromSupabase,
   listTeamsFromSupabase,
+  recordAttendanceAtomicInSupabase,
+  unmarkAttendanceAtomicInSupabase,
   setCheckinInSupabase,
   setTeamCheckinPartialInSupabase,
   bulkSetTeamCheckinInSupabase,
@@ -15,57 +17,108 @@ import {
   generateTeamPassword,
 } from './supabaseApi';
 
-const CACHE_KEY = 'synora_tickets_cache';
-const LAST_REGISTERED_KEY = 'synora_last_registered_team';
-const ATTENDANCE_TEAMS_KEY = 'synora_attendance_teams_v5';
+const CACHE_KEY = 'synora_tickets_cache_v2';
+const LAST_REGISTERED_KEY = 'synora_last_registered_team_v2';
+const ATTENDANCE_TEAMS_KEY = 'synora_attendance_teams_v6';
+const LEGACY_STORAGE_KEYS = [
+  'synora_tickets_cache',
+  'synora_last_registered_team',
+  'synora_attendance_teams_v5',
+  'synora_team_passwords_v1',
+];
 const DELETED_TEAMS_KEY = 'synora_deleted_team_ids_v1';
 const CUSTOM_SCRIPT_URL_KEY = 'synora_custom_script_url';
 
-// High-security zero-knowledge storage encryption key
-const STORAGE_CIPHER_SALT = 'CRISPR26_ZERO_KNOWLEDGE_PAYLOAD_CIPHER_v2';
+// Browser caches are strictly short-lived and stored in sessionStorage (never fake XOR "encryption"
+// in localStorage). Closing the tab clears organizer/participant PII from shared campus devices.
+const ROSTER_CACHE_TTL_MS = 15 * 60 * 1000; // 15 min
+const PASS_CACHE_TTL_MS = 30 * 60 * 1000; // 30 min
 
-function encryptPayload(data: unknown): string {
-  try {
-    const raw = JSON.stringify(data);
-    const bytes = new TextEncoder().encode(raw);
-    const saltBytes = new TextEncoder().encode(STORAGE_CIPHER_SALT);
-    const xored = new Uint8Array(bytes.length);
-    for (let i = 0; i < bytes.length; i++) {
-      xored[i] = bytes[i] ^ saltBytes[i % saltBytes.length];
-    }
-    let binary = '';
-    for (let i = 0; i < xored.length; i++) {
-      binary += String.fromCharCode(xored[i]);
-    }
-    return 'SYN_ENC_' + btoa(binary);
-  } catch (e) {
-    return JSON.stringify(data);
-  }
+interface TimedEnvelope<T> {
+  cachedAt: number;
+  ttlMs: number;
+  data: T;
 }
 
-function decryptPayload<T>(ciphertext: string, fallback: T): T {
+function purgeLegacyLocalStorage(): void {
   try {
-    if (!ciphertext) return fallback;
-    if (!ciphertext.startsWith('SYN_ENC_')) {
-      return JSON.parse(ciphertext) as T;
+    if (typeof localStorage === 'undefined') return;
+    for (const k of LEGACY_STORAGE_KEYS) {
+      localStorage.removeItem(k);
     }
-    const b64 = ciphertext.substring(8);
-    const binary = atob(b64);
-    const saltBytes = new TextEncoder().encode(STORAGE_CIPHER_SALT);
-    const bytes = new Uint8Array(binary.length);
-    for (let i = 0; i < binary.length; i++) {
-      bytes[i] = binary.charCodeAt(i) ^ saltBytes[i % saltBytes.length];
-    }
-    const raw = new TextDecoder().decode(bytes);
-    return JSON.parse(raw) as T;
-  } catch (e) {
-    try {
-      return JSON.parse(ciphertext) as T;
-    } catch {
+  } catch {}
+}
+
+function getSessionStore(): Storage | null {
+  try {
+    if (typeof sessionStorage !== 'undefined') return sessionStorage;
+  } catch {}
+  return null;
+}
+
+function writeTimedCache(key: string, data: unknown, ttlMs: number): void {
+  purgeLegacyLocalStorage();
+  const store = getSessionStore();
+  if (!store) return;
+  try {
+    const env: TimedEnvelope<unknown> = {
+      cachedAt: Date.now(),
+      ttlMs,
+      data,
+    };
+    store.setItem(key, JSON.stringify(env));
+  } catch {}
+}
+
+function readTimedCache<T>(key: string, fallback: T): T {
+  purgeLegacyLocalStorage();
+  const store = getSessionStore();
+  if (!store) return fallback;
+  try {
+    const raw = store.getItem(key);
+    if (!raw) return fallback;
+    const env = JSON.parse(raw) as Partial<TimedEnvelope<T>>;
+    if (!env || typeof env.cachedAt !== 'number' || typeof env.ttlMs !== 'number') {
+      store.removeItem(key);
       return fallback;
     }
+    if (Date.now() - env.cachedAt > env.ttlMs) {
+      store.removeItem(key);
+      return fallback;
+    }
+    return (env.data ?? fallback) as T;
+  } catch {
+    try {
+      store.removeItem(key);
+    } catch {}
+    return fallback;
   }
 }
+
+function stripSensitiveTicketFields(ticket: TeamTicket, forPublicPass = false): TeamTicket {
+  const base: TeamTicket = {
+    ...ticket,
+    paymentScreenshotBase64: undefined,
+    collegeIdCardBase64: undefined,
+    teamPassword: undefined,
+  };
+  if (forPublicPass) {
+    base.txnId = '';
+    base.internalRegNo = undefined;
+    base.paymentHistory = undefined;
+    base.addonTxnId = undefined;
+  }
+  return base;
+}
+
+export function isSignedQrV3Payload(rawText: string): boolean {
+  const trimmed = String(rawText || '').trim();
+  return /^SYN26Q3\.SYN(?:26)?-[A-Z0-9-]{3,20}\.\d{10,12}\.[A-Za-z0-9_-]{3,40}\.[0-9a-f]{32}$/i.test(trimmed);
+}
+
+// Keep unused imports referenced safely until legacy callers migrate off setTeamCheckinPartialInSupabase
+void setCheckinInSupabase;
+void setTeamCheckinPartialInSupabase;
 
 
 
@@ -113,142 +166,43 @@ export function maskPhone(phone?: string): string {
 }
 
 /**
- * Generate a short verification fingerprint checksum
+ * Deprecated display-only checksum (NOT a security control).
+ * Cryptographic authenticity is issued and verified exclusively server-side via HMAC-SHA256 v3 QR passes.
  */
-export function generateSecurityFingerprint(id: string, email: string): string {
-  let hash = 0;
-  const str = `${id}:${email}:SYNORA26_SALT`;
-  for (let i = 0; i < str.length; i++) {
-    const char = str.charCodeAt(i);
-    hash = (hash << 5) - hash + char;
-    hash |= 0;
-  }
-  const hex = Math.abs(hash).toString(16).toUpperCase().padStart(8, '0');
-  return `SEC-SHIELD-${hex.substring(0, 4)}-${hex.substring(4, 8)}`;
+export function generateSecurityFingerprint(_id: string, _email?: string): string {
+  return 'SERVER-VERIFY-ONLY';
 }
 
 /**
- * Generates a self-contained, tamper-evident JSON payload to embed into the QR code.
- * This guarantees that ANY QR scanner or organizer terminal can parse and verify the complete
- * registration even if offline or before the backend sync completes.
+ * Generates a PII-free QR pass payload.
+ * Never embeds emails, phone numbers, transaction IDs, fees, or participant details in QR codes.
  */
 export function generateSelfContainedQrPayload(ticket: TeamTicket): string {
-  try {
-    const payload = {
-      v: 2,
-      id: ticket.teamId,
-      team: ticket.teamName,
-      lead: ticket.leaderName,
-      email: ticket.leaderEmail,
-      phone: ticket.leaderPhone,
-      desig: ticket.leaderDesignation,
-      col: ticket.college,
-      colType: ticket.collegeType || 'external',
-      cat: ticket.participantCategory || 'student',
-      fee: ticket.totalFee || 400,
-      txn: ticket.txnId || '',
-      m: ticket.members || [],
-      mDetails: ticket.memberDetails || [],
-      hash: ticket.securityHash || generateSecurityFingerprint(ticket.teamId, ticket.leaderEmail),
-      regAt: ticket.registeredAt || new Date().toLocaleString()
-    };
-    return JSON.stringify(payload);
-  } catch {
-    return ticket.teamId;
-  }
+  return String(ticket?.teamId || '').trim().toUpperCase();
 }
 
 /**
- * Reconstructs a full TeamTicket from a scanned QR payload or URL.
- * Automatically ingests it into local cache and attendance roster.
+ * Disabled for security: unverified offline QR JSON payloads must NEVER be trusted or ingested into
+ * cache/attendance state. Always returns null so callers perform authoritative server verification.
  */
-export function reconstructTicketFromQr(rawText: string): TeamTicket | null {
-  if (!rawText) return null;
-  const trimmed = rawText.trim();
-
-  // 1. Try parsing JSON payload
-  if (trimmed.includes('{') && trimmed.includes('}')) {
-    try {
-      const jsonStart = trimmed.indexOf('{');
-      const jsonEnd = trimmed.lastIndexOf('}') + 1;
-      const jsonSnippet = trimmed.slice(jsonStart, jsonEnd);
-      const data = JSON.parse(jsonSnippet);
-
-      const teamId = (data.id || data.teamId || '').trim().toUpperCase();
-      if (teamId && (teamId.startsWith('SYN26-') || teamId.startsWith('SYN-'))) {
-        const leaderEmail = (data.email || data.leaderEmail || data.teamLeaderMail || '').trim();
-        const leaderPhone = (data.phone || data.leaderPhone || data.teamLeaderMobile || '').trim();
-        const teamName = (data.team || data.teamName || 'Registered Team').trim();
-        const leaderName = (data.lead || data.leaderName || data.teamLeaderName || 'Team Leader').trim();
-        const college = (data.col || data.college || 'SIMATS Engineering').trim();
-        const collegeType = data.colType || data.collegeType || 'external';
-        const participantCategory = data.cat || data.participantCategory || data.category || 'student';
-        const totalFee = Number(data.fee || data.totalFee || (participantCategory === 'faculty' ? 1000 : 400));
-        const txnId = (data.txn || data.txnId || '').trim();
-        const leaderDesignation = data.desig || data.leaderDesignation || data.leaderYear || '3rd Year B.Tech / B.Sc / B.E.';
-        
-        let members: string[] = [];
-        if (Array.isArray(data.m)) members = data.m;
-        else if (Array.isArray(data.members)) members = data.members;
-        
-        let memberDetails = data.mDetails || data.memberDetails || [];
-        if (!memberDetails || memberDetails.length === 0) {
-          memberDetails = members.map((m: string, idx: number) => ({
-            name: m,
-            role: `Member ${idx + 1}`
-          }));
-        }
-
-        const reconstructed: TeamTicket = {
-          teamId,
-          teamName,
-          college,
-          collegeType,
-          leaderName,
-          leaderEmail,
-          leaderPhone,
-          leaderDesignation,
-          track: 'CRISPR Gene Editing Technologies',
-          members,
-          memberDetails,
-          registeredAt: data.regAt || data.registeredAt || new Date().toLocaleString(),
-          checkedIn: false,
-          authVerified: true,
-          participantCategory,
-          totalFee,
-          txnId,
-          certificateStatus: 'pending',
-          securityHash: data.hash || generateSecurityFingerprint(teamId, leaderEmail)
-        };
-
-        // Instantly save to local cache & attendance store
-        SynoraApi.saveTicketToCache(reconstructed);
-        return reconstructed;
-      }
-    } catch {}
-  }
-
-  // 2. Try parsing URL parameters
-  if (trimmed.includes('?') || trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
-    try {
-      const urlObj = new URL(trimmed.startsWith('http') ? trimmed : `https://synora.org/${trimmed}`);
-      const id = urlObj.searchParams.get('id') || urlObj.searchParams.get('pass') || urlObj.searchParams.get('teamId');
-      if (id && (id.toUpperCase().startsWith('SYN26-') || id.toUpperCase().startsWith('SYN-'))) {
-        const cached = SynoraApi.getCachedTicket(id);
-        if (cached) return cached;
-      }
-    } catch {}
-  }
-
+export function reconstructTicketFromQr(_rawText: string): TeamTicket | null {
   return null;
 }
 
 /**
- * Extract clean Team ID from any scanned QR format (URL, JSON, raw ID, query parameters)
+ * Extract clean Team ID from any scanned QR format (v3 signed pass, URL, JSON, raw ID)
  */
 export function extractTeamIdFromQr(rawText: string): string {
   if (!rawText) return '';
   const trimmed = rawText.trim();
+
+  // 0. Server-signed v3 QR token: SYN26Q3.<TEAM_ID>.<EPOCH>.<KEY_ID>.<SIG>
+  if (trimmed.toUpperCase().startsWith('SYN26Q3.')) {
+    const parts = trimmed.split('.');
+    if (parts.length >= 2 && /^SYN(?:26)?-[A-Z0-9-]{3,20}$/i.test(parts[1])) {
+      return parts[1].trim().toUpperCase();
+    }
+  }
 
   // 1. Direct Regex scan anywhere in the text for SYN26-XXXX-XXXX or SYN-XXXX
   const directMatch = trimmed.match(/SYN26-[A-Z0-9]{3,5}-[A-Z0-9]{3,5}/i) || trimmed.match(/SYN-?[0-9]{3,6}/i);
@@ -256,7 +210,7 @@ export function extractTeamIdFromQr(rawText: string): string {
     return directMatch[0].trim().toUpperCase();
   }
 
-  // 2. If it's a JSON payload
+  // 2. If it's a JSON payload (legacy read-only ID extraction — payload fields are ignored)
   if (trimmed.includes('{') && trimmed.includes('}')) {
     try {
       const jsonStart = trimmed.indexOf('{');
@@ -444,6 +398,17 @@ export class SynoraApi {
    * AUTHORITATIVE: Only returns teams that exist in localStorage (populated by sync or registration).
    * Does NOT inject seed/demo data — that only happens if localStorage is completely empty.
    */
+  public static clearSensitiveCaches(): void {
+    purgeLegacyLocalStorage();
+    const store = getSessionStore();
+    if (!store) return;
+    try {
+      store.removeItem(CACHE_KEY);
+      store.removeItem(LAST_REGISTERED_KEY);
+      store.removeItem(ATTENDANCE_TEAMS_KEY);
+    } catch {}
+  }
+
   public static getAllTeams(): TeamTicket[] {
     const LEGACY_DUMMY_IDS = new Set([
       'SYN26-8K7Q-9W2M',
@@ -454,8 +419,7 @@ export class SynoraApi {
     ]);
 
     try {
-      const rawStored = localStorage.getItem(ATTENDANCE_TEAMS_KEY);
-      let parsed: TeamTicket[] = decryptPayload<TeamTicket[]>(rawStored || '', []);
+      let parsed: TeamTicket[] = readTimedCache<TeamTicket[]>(ATTENDANCE_TEAMS_KEY, []);
       if (!Array.isArray(parsed)) parsed = [];
 
       // Filter out any legacy dummy mock teams
@@ -515,8 +479,11 @@ export class SynoraApi {
       try {
         const controller = new AbortController();
         const timeoutId = setTimeout(() => controller.abort(), isSupabaseConfigured ? 3500 : 12000);
-        const res = await fetch(`${this.getScriptUrl()}?${params.toString()}`, {
-          method: 'GET',
+        // Send session credentials exclusively in POST body (never URL query parameters)
+        const res = await fetch(this.getScriptUrl(), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: params.toString(),
           signal: controller.signal
         });
         clearTimeout(timeoutId);
@@ -592,16 +559,8 @@ export class SynoraApi {
       }
 
       const authoritative = Array.from(mergedMap.values());
-      const slimForStorage = authoritative.map((t) => ({
-        ...t,
-        paymentScreenshotBase64: undefined,
-        collegeIdCardBase64: undefined,
-      }));
-      try {
-        localStorage.setItem(ATTENDANCE_TEAMS_KEY, encryptPayload(slimForStorage));
-      } catch (storageErr) {
-        console.warn('LocalStorage quota exceeded during sync; keeping data in memory.', storageErr);
-      }
+      const slimForStorage = authoritative.map((t) => stripSensitiveTicketFields(t, false));
+      writeTimedCache(ATTENDANCE_TEAMS_KEY, slimForStorage, ROSTER_CACHE_TTL_MS);
       return {
         success: true,
         count: authoritative.length,
@@ -622,15 +581,11 @@ export class SynoraApi {
   }
 
   /**
-   * Save / Sync team ticket into attendance store
+   * Save / Sync team ticket into short-lived sessionStorage attendance store
    */
   public static saveToAttendanceRoster(ticket: TeamTicket): void {
     try {
-      const slimTicket: TeamTicket = {
-        ...ticket,
-        paymentScreenshotBase64: undefined,
-        collegeIdCardBase64: undefined,
-      };
+      const slimTicket = stripSensitiveTicketFields(ticket, false);
       const teams = this.getAllTeams();
       const idx = teams.findIndex((t) => t.teamId.toUpperCase() === slimTicket.teamId.toUpperCase());
       if (idx >= 0) {
@@ -638,7 +593,7 @@ export class SynoraApi {
       } else {
         teams.unshift(slimTicket);
       }
-      localStorage.setItem(ATTENDANCE_TEAMS_KEY, encryptPayload(teams));
+      writeTimedCache(ATTENDANCE_TEAMS_KEY, teams, ROSTER_CACHE_TTL_MS);
     } catch (e) {
       console.warn('Error saving to attendance roster:', e);
     }
@@ -701,168 +656,220 @@ export class SynoraApi {
 
   /**
    * Mark Team Present (Organizer QR Scan or Manual Check-In)
-   * Uses Optimistic UI: instant local update, background database sync
+   * AUTHORITATIVE: Never updates local cache or reports success until the backend confirms.
+   * For server-signed v3 QR passes (`SYN26Q3.*`), passes the raw signed token directly to the
+   * database RPC for constant-time HMAC-SHA256 verification.
    */
   public static async markAttendance(
-    teamId: string,
+    qrOrTeamId: string,
     organizerName = 'Desk Coordinator'
-  ): Promise<{ success: boolean; ticket: TeamTicket; message: string }> {
-    const cleanId = extractTeamIdFromQr(teamId);
-    const teams = this.getAllTeams();
-    const targetIdx = teams.findIndex(
-      (t) =>
-        t.teamId.toUpperCase() === cleanId.toUpperCase() ||
-        t.leaderEmail.toLowerCase() === cleanId.toLowerCase() ||
-        (t.leaderPhone && t.leaderPhone.replace(/\D/g, '') === cleanId.replace(/\D/g, ''))
-    );
+  ): Promise<{ success: boolean; ticket: TeamTicket; message: string; alreadyCheckedIn?: boolean; verificationMethod?: string }> {
+    const rawInput = String(qrOrTeamId || '').trim();
+    const isSignedV3 = isSignedQrV3Payload(rawInput) || rawInput.toUpperCase().startsWith('SYN26Q3.');
+    const cleanId = extractTeamIdFromQr(rawInput);
 
-    if (targetIdx < 0) {
-      // 1. Check local cache
-      let foundTicket = this.getCachedTicket(cleanId);
-
-      // 2. Authoritative live fetch (never trust forged unverified QR JSON payloads)
-      if (!foundTicket) {
-        foundTicket = await this.getTicket(cleanId);
+    if (isSupabaseConfigured) {
+      const atomicRes = await recordAttendanceAtomicInSupabase(isSignedV3 ? rawInput : cleanId, false);
+      if (!atomicRes.ok) {
+        return {
+          success: false,
+          ticket: null as any,
+          message: atomicRes.message || 'Attendance verification rejected by server.',
+        };
       }
 
-      if (foundTicket) {
-        const prevCert = foundTicket.certificateStatus;
-        const isoNow = new Date().toISOString();
-        if (isSupabaseConfigured) {
-          const sbUpdate = await setTeamCheckinPartialInSupabase(
-            foundTicket.teamId,
-            true,
-            organizerName,
-            isoNow,
-            prevCert
-          );
-          if (!sbUpdate.ok) {
-            return {
-              success: false,
-              ticket: foundTicket,
-              message: `Check-in failed in Supabase: ${sbUpdate.message || 'Please retry.'}`,
-            };
-          }
-        }
-        foundTicket.checkedIn = true;
-        foundTicket.checkinTime = isoNow;
-        foundTicket.verifiedBy = organizerName;
-        if (prevCert !== 'issued') foundTicket.certificateStatus = 'eligible';
-        this.saveToAttendanceRoster(foundTicket);
-        this.saveTicketToCache(foundTicket);
+      let updated = atomicRes.team || null;
+      if (!updated) {
+        const teams = this.getAllTeams();
+        updated = teams.find((t) => t.teamId.toUpperCase() === cleanId.toUpperCase()) || (await this.getTicket(cleanId));
+      }
+      if (!updated) {
+        return {
+          success: false,
+          ticket: null as any,
+          message: `Server confirmed ${cleanId}, but team details could not be loaded. Refresh Sync Live.`,
+        };
+      }
 
-        this.syncCheckInToAppsScript(foundTicket, organizerName).catch((err) =>
+      if (!atomicRes.alreadyCheckedIn) {
+        updated = {
+          ...updated,
+          checkedIn: true,
+          checkinTime: updated.checkinTime || new Date().toISOString(),
+          verifiedBy: updated.verifiedBy || organizerName,
+          certificateStatus: updated.certificateStatus === 'issued' ? 'issued' : 'eligible',
+        };
+      }
+
+      this.saveToAttendanceRoster(updated);
+      this.saveTicketToCache(updated);
+
+      if (!atomicRes.alreadyCheckedIn) {
+        this.syncCheckInToAppsScript(updated, organizerName).catch((err) =>
           console.warn('Background check-in sync failed (will reconcile on next Sync Live):', err)
         );
-
-        return {
-          success: true,
-          ticket: foundTicket,
-          message: `Attendance marked for Team ${foundTicket.teamName}!`
-        };
       }
 
       return {
-        success: false,
-        ticket: null as any,
-        message: `Team with Pass ID "${cleanId}" not found in database.`
+        success: true,
+        ticket: updated,
+        alreadyCheckedIn: atomicRes.alreadyCheckedIn,
+        verificationMethod: atomicRes.verificationMethod,
+        message: atomicRes.alreadyCheckedIn
+          ? `Already checked in earlier: Team ${updated.teamName}.`
+          : `Verified! Team ${updated.teamName} is marked PRESENT.`,
       };
     }
 
-    const isoNow = new Date().toISOString();
-    const prevCert = teams[targetIdx].certificateStatus;
-    if (isSupabaseConfigured) {
-      const sbUpdate = await setTeamCheckinPartialInSupabase(
-        teams[targetIdx].teamId,
-        true,
-        organizerName,
-        isoNow,
-        prevCert
-      );
-      if (!sbUpdate.ok) {
-        return {
-          success: false,
-          ticket: teams[targetIdx],
-          message: `Check-in failed in Supabase: ${sbUpdate.message || 'Please retry.'}`,
-        };
-      }
+    // Legacy Sheets-only fallback (no Supabase configured): require confirmed Apps Script POST
+    const teams = this.getAllTeams();
+    const targetIdx = teams.findIndex((t) => t.teamId.toUpperCase() === cleanId.toUpperCase());
+    if (targetIdx < 0) {
+      return {
+        success: false,
+        ticket: null as any,
+        message: `Team with Pass ID "${cleanId}" not found in database.`,
+      };
+    }
+    const candidate = teams[targetIdx];
+    const gasRes = await this.syncCheckInToAppsScript(candidate, organizerName);
+    if (!gasRes.success) {
+      return {
+        success: false,
+        ticket: candidate,
+        message: gasRes.message || 'Check-in rejected by backend.',
+      };
     }
 
-    teams[targetIdx].checkedIn = true;
-    teams[targetIdx].checkinTime = isoNow;
-    teams[targetIdx].verifiedBy = organizerName;
-    if (prevCert !== 'issued') teams[targetIdx].certificateStatus = 'eligible';
-
-    const updated = teams[targetIdx];
-    try {
-      localStorage.setItem(ATTENDANCE_TEAMS_KEY, encryptPayload(teams));
-    } catch {}
+    const updated: TeamTicket = {
+      ...candidate,
+      checkedIn: true,
+      checkinTime: new Date().toISOString(),
+      verifiedBy: organizerName,
+      certificateStatus: candidate.certificateStatus === 'issued' ? 'issued' : 'eligible',
+    };
+    teams[targetIdx] = updated;
+    writeTimedCache(ATTENDANCE_TEAMS_KEY, teams.map((t) => stripSensitiveTicketFields(t, false)), ROSTER_CACHE_TTL_MS);
     this.saveTicketToCache(updated);
-
-    // BACKGROUND: Fire backend sync without blocking UI
-    this.syncCheckInToAppsScript(updated, organizerName).catch((err) =>
-      console.warn('Background check-in sync failed (will reconcile on next Sync Live):', err)
-    );
 
     return {
       success: true,
       ticket: updated,
-      message: `Verified! Team ${updated.teamName} is marked PRESENT.`
+      message: `Verified! Team ${updated.teamName} is marked PRESENT.`,
     };
   }
 
   /**
    * Revert Team Attendance (Undo Check-In)
+   * AUTHORITATIVE: Updates local cache and returns success ONLY after backend confirmation.
    */
   public static async unmarkAttendance(
     teamId: string
   ): Promise<{ success: boolean; ticket: TeamTicket; message: string }> {
-    const cleanId = teamId.trim();
+    const cleanId = teamId.trim().toUpperCase();
     const teams = this.getAllTeams();
-    const targetIdx = teams.findIndex((t) => t.teamId.toUpperCase() === cleanId.toUpperCase());
+    const targetIdx = teams.findIndex((t) => t.teamId.toUpperCase() === cleanId);
+    const existing = targetIdx >= 0 ? teams[targetIdx] : null;
 
-    if (targetIdx >= 0) {
-      const updated = teams[targetIdx];
-      
-      // OPTIMISTIC: Update local state instantly
-      teams[targetIdx].checkedIn = false;
-      teams[targetIdx].checkinTime = undefined;
-      teams[targetIdx].certificateStatus = 'pending';
-      teams[targetIdx].verifiedBy = undefined;
-
-      localStorage.setItem(ATTENDANCE_TEAMS_KEY, encryptPayload(teams));
-      this.saveTicketToCache(teams[targetIdx]);
-
-      // BACKGROUND: Fire backend uncheck without blocking UI
-      if (isSupabaseConfigured) {
-        setCheckinInSupabase(updated.teamId, false).catch(() => {});
+    if (isSupabaseConfigured) {
+      const sbRes = await unmarkAttendanceAtomicInSupabase(cleanId);
+      if (!sbRes.ok) {
+        return {
+          success: false,
+          ticket: (existing || null) as any,
+          message: `Could not remove attendance: ${sbRes.message || 'Backend rejected request.'}`,
+        };
       }
+
+      const updated: TeamTicket = sbRes.team || {
+        ...(existing as TeamTicket),
+        checkedIn: false,
+        checkinTime: undefined,
+        verifiedBy: undefined,
+        certificateStatus: existing?.certificateStatus === 'issued' ? 'issued' : 'pending',
+      };
+
+      if (targetIdx >= 0) {
+        teams[targetIdx] = stripSensitiveTicketFields(updated, false);
+        writeTimedCache(ATTENDANCE_TEAMS_KEY, teams, ROSTER_CACHE_TTL_MS);
+      }
+      if (updated?.teamId) {
+        this.saveTicketToCache(updated);
+      }
+
       const authToken = getOrganizerSessionSync()?.token || '';
-      const params = new URLSearchParams({
-        action: 'uncheck',
-        teamId: updated.teamId,
-        sessionToken: authToken,
-        adminKey: authToken
-      });
-      fetch(this.getScriptUrl(), { 
-        method: 'POST',
-        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-        body: params.toString()
-      }).catch((err) =>
-        console.warn('Background uncheck sync failed (will reconcile on next Sync Live):', err)
-      );
+      if (authToken) {
+        const params = new URLSearchParams({
+          action: 'uncheck',
+          teamId: cleanId,
+          sessionToken: authToken,
+          adminKey: authToken,
+        });
+        fetch(this.getScriptUrl(), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: params.toString(),
+        }).catch((err) =>
+          console.warn('Background uncheck sync failed (will reconcile on next Sync Live):', err)
+        );
+      }
 
       return {
         success: true,
-        ticket: teams[targetIdx],
-        message: `Attendance check-in removed for Team ${updated.teamName}.`
+        ticket: updated,
+        message: `Attendance check-in removed for Team ${updated.teamName || cleanId}.`,
       };
     }
 
+    if (!existing) {
+      return { success: false, ticket: null as any, message: 'Team not found.' };
+    }
+
+    // Sheets-only fallback: wait for authoritative response
+    const authToken = getOrganizerSessionSync()?.token || '';
+    try {
+      const params = new URLSearchParams({
+        action: 'uncheck',
+        teamId: existing.teamId,
+        sessionToken: authToken,
+        adminKey: authToken,
+      });
+      const res = await fetch(this.getScriptUrl(), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: params.toString(),
+      });
+      const data = await res.json();
+      if (!data || data.status !== 'success') {
+        return {
+          success: false,
+          ticket: existing,
+          message: data?.message || 'Backend rejected attendance removal.',
+        };
+      }
+    } catch {
+      return {
+        success: false,
+        ticket: existing,
+        message: 'Network error communicating with backend; attendance unchanged.',
+      };
+    }
+
+    const updated: TeamTicket = {
+      ...existing,
+      checkedIn: false,
+      checkinTime: undefined,
+      certificateStatus: existing.certificateStatus === 'issued' ? 'issued' : 'pending',
+      verifiedBy: undefined,
+    };
+    teams[targetIdx] = stripSensitiveTicketFields(updated, false);
+    writeTimedCache(ATTENDANCE_TEAMS_KEY, teams, ROSTER_CACHE_TTL_MS);
+    this.saveTicketToCache(updated);
+
     return {
-      success: false,
-      ticket: null as any,
-      message: 'Team not found.'
+      success: true,
+      ticket: updated,
+      message: `Attendance check-in removed for Team ${updated.teamName}.`,
     };
   }
 
@@ -945,9 +952,7 @@ export class SynoraApi {
     });
 
     if (count > 0) {
-      try {
-        localStorage.setItem(ATTENDANCE_TEAMS_KEY, encryptPayload(teams));
-      } catch {}
+      writeTimedCache(ATTENDANCE_TEAMS_KEY, teams.map((t) => stripSensitiveTicketFields(t, false)), ROSTER_CACHE_TTL_MS);
     }
     
     return { success: true, count, updatedTeams: updated };
@@ -1015,9 +1020,7 @@ export class SynoraApi {
     });
 
     if (count > 0) {
-      try {
-        localStorage.setItem(ATTENDANCE_TEAMS_KEY, encryptPayload(teams));
-      } catch {}
+      writeTimedCache(ATTENDANCE_TEAMS_KEY, teams.map((t) => stripSensitiveTicketFields(t, false)), ROSTER_CACHE_TTL_MS);
     }
     
     return { success: true, count };
@@ -1115,25 +1118,21 @@ export class SynoraApi {
   }
 
   /**
-   * Save ticket into localStorage cache for instant zero-latency retrieval
+   * Save slim, PII-minimized ticket into short-lived sessionStorage cache (no fake XOR, no localStorage PII)
    */
   public static saveTicketToCache(ticket: TeamTicket): void {
     try {
-      const slim: TeamTicket = {
-        ...ticket,
-        paymentScreenshotBase64: undefined,
-        collegeIdCardBase64: undefined,
-      };
-      const existing = localStorage.getItem(CACHE_KEY);
-      const map: Record<string, TeamTicket> = existing ? decryptPayload<Record<string, TeamTicket>>(existing, {}) : {};
-
+      const hasStaffSession = Boolean(getOrganizerSessionSync()?.token);
+      const slim = stripSensitiveTicketFields(ticket, !hasStaffSession);
+      const map = readTimedCache<Record<string, TeamTicket>>(CACHE_KEY, {});
       if (slim.teamId) map[String(slim.teamId).toUpperCase()] = slim;
-
-      localStorage.setItem(CACHE_KEY, encryptPayload(map));
-      localStorage.setItem(LAST_REGISTERED_KEY, encryptPayload(slim));
-      this.saveToAttendanceRoster(slim);
+      writeTimedCache(CACHE_KEY, map, PASS_CACHE_TTL_MS);
+      writeTimedCache(LAST_REGISTERED_KEY, slim, PASS_CACHE_TTL_MS);
+      if (hasStaffSession) {
+        this.saveToAttendanceRoster(slim);
+      }
     } catch (e) {
-      console.warn('LocalStorage cache write error:', e);
+      console.warn('Session cache write error:', e);
     }
   }
 
@@ -1145,7 +1144,7 @@ export class SynoraApi {
       const clean = String(query || '').trim();
       if (!clean) return null;
 
-      // 1. Check full attendance list first
+      // 1. Check active organizer roster (sessionStorage, TTL-limited)
       const allTeams = this.getAllTeams();
       const match = allTeams.find(
         (t) =>
@@ -1156,48 +1155,42 @@ export class SynoraApi {
       );
       if (match) return match;
 
-      // 2. Check last registered ticket
-      const lastReg = localStorage.getItem(LAST_REGISTERED_KEY);
-      if (lastReg) {
-        const rawDecrypted = decryptPayload<any>(lastReg, null);
-        if (rawDecrypted) {
-          const parsed = this.normalizeTicket(rawDecrypted, verifyEmail);
-          if (
-            String(parsed?.teamId || '').toUpperCase() === clean.toUpperCase() ||
-            String(parsed?.leaderEmail || '').toLowerCase() === clean.toLowerCase() ||
-            String(parsed?.teamName || '').toLowerCase() === clean.toLowerCase()
-          ) {
-            return parsed;
-          }
+      // 2. Check last registered ticket in current tab session
+      const rawLast = readTimedCache<any>(LAST_REGISTERED_KEY, null);
+      if (rawLast) {
+        const parsed = this.normalizeTicket(rawLast, verifyEmail);
+        if (
+          String(parsed?.teamId || '').toUpperCase() === clean.toUpperCase() ||
+          String(parsed?.leaderEmail || '').toLowerCase() === clean.toLowerCase() ||
+          String(parsed?.teamName || '').toLowerCase() === clean.toLowerCase()
+        ) {
+          return parsed;
         }
       }
 
-      // 3. Check full ticket map
-      const cached = localStorage.getItem(CACHE_KEY);
-      if (cached) {
-        const map: Record<string, any> = decryptPayload<Record<string, any>>(cached, {});
-        const hit =
-          map[clean.toUpperCase()] ||
-          map[clean.toLowerCase()] ||
-          Object.values(map).find((t: any) =>
-            t.teamId?.toUpperCase() === clean.toUpperCase() ||
-            t.leaderEmail?.toLowerCase() === clean.toLowerCase() ||
-            t.teamName?.toLowerCase() === clean.toLowerCase()
-          );
+      // 3. Check session ticket map
+      const map = readTimedCache<Record<string, any>>(CACHE_KEY, {});
+      const hit =
+        map[clean.toUpperCase()] ||
+        map[clean.toLowerCase()] ||
+        Object.values(map).find((t: any) =>
+          t.teamId?.toUpperCase() === clean.toUpperCase() ||
+          t.leaderEmail?.toLowerCase() === clean.toLowerCase() ||
+          t.teamName?.toLowerCase() === clean.toLowerCase()
+        );
 
-        if (hit) {
-          return this.normalizeTicket(hit, verifyEmail);
-        }
+      if (hit) {
+        return this.normalizeTicket(hit, verifyEmail);
       }
     } catch (e) {
-      console.warn('LocalStorage cache read error:', e);
+      console.warn('Session cache read error:', e);
     }
     return null;
   }
 
   /**
-   * Checks for duplicate team name, email, or mobile number across registered teams
-   * Exemption: kandukurijagan99@gmail.com is allowed unlimited registrations
+   * Checks for duplicate team name, email, or mobile number across registered teams.
+   * No hardcoded email exemptions in production; authoritative enforcement lives in PostgreSQL.
    */
   public static checkDuplicateRegistration(formData: {
     teamName: string;
@@ -1210,9 +1203,6 @@ export class SynoraApi {
     member3Email?: string;
     member3Phone?: string;
   }): { isDuplicate: boolean; field?: 'teamName' | 'email' | 'phone'; message?: string } {
-    const rawEmail = (formData.leaderEmail || '').trim().toLowerCase();
-    const isWhitelisted = rawEmail === 'kandukurijagan99@gmail.com' || rawEmail.includes('kandukurijagan99');
-
     const cleanTeamName = (formData.teamName || '').trim().toLowerCase();
     const newEmails = [
       formData.leaderEmail,
@@ -1239,7 +1229,7 @@ export class SynoraApi {
     for (const t of existingTeams) {
       if (!t || !t.teamId) continue;
 
-      // 1. Team Name Duplicate Check (Strict for all)
+      // 1. Team Name Duplicate Check
       if (cleanTeamName && t.teamName && t.teamName.trim().toLowerCase() === cleanTeamName) {
         return {
           isDuplicate: true,
@@ -1247,9 +1237,6 @@ export class SynoraApi {
           message: `Team name "${formData.teamName.trim()}" is already registered. Please choose a unique team name.`
         };
       }
-
-      // If whitelisted admin email, bypass email and phone duplicate checks
-      if (isWhitelisted) continue;
 
       // 2. Email Duplicate Check
       const existingTeamEmails = [
@@ -1260,7 +1247,7 @@ export class SynoraApi {
         .map((e) => (e as string).trim().toLowerCase());
 
       for (const ne of newEmails) {
-        if (ne && ne !== 'kandukurijagan99@gmail.com' && existingTeamEmails.includes(ne)) {
+        if (ne && existingTeamEmails.includes(ne)) {
           return {
             isDuplicate: true,
             field: 'email',
@@ -1707,8 +1694,10 @@ export class SynoraApi {
         sessionToken: adminKey,
         adminKey: adminKey
       });
-      const res = await fetch(`${this.getScriptUrl()}?${params.toString()}`, {
-        method: 'GET'
+      const res = await fetch(this.getScriptUrl(), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: params.toString(),
       });
       const data = await res.json();
       if (data && data.status === 'success') {
@@ -1882,33 +1871,28 @@ export class SynoraApi {
 
     try {
       const remaining = this.getAllTeams().filter((t) => t.teamId.toUpperCase() !== cleanId);
-      localStorage.setItem(ATTENDANCE_TEAMS_KEY, encryptPayload(remaining));
+      writeTimedCache(ATTENDANCE_TEAMS_KEY, remaining, ROSTER_CACHE_TTL_MS);
     } catch {}
 
     try {
-      const rawCache = localStorage.getItem(CACHE_KEY);
-      if (rawCache) {
-        const map = decryptPayload<Record<string, TeamTicket>>(rawCache, {});
-        let changed = false;
-        for (const k of Object.keys(map)) {
-          if (k.toUpperCase() === cleanId || map[k]?.teamId?.toUpperCase() === cleanId) {
-            delete map[k];
-            changed = true;
-          }
+      const map = readTimedCache<Record<string, TeamTicket>>(CACHE_KEY, {});
+      let changed = false;
+      for (const k of Object.keys(map)) {
+        if (k.toUpperCase() === cleanId || map[k]?.teamId?.toUpperCase() === cleanId) {
+          delete map[k];
+          changed = true;
         }
-        if (changed) localStorage.setItem(CACHE_KEY, encryptPayload(map));
       }
+      if (changed) writeTimedCache(CACHE_KEY, map, PASS_CACHE_TTL_MS);
     } catch {}
 
     try {
-      const lastRaw = localStorage.getItem(LAST_REGISTERED_KEY);
-      if (lastRaw) {
-        const last = decryptPayload<TeamTicket | null>(lastRaw, null);
-        if (last?.teamId?.toUpperCase() === cleanId) {
-          localStorage.removeItem(LAST_REGISTERED_KEY);
-        }
+      const last = readTimedCache<TeamTicket | null>(LAST_REGISTERED_KEY, null);
+      if (last?.teamId?.toUpperCase() === cleanId) {
+        getSessionStore()?.removeItem(LAST_REGISTERED_KEY);
       }
     } catch {}
+    purgeLegacyLocalStorage();
   }
 
   public static async deleteTeamFromSheet(
